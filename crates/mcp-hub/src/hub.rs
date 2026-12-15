@@ -3,7 +3,7 @@ use acp_client::{read_message, write_message};
 use anyhow::{Context, Result, bail, ensure};
 use craft_adapter::{App, Endpoint, Intent, Session};
 use media_brain::{Index, Library};
-use planner::{Brief, EditPlan, agent};
+use planner::{Brief, EditPlan, agent, review};
 use project::{Project, save_json};
 use render_farm::{Output, Queue};
 use serde_json::{Value, json};
@@ -20,6 +20,8 @@ pub struct Hub {
     endpoint: Option<Endpoint>,
     queue: Queue,
     allowed: Vec<Value>,
+    #[cfg(feature = "translations")]
+    pub(crate) captions: Option<crate::captions::Draft>,
 }
 fn string<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
     let text = args[key].as_str().context("Enter a value.")?;
@@ -42,6 +44,12 @@ fn at(args: &Value) -> Result<f64> {
         .as_f64()
         .filter(|&s| (0.0..=14400.).contains(&s))
         .context("Choose a time inside the edit.")
+}
+fn comment_id(args: &Value) -> Result<u64> {
+    args["comment"]
+        .as_u64()
+        .filter(|&n| n > 0)
+        .context("Choose a review comment.")
 }
 fn digest(plan: &EditPlan) -> Value {
     json!({"id":plan.id,"strategy":plan.strategy,"duration_s":plan.duration(),"rationale":plan.rationale,
@@ -91,6 +99,8 @@ impl Hub {
             editor: None,
             endpoint: None,
             allowed,
+            #[cfg(feature = "translations")]
+            captions: None,
             queue,
         })
     }
@@ -113,6 +123,16 @@ impl Hub {
     }
     pub(crate) fn render_queue(&mut self, queue: Queue) {
         self.queue = queue;
+    }
+    #[cfg(feature = "translations")]
+    pub(crate) fn captions_only(&mut self, draft: crate::captions::Draft) {
+        if self.server == "cutroom-project" {
+            self.allowed = crate::captions::tools();
+            self.captions = Some(draft);
+        } else {
+            self.allowed
+                .retain(|tool| tool["annotations"]["readOnlyHint"] == true);
+        }
     }
     fn read<T: serde::de::DeserializeOwned>(&self, name: &str) -> Result<T> {
         Ok(serde_json::from_slice(&fs::read(
@@ -151,73 +171,83 @@ impl Hub {
             .collect()
     }
     fn write(&self, lib: &Library, plan: &EditPlan) -> Result<()> {
-        plan.validate(lib)?;
-        let before = self
-            .read::<EditPlan>(&format!("plans/{}.json", plan.id))
-            .ok();
-        agent::write_plan(&self.project, lib, plan)?;
-        self.project.record(
-            "agent",
-            "write_plan",
-            json!({"id":plan.id,"before":before,"after":plan}),
-        )
+        review::save_plan(&self.project, lib, plan, "agent", "Updated the storyboard")?;
+        Ok(())
     }
     fn project_call(&mut self, name: &str, args: &Value) -> Result<Value> {
         let brief = self.brief()?;
-        Ok(match name{
-            "get_brief"=>json!({"brief":Project::open(&self.project.root)?.settings.brief,"options":brief}),
-            "write_brief"=>{
-                let mut project=Project::open(&self.project.root)?;
-                let prior=project.settings.brief.clone();
-                project.settings.brief=string(args,"brief")?.to_owned();
+        Ok(match name {
+            "get_brief" => json!({"brief":Project::open(&self.project.root)?.settings.brief,"options":brief}),
+            "write_brief" => {
+                let mut project = Project::open(&self.project.root)?;
+                let prior = project.settings.brief.clone();
+                project.settings.brief = string(args, "brief")?.to_owned();
                 project.save()?;
-                project.record("agent",name,json!({"before":prior,"after":project.settings.brief}))?;
+                project.record("agent", name, json!({"before":prior,"after":project.settings.brief}))?;
                 json!({"saved":true})
             }
-            "get_brand_kit"=>if self.project.root.join("brand.json").is_file(){self.read("brand.json")?}else{json!({"kit":self.project.settings.brand_kit})},
-            "get_styles"=>json!({"active":brief.style,"starters":style_lib::starters()}),
-            "get_comments"=>self.read("comments.json")?,
-            "add_comment"=>{
-                let version=id(args)?;
-                let time=at(args)?;
-                let plan:EditPlan=self.read(&format!("plans/{version}.json"))?;
-                ensure!(time<plan.duration(),"Choose a time in the storyboard.");
-                let mut comments:Vec<Value>=self.read("comments.json")?;
-                let note=json!({"version":version,"at_s":time,"text":string(args,"text")?,"resolved":false});
-                comments.push(note.clone());
-                save_json(&self.project.root.join("comments.json"),&comments)?;
-                self.project.record("agent",name,note.clone())?;
-                note
-            }
-            "get_history"=>json!(self.project.history()?.into_iter().rev().take(30).map(|e|json!({"time_ms":e["time_ms"],"actor":e["actor"],"action":e["action"],"id":e["detail"]["id"]})).collect::<Vec<_>>()),
-            "get_plan"=>self.read(&format!("plans/{}.json",id(args)?))?,
-            "prepare_versions"=>{
-                let lib=self.library()?;
-                let mut plans=planner::plan_versions(&lib,&brief)?;
-                if let Some(r)=args.get("rationales"){
-                    let reasons:Vec<String>=serde_json::from_value(r.clone())?;
-                    ensure!(reasons.len()==plans.len(),"Write one rationale per version.");
-                    for (p,reason) in plans.iter_mut().zip(reasons){p.rationale=reason;p.validate(&lib)?;}
+            "get_brand_kit" => {
+                if self.project.root.join("brand.json").is_file() {
+                    self.read("brand.json")?
+                } else {
+                    json!({"kit":self.project.settings.brand_kit})
                 }
-                for plan in &plans{self.write(&lib,plan)?;}
+            }
+            "get_styles" => json!({"active":brief.style,"starters":style_lib::starters()}),
+            "get_comments" => json!(review::comments(&self.project)?),
+            "add_comment" => json!(review::add_comment(&self.project, "agent", id(args)?, at(args)?, string(args, "text")?)?),
+            "suggest_edit" => json!(review::propose(&self.project, &self.library()?, comment_id(args)?)?),
+            "resolve_comment" => {
+                let plan: EditPlan = serde_json::from_value(args["plan"].clone())?;
+                json!(review::resolve(&self.project, &self.library()?, comment_id(args)?, &plan, string(args, "summary")?, "agent")?)
+            }
+            "mix_versions" => json!(review::mix_versions(&self.project, &self.library()?, id(args)?, [string(args, "hook")?, string(args, "middle")?, string(args, "ending")?], "agent")?),
+            "undo" | "redo" => {
+                let direction = if name == "undo" { review::Direction::Undo } else { review::Direction::Redo };
+                digest(&review::restore(&self.project, &self.library()?, id(args)?, direction, "agent")?)
+            }
+            "get_history" => json!(
+                self.project
+                    .history()?
+                    .into_iter()
+                    .rev()
+                    .take(30)
+                    .map(|e| json!({"time_ms":e["time_ms"],"actor":e["actor"],"action":e["action"],"id":e["detail"]["id"]}))
+                    .collect::<Vec<_>>()
+            ),
+            "get_plan" => self.read(&format!("plans/{}.json", id(args)?))?,
+            "prepare_versions" => {
+                let lib = self.library()?;
+                let mut plans = planner::plan_versions(&lib, &brief)?;
+                if let Some(r) = args.get("rationales") {
+                    let reasons: Vec<String> = serde_json::from_value(r.clone())?;
+                    ensure!(reasons.len() == plans.len(), "Write one rationale per version.");
+                    for (p, reason) in plans.iter_mut().zip(reasons) {
+                        p.rationale = reason;
+                        p.validate(&lib)?;
+                    }
+                }
+                for plan in &plans {
+                    self.write(&lib, plan)?;
+                }
                 json!(plans.iter().map(digest).collect::<Vec<_>>())
             }
-            "list_plans"=>json!(self.plans()?.iter().map(digest).collect::<Vec<_>>()),
-            "script_from_footage"=>json!(planner::script_from_footage(&self.library()?)),
-            "hooks"=>json!(planner::script_from_footage(&self.library()?).into_iter().take(10).map(|l|json!({"text":l.text,"take":l.matches[0],"duration_s":3})).collect::<Vec<_>>()),
-            "missing_shot_graphic"=>{
-                let line=args["line"].as_u64().context("Choose a missing line.")?;
-                let lib=self.library()?;
-                let missing=lib.missing().find(|l|l.number==line as usize).context("This line is already covered.")?;
+            "list_plans" => json!(self.plans()?.iter().map(digest).collect::<Vec<_>>()),
+            "script_from_footage" => json!(planner::script_from_footage(&self.library()?)),
+            "hooks" => json!(planner::hooks(&self.library()?)),
+            "missing_shot_graphic" => {
+                let line = args["line"].as_u64().context("Choose a missing line.")?;
+                let lib = self.library()?;
+                let missing = lib.missing().find(|l| l.number == line as usize).context("This line is already covered.")?;
                 json!({"kind":"missing_shot_card","text":missing.text,"at_s":0.0,"duration_s":2.0})
             }
-            "write_plan"=>{
-                let plan:EditPlan=serde_json::from_value(args["plan"].clone())?;
-                self.write(&self.library()?,&plan)?;
+            "write_plan" => {
+                let plan: EditPlan = serde_json::from_value(args["plan"].clone())?;
+                self.write(&self.library()?, &plan)?;
                 json!({"id":plan.id,"saved":true})
             }
-            "plan_versions"|"validate_plan"=>agent::call(&self.project,&self.library()?,&brief,name,args)?,
-            _=>bail!("Choose a project tool.")
+            "plan_versions" | "validate_plan" => agent::call(&self.project, &self.library()?, &brief, name, args)?,
+            _ => bail!("Choose a project tool."),
         })
     }
     fn render_call(&self, name: &str, args: &Value) -> Result<Value> {
@@ -356,6 +386,10 @@ impl Hub {
                     .all(|k| k.as_str().is_some_and(|s| fields.contains_key(s))),
                 "Check required tool fields."
             );
+        }
+        #[cfg(feature = "translations")]
+        if let Some(draft) = self.captions.as_mut() {
+            return draft.call(name, args);
         }
         match self.server.as_str() {
             "cutroom-index" => {

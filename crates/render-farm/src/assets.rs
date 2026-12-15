@@ -106,7 +106,9 @@ pub fn record_outputs(project: &Project) -> Result<()> {
             let file = file?;
             if file.file_type()?.is_dir() {
                 collect(&file.path(), files)?;
-            } else if file.file_type()?.is_file() {
+            } else if file.file_type()?.is_file()
+                && !file.path().extension().is_some_and(|s| s == "lock")
+            {
                 files.push(file.path());
             }
         }
@@ -116,9 +118,23 @@ pub fn record_outputs(project: &Project) -> Result<()> {
         collect(&project.root.join(f), &mut files)?;
     }
     files.sort();
+    // A newly caption-free export may have retired its old sidecars, and
+    // rebuilt sessions can move under revisions. Reconcile generated paths
+    // only. Keep rights records for original media even if a drive goes offline.
+    assets.retain(|a| {
+        let Some(file) = a["path"].as_str().map(Path::new) else {
+            return true;
+        };
+        !(file.starts_with("craft") || file.starts_with("renders"))
+            || files.binary_search(&project.root.join(file)).is_ok()
+    });
+    let known = assets
+        .iter()
+        .filter_map(|a| a["path"].as_str().map(PathBuf::from))
+        .collect::<std::collections::HashSet<_>>();
     for file in files {
         let relative = file.strip_prefix(&project.root)?;
-        if assets.iter().any(|a| a["path"] == json!(relative)) {
+        if known.contains(relative) {
             continue;
         }
         let (source, license) = if relative.starts_with("craft/sound/tones") {
@@ -131,6 +147,9 @@ pub fn record_outputs(project: &Project) -> Result<()> {
                     .and_then(|s| s.as_os_str().to_str())
                 {
                     Some("motion") => "Editable motion graphics from the script",
+                    Some("screen") => {
+                        "Smoothed pointer and typing timing from the original recording"
+                    }
                     Some("photo") => "Thumbnail from an edited frame",
                     Some("sound") => "Mix of project audio and original effects",
                     _ => "Edit derived from the project media",
@@ -141,4 +160,24 @@ pub fn record_outputs(project: &Project) -> Result<()> {
         assets.push(json!({"path":relative,"source":source,"license":license}));
     }
     save_json(&path, &assets)
+}
+
+#[test]
+fn only_retired_generated_assets_are_removed_from_the_index() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let project = Project::create(dir.path(), Default::default())?;
+    let assets = project.root.join("assets.json");
+    let record = json!({"path":"media/temporarily-offline.mp4","license":"Original license"});
+    save_json(&assets, &json!([record,{"path":"renders/final/old.srt"}]))?;
+    fs::write(project.root.join("renders/final/today.mp4"), b"today")?;
+    record_outputs(&project)?;
+    record_outputs(&project)?;
+    let list: Vec<Value> = serde_json::from_slice(&fs::read(assets)?)?;
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0], record);
+    assert_eq!(
+        list[1]["path"],
+        json!(Path::new("renders").join("final").join("today.mp4"))
+    );
+    Ok(())
 }

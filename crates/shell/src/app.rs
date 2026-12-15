@@ -21,6 +21,8 @@ use std::{
 use ui_kit::{PERSONAS, Palette};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Busy {
+    Hook,
+    Review,
     Index,
     Plan,
     Render,
@@ -30,6 +32,19 @@ pub enum Busy {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dialog {
+    ChangeDocument { tab: usize, index: usize },
+    Documents,
+    Sound,
+    Narration,
+    Brand,
+    Styles,
+    Library,
+    Script,
+    Hooks,
+    Save,
+    Mix,
+    History,
+    Appearance,
     Agents,
     Store,
     Needs,
@@ -39,6 +54,8 @@ pub struct Studio {
     pub editors: crate::editors::Editors,
     pub store: crate::modules::Store,
     pub t: Palette,
+    pub preferences: crate::appearance::Preferences,
+    pub toolbar: Option<ui_kit::Toolbar>,
     pub pro: bool,
     pub side: bool,
     pub persona: usize,
@@ -51,10 +68,14 @@ pub struct Studio {
     pub brain: Option<Brain>,
     pub output: PathBuf,
     pub pictures: HashMap<String, TextureHandle>,
+    pub covers: Vec<TextureHandle>,
     pub plans: Vec<EditPlan>,
     pub brief: Brief,
+    pub planned: Option<crate::brief::Planned>,
+    pub narration: crate::narration::Narration,
     pub selected: usize,
     pub approved: bool,
+    pub ready: Vec<String>,
     pub report: Option<Report>,
     pub busy: Option<Busy>,
     pub progress: (String, f32),
@@ -72,18 +93,17 @@ pub struct Studio {
     pub agent: String,
     pub agent_query: String,
     pub query: String,
+    pub find_take: bool,
     pub matches: Vec<Hit>,
     pub filter: Option<Bin>,
     pub clean: bool,
-    pub tone: usize,
-    pub platform: usize,
-    pub goal: usize,
-    pub audience: usize,
-    pub template: usize,
+    pub creative: crate::creative::Creative,
     pub style: usize,
     pub cards: Vec<style_lib::StyleCard>,
     pub player: Player,
     pub comment: String,
+    pub review: crate::review::Review,
+    pub taste: style_lib::Taste,
     pub smoke: Option<Smoke>,
     pub started: Instant,
     pub first_frame: Option<f64>,
@@ -92,13 +112,13 @@ impl Studio {
     pub fn new(cc: &eframe::CreationContext<'_>, args: Options, start: Instant) -> Self {
         let ctx = &cc.egui_ctx;
         ui_kit::fonts(ctx);
-        let t = Palette::new(args.light);
-        t.apply(ctx);
         let (tx, rx) = mpsc::channel();
         let bus = Bus {
             ctx: ctx.clone(),
             tx,
         };
+        let (preferences, t) = crate::appearance::Preferences::open(bus.clone(), args.light);
+        t.apply(ctx);
         let output = args.output.unwrap_or_else(|| {
             directories::UserDirs::new()
                 .and_then(|d| {
@@ -122,6 +142,8 @@ impl Studio {
         let mut studio = Self {
             editors: crate::editors::Editors::new(checking),
             t,
+            preferences,
+            toolbar: None,
             pro: args.pro,
             side: true,
             persona: 0,
@@ -135,10 +157,14 @@ impl Studio {
             brain: None,
             output,
             pictures: HashMap::new(),
+            covers: vec![],
             plans: vec![],
             brief: Brief::default(),
+            planned: None,
+            narration: Default::default(),
             selected: 0,
             approved: false,
+            ready: vec![],
             report: None,
             busy: None,
             progress: (String::new(), 0.),
@@ -156,18 +182,17 @@ impl Studio {
             agent,
             agent_query: String::new(),
             query: String::new(),
+            find_take: false,
             matches: vec![],
             filter: None,
             clean: false,
-            tone: 0,
-            platform: 0,
-            goal: 0,
-            audience: 0,
-            template: 0,
+            creative: Default::default(),
             style: 0,
             cards: style_lib::starters().into_iter().collect(),
             player: Player::default(),
             comment: String::new(),
+            review: Default::default(),
+            taste: Default::default(),
             smoke,
             started: start,
             first_frame: None,
@@ -209,7 +234,7 @@ impl Studio {
             self.notes.push(text);
         }
     }
-    fn start(&mut self, job: Busy, text: &str) {
+    pub fn start(&mut self, job: Busy, text: &str) {
         self.error = None;
         self.status.clear();
         self.busy = Some(job);
@@ -243,6 +268,10 @@ impl Studio {
             return;
         };
         if matches!(action, Action::Preview | Action::Export) {
+            if self.revised_brief() {
+                self.step = 1;
+                return;
+            }
             let mut needs = vec![craft_adapter::App::Video];
             if self
                 .plans
@@ -257,15 +286,40 @@ impl Studio {
         }
         match action {
             Action::Storyboard => {
+                if self.brief.look().validate().is_err() {
+                    self.error = Some(
+                        "Check the fonts and colors in your brand kit, then try again.".into(),
+                    );
+                    self.dialog = Some(Dialog::Brand);
+                    return;
+                }
+                let Ok(blend) = self.blended() else {
+                    self.error = Some("Choose another style or adjust the blend.".into());
+                    return;
+                };
                 self.start(Busy::Plan, "Planning the storyboards");
                 p.settings.brief = self.brief_summary();
-                self.brief.style = self.cards.get(self.style).cloned();
+                self.brief.style = Some(blend);
             }
-            Action::Preview => self.start(Busy::Render, "Rendering the approved stories"),
+            Action::Preview => {
+                self.start(Busy::Render, "Rendering the approved stories");
+                self.ready.clear();
+                self.player.reset();
+            }
             Action::Export => self.start(Busy::Export, "Exporting the finished cuts"),
-            Action::All => return,
+            Action::Comment(_) | Action::All => return,
         }
-        let task = EditTask {
+        let task = self.edit_task(p, action);
+        if self.live && action == Action::Preview && !self.approved && self.available.contains(&1) {
+            self.switch(1);
+            self.editors.pending = Some(task);
+            self.note("Opening the selected storyboard in Video.");
+        } else {
+            self.bus.run(task);
+        }
+    }
+    pub fn edit_task(&self, p: Project, action: Action) -> EditTask {
+        EditTask {
             editors: self
                 .editors
                 .tabs
@@ -280,13 +334,6 @@ impl Studio {
             action,
             manager: self.manager.clone(),
             queue: self.queue.clone(),
-        };
-        if self.live && action == Action::Preview && !self.approved && self.available.contains(&1) {
-            self.switch(1);
-            self.editors.pending = Some(task);
-            self.note("Opening the selected storyboard in Video.");
-        } else {
-            self.bus.run(task);
         }
     }
     pub fn pause(&mut self) {
@@ -313,15 +360,19 @@ impl Studio {
         self.bus
             .ctx
             .send_viewport_cmd(egui::ViewportCommand::Title(crate::title(
-                PERSONAS[persona],
+                if self.smoke.is_some() && !self.editors.check {
+                    "Interface test"
+                } else {
+                    PERSONAS[persona]
+                },
             )));
     }
     pub fn can_step(&self, n: usize) -> bool {
         match n {
             0 => true,
             1 => self.project.is_some(),
-            2 => !self.plans.is_empty(),
-            3 | 4 => self.approved,
+            2 => !self.plans.is_empty() && !self.revised_brief(),
+            3 | 4 => self.approved && !self.revised_brief(),
             _ => false,
         }
     }
@@ -346,35 +397,29 @@ impl Studio {
             return;
         }
         match picker {
-            Picker::Style => {
-                self.start(Busy::Style, "Measuring the reference rhythm");
-                self.bus.do_work(
-                    "The style could not be measured. Choose a playable local video.",
-                    move |bus| {
-                        let card = style_lib::analyze(&paths[0], "My reference")?;
-                        bus.send(Message::Style(Box::new(card)));
-                        Ok(())
-                    },
-                );
+            Picker::Voice => {
+                if self.dialog == Some(Dialog::Narration) {
+                    self.narration.select(paths[0].clone());
+                }
             }
+            Picker::Style
+            | Picker::StyleFolder
+            | Picker::Logo
+            | Picker::Lut
+            | Picker::Analytics => self.creative_pick(picker, paths),
             Picker::Script => {
                 let Some(project) = self.project.clone() else {
                     return;
                 };
+                self.start(Busy::Style, "Matching the script to your takes");
                 self.bus.do_work(
-                    "Check that your script is a readable text file.",
+                    "The script could not be loaded. Choose a readable text file.",
                     move |bus| {
-                        let script = fs::read_to_string(&paths[0])?;
-                        let mut index = media_brain::Index::open(&project.root)?;
-                        let mut library = index.load()?;
-                        library.set_script(&script);
-                        index.store(&library, false)?;
-                        project::atomic_write(
-                            &project.root.join("media/script.md"),
-                            script.as_bytes(),
-                        )?;
-                        bus.send(Message::UpdatedLibrary(library));
-                        Ok(())
+                        crate::creative::store_script(
+                            &project,
+                            &fs::read_to_string(&paths[0])?,
+                            bus,
+                        )
                     },
                 );
             }
@@ -383,8 +428,102 @@ impl Studio {
     }
     fn receive(&mut self, msg: Message) {
         match msg {
+            Message::Levels(text) => {
+                self.status = text;
+                self.busy = None;
+            }
+            Message::Published => {
+                self.busy = None;
+                self.player.reset();
+                self.status =
+                    "Updated the linked export. Previous files are in renders/revisions.".into();
+                self.note("Published the saved editor changes.");
+            }
+            Message::Edition(path) => {
+                self.narration.finished = Some(path);
+                self.busy = None;
+                self.note("Saved a new edition alongside the original movie.");
+            }
+            #[cfg(feature = "translations")]
+            Message::Translated(text) => {
+                self.narration.request.captions = text;
+                self.busy = None;
+                self.note("Review the translated lines before exporting.");
+            }
             Message::Inventory(inv) => self.store_loaded(inv),
             Message::Documents(required) => self.store.required = required,
+            Message::Taste(taste) => {
+                if let Some(my_style) = self.cards.get_mut(4) {
+                    *my_style = taste.card.clone();
+                }
+                self.taste = *taste;
+            }
+            Message::Saved(collection) => {
+                self.creative.saved = collection;
+                self.busy = None;
+                self.note("Saved to My templates. You can use it on the next project.");
+            }
+            Message::Logo(lib, key, texture) => {
+                if let Some(media) = lib.media.iter().find(|m| m.sha256 == key) {
+                    self.pictures.insert(media.id.clone(), texture);
+                }
+                self.lib = lib;
+                self.brief.brand.logo = Some(key);
+                self.brief.brand.use_logo = true;
+                if self.busy == Some(Busy::Style) {
+                    self.busy = None;
+                }
+            }
+            Message::Lut(key) => {
+                self.brief.brand.lut = Some(key);
+                self.brief.brand.grade = planner::Grade::Imported;
+                self.busy = None;
+            }
+            Message::DropOffs(drops) => {
+                self.creative.drops = drops;
+                self.busy = None;
+                if self.creative.drops.is_empty() {
+                    self.note("Retention stayed within five points between measurements.");
+                } else if self.creative.drops.first().is_some_and(|s| s.at_s <= 3.)
+                    && let Some(i) = self.creative.hooks.iter().position(|h| h.words.is_empty())
+                {
+                    self.creative.current_hook = i;
+                    self.note("Viewers dropped off early. Hook lab suggests starting with a visual demonstration.");
+                }
+            }
+            Message::Hook(preview) => {
+                self.creative.preview = Some(preview);
+                self.creative.player.reset();
+                self.creative.player.seek(0.);
+                self.creative.player.muted = self.smoke.is_some();
+                self.creative.player.playing = self.dialog == Some(Dialog::Hooks);
+                self.busy = None;
+            }
+            Message::Revisions(review) => self.review = review,
+            Message::CommentSaved(number) => {
+                self.comment.clear();
+                self.note(format!("Saved comment {number}. Checking this shot."));
+            }
+            Message::Reviewed(update) => {
+                let time = self.player.time;
+                let second = self.player.second;
+                let compare = self.player.compare;
+                if self.plans != update.plans || !self.approved {
+                    self.player.reset();
+                    self.player.time = time;
+                    self.player.second = second;
+                    self.player.compare = compare;
+                }
+                self.busy = None;
+                self.review = update.review;
+                self.approved = update.ready;
+                self.report = update.report;
+                self.plans = update.plans;
+                self.selected = self.selected.min(self.plans.len().saturating_sub(1));
+                if !update.summary.is_empty() {
+                    self.note(update.summary);
+                }
+            }
             Message::Agents(agents) => self.agents = agents,
             Message::Catalog(entries) => self.catalog = entries,
             Message::Installed(agent) => {
@@ -408,9 +547,24 @@ impl Studio {
                 self.lib = loaded.library;
                 self.brain = Some(loaded.brain);
                 self.brief = loaded.brief;
-                self.plans = loaded.plans;
-                self.approved = loaded.previews;
-                self.report = loaded.report;
+                if !loaded.review.summary.is_empty() {
+                    self.note(loaded.review.summary);
+                }
+                self.plans = loaded.review.plans;
+                self.review = loaded.review.review;
+                self.approved = loaded.review.ready;
+                self.report = loaded.review.report;
+                self.covers = loaded.covers;
+                self.taste = loaded.local.taste;
+                self.creative = loaded.local.creative;
+                self.narration = Default::default();
+                self.cards = loaded.local.cards;
+                self.style = 0;
+                if let Some(card) = self.brief.style.clone() {
+                    self.select_card(card);
+                }
+                self.remember_brief();
+                self.comment.clear();
                 self.pictures = loaded.pictures;
                 self.selected = 0;
                 self.clean = false;
@@ -434,6 +588,21 @@ impl Studio {
                 )
             }
             Message::Progress(e) => {
+                if self.busy == Some(Busy::Render)
+                    && e.stage == "Preview ready"
+                    && !self.ready.contains(&e.id)
+                {
+                    self.note(format!("{} is ready to review.", e.id.to_uppercase()));
+                    self.ready.push(e.id.clone());
+                    if self.persona == 0
+                        && self
+                            .plans
+                            .get(self.selected)
+                            .is_some_and(|p| self.ready.contains(&p.id))
+                    {
+                        self.step = 3;
+                    }
+                }
                 self.progress = (format!("{}  ·  {}", e.id, e.stage), e.fraction)
             }
             Message::Search(q, hits) => {
@@ -442,20 +611,21 @@ impl Studio {
                 }
             }
             Message::Style(card) => {
-                self.cards.push(*card);
-                self.style = self.cards.len() - 1;
+                self.select_card(*card);
                 self.busy = None;
                 self.note("Reference measured. Only style metrics will be used.");
             }
             Message::Agent(event) => self.agent_event(event),
             Message::Approve(text, tx) => {
                 self.side = true;
+                self.dialog = None;
                 self.approval = Some((text, tx));
             }
             Message::Storyboards(plans) => {
                 self.busy = None;
                 self.step = 2;
                 self.plans = plans;
+                self.remember_brief();
                 self.selected = 0;
                 self.approved = false;
                 self.report = None;
@@ -475,9 +645,12 @@ impl Studio {
                 self.busy = None;
                 self.step = 3;
                 self.approved = true;
-                self.player.reset();
+                if self.player.second == self.selected && self.plans.len() > 1 {
+                    self.player.second = usize::from(self.selected == 0);
+                }
                 self.note("The previews are ready to compare.");
             }
+            Message::Covers(covers) => self.covers = covers,
             Message::Exported(output) => {
                 self.busy = None;
                 self.step = 4;
@@ -486,6 +659,13 @@ impl Studio {
             }
             Message::Info(text) => self.status = text,
             Message::Error(text) => {
+                if self.busy == Some(Busy::Plan) {
+                    self.approved = false;
+                    self.plans.clear();
+                    self.report = None;
+                    self.planned = None;
+                    self.step = 1;
+                }
                 if self.editors.following.take().is_some() {
                     self.live = false;
                     self.note(
@@ -501,8 +681,19 @@ impl Studio {
                     self.error = Some(text);
                 }
             }
-            Message::PreviewFrame(slot, serial, frame) => self.player.receive(slot, serial, frame),
             Message::UpdatedLibrary(lib) => {
+                self.creative.hooks = planner::hooks(&lib);
+                self.creative.current_hook = 0;
+                self.creative.preview = None;
+                self.brief.hook = None;
+                self.brief.hook_line = None;
+                self.brief.missing_lines.clear();
+                self.busy = None;
+                self.approved = false;
+                self.report = None;
+                self.plans.clear();
+                self.planned = None;
+                self.step = 1;
                 self.lib = lib;
                 self.note("Script matched to recorded words.");
             }
@@ -526,6 +717,9 @@ impl Studio {
                     "preview" => (0.45, "Making previews"),
                     "export" => (0.62, "Rendering the movies"),
                     "inspect" => (0.92, "Checking editor projects"),
+                    "get_comments" => (0.18, "Reading your feedback"),
+                    "suggest_edit" => (0.35, "Finding a change for this shot"),
+                    "resolve_comment" => (0.53, "Saving the edit and its changes"),
                     _ => return,
                 };
                 self.note(verb);
@@ -543,7 +737,11 @@ impl Studio {
                 .collect::<Vec<_>>()
         });
         if !paths.is_empty() {
-            let mode = if self.project.is_some()
+            let mode = if self.dialog == Some(Dialog::Narration) {
+                Picker::Voice
+            } else if self.dialog == Some(Dialog::Styles) {
+                Picker::Style
+            } else if self.project.is_some()
                 && paths.len() == 1
                 && paths[0]
                     .extension()
@@ -555,8 +753,29 @@ impl Studio {
             };
             self.pick(mode, paths);
         }
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.dialog = None;
+        if self.dialog.is_some() {
+            return;
+        }
+        if self.persona == 0
+            && self.step == 3
+            && self.dialog.is_none()
+            && !ctx.egui_wants_keyboard_input()
+            && ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Z))
+        {
+            let redo = ctx.input(|i| i.modifiers.shift);
+            if self.review.revisions.get(self.selected).is_some_and(|r| {
+                if redo {
+                    r.redo.is_some()
+                } else {
+                    !r.changes.is_empty()
+                }
+            }) {
+                self.review_edit(crate::review::Edit::Restore(if redo {
+                    planner::review::Direction::Redo
+                } else {
+                    planner::review::Direction::Undo
+                }));
+            }
         }
         let keys = [
             Key::Num1,
@@ -583,7 +802,7 @@ impl Studio {
 impl eframe::App for Studio {
     fn raw_input_hook(&mut self, _ctx: &Context, raw: &mut egui::RawInput) {
         if let Some(test) = &mut self.smoke {
-            test.input(raw);
+            test.input(raw, !self.editors.check);
         }
     }
     fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
@@ -599,10 +818,31 @@ impl eframe::App for Studio {
         self.input(&ctx);
         self.editor_input(&ctx);
         if ctx.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(Key::L)) {
-            self.t = Palette::new(!self.t.light);
-            self.t.apply(&ctx);
+            self.change_appearance(ui_kit::Appearance {
+                light: !self.t.light,
+                ..self.t.appearance()
+            });
+        }
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Comma)) {
+            self.dialog = Some(Dialog::Appearance);
+        }
+        if self.persona == 0
+            && self.step == 3
+            && self.dialog.is_none()
+            && !ctx.egui_wants_keyboard_input()
+            && ctx.input(|i| i.key_pressed(Key::Space))
+        {
+            self.player.playing = !self.player.playing;
         }
         self.chrome(ui);
+        if self.persona != 0 || self.step != 3 {
+            self.player.suspend();
+        } else if self.dialog.is_some() {
+            self.player.playing = false;
+        }
+        if self.dialog != Some(Dialog::Hooks) {
+            self.creative.player.suspend();
+        }
         self.editors.hide_except(if self.dialog.is_some() {
             0
         } else {

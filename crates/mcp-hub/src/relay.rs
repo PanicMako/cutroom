@@ -23,6 +23,22 @@ pub struct TaskServers {
     relays: Vec<Relay>,
 }
 impl TaskServers {
+    #[cfg(feature = "translations")]
+    pub(crate) fn caption_task(
+        root: &Path,
+        bin: &Path,
+        draft: crate::captions::Draft,
+    ) -> Result<Self> {
+        let mut group = Self::new(root, bin, &[])?;
+        for spec in &mut group.specs {
+            let mut hub = Hub::new(root, &spec.name)?;
+            hub.captions_only(draft.clone());
+            let relay = Relay::start(hub)?;
+            spec.args = vec!["--relay".into(), relay.address.clone()];
+            group.relays.push(relay);
+        }
+        Ok(group)
+    }
     pub fn new(root: &Path, bin: &Path, live: &[Endpoint]) -> Result<Self> {
         let mut group = Self {
             specs: servers(root, bin),

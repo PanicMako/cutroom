@@ -73,9 +73,9 @@ pub fn button(ui: &mut Ui, t: Palette, text: &str, glyph: Option<Icon>, kind: Ki
         let painter = ui.painter();
         painter.rect(
             r,
-            if small { 15 } else { 8 },
+            if small { 15 } else { 18 },
             bg,
-            Stroke::new(1., edge),
+            Stroke::new(1., if response.has_focus() { t.strong } else { edge }),
             StrokeKind::Inside,
         );
         if let Some(i) = glyph {
@@ -123,7 +123,7 @@ pub fn card(t: Palette, pad: i8) -> Frame {
     Frame::NONE
         .fill(t.card)
         .inner_margin(Margin::same(pad))
-        .corner_radius(12)
+        .corner_radius(21)
         .stroke(Stroke::new(1., t.edge))
 }
 pub fn pill(ui: &mut Ui, text: &str, color: C) {

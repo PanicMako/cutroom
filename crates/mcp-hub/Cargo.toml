@@ -23,3 +23,6 @@ uuid.workspace = true
 [[bin]]
 name = "cutroom-mcp"
 path = "src/main.rs"
+
+[features]
+translations = ["render-farm/translations"]

@@ -5,7 +5,7 @@ use egui::{ColorImage, TextureHandle};
 use mcp_hub::{Action, SessionRequest};
 use media_brain::{Hit, Index, Library, Progress};
 use planner::{Brief, EditPlan};
-use project::{Project, save_json};
+use project::Project;
 use render_farm::{Queue, Report};
 use serde_json::json;
 use std::{
@@ -40,13 +40,18 @@ pub struct Loaded {
     pub library: Library,
     pub brain: Brain,
     pub brief: Brief,
-    pub plans: Vec<EditPlan>,
-    pub previews: bool,
-    pub report: Option<Report>,
+    pub review: crate::review::Update,
+    pub local: crate::creative::LocalLibrary,
     pub pictures: HashMap<String, TextureHandle>,
+    pub covers: Vec<TextureHandle>,
 }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Picker {
+    Voice,
+    StyleFolder,
+    Logo,
+    Lut,
+    Analytics,
     Files,
     Folder,
     Open,
@@ -54,6 +59,20 @@ pub enum Picker {
     Script,
 }
 pub enum Message {
+    Levels(String),
+    Published,
+    Edition(PathBuf),
+    #[cfg(feature = "translations")]
+    Translated(Vec<String>),
+    Saved(planner::Collection),
+    Logo(Library, String, TextureHandle),
+    Lut(String),
+    DropOffs(Vec<style_lib::DropOff>),
+    Hook(crate::creative::HookPreview),
+    Taste(Box<style_lib::Taste>),
+    Reviewed(Box<crate::review::Update>),
+    CommentSaved(u64),
+    Revisions(crate::review::Review),
     Inventory(crate::modules::Inventory),
     Picked(Picker, Vec<PathBuf>),
     Agents(Vec<Detected>),
@@ -68,11 +87,11 @@ pub enum Message {
     Storyboards(Vec<EditPlan>),
     Documents(Vec<craft_adapter::App>),
     Previews,
+    Covers(Vec<TextureHandle>),
     Exported(Report),
     Progress(render_farm::Event),
     Info(String),
     Error(String),
-    PreviewFrame(usize, u64, TextureHandle),
     UpdatedLibrary(Library),
 }
 #[derive(Clone)]
@@ -106,10 +125,34 @@ impl Bus {
             move |bus| {
                 let dialog = rfd::FileDialog::new();
                 let chosen = match mode {
-                    Picker::Folder | Picker::Open => dialog.pick_folder().into_iter().collect(),
+                    Picker::Voice => dialog
+                        .add_filter(
+                            "Own recording",
+                            &["wav", "m4a", "flac", "mp3", "aiff", "ogg", "aac"],
+                        )
+                        .pick_file()
+                        .into_iter()
+                        .collect(),
+                    Picker::Folder | Picker::Open | Picker::StyleFolder => {
+                        dialog.pick_folder().into_iter().collect()
+                    }
                     Picker::Files => dialog.pick_files().unwrap_or_default(),
                     Picker::Style => dialog
                         .add_filter("Video", &["mp4", "mov", "mkv", "webm"])
+                        .pick_files()
+                        .unwrap_or_default(),
+                    Picker::Lut => dialog
+                        .add_filter("3D color lookup table", &["cube"])
+                        .pick_file()
+                        .into_iter()
+                        .collect(),
+                    Picker::Logo => dialog
+                        .add_filter("Logo", &["png", "jpg", "jpeg"])
+                        .pick_file()
+                        .into_iter()
+                        .collect(),
+                    Picker::Analytics => dialog
+                        .add_filter("Retention CSV", &["csv"])
                         .pick_file()
                         .into_iter()
                         .collect(),
@@ -123,6 +166,14 @@ impl Bus {
                 Ok(())
             },
         );
+    }
+    pub fn covers(&self, p: &Project, report: &Report) -> Vec<TextureHandle> {
+        report
+            .pack
+            .thumbnails
+            .iter()
+            .filter_map(|path| self.texture(&p.scoped(path).ok()?, 540).ok())
+            .collect()
     }
     pub fn texture(&self, path: &Path, width: u32) -> Result<TextureHandle> {
         let image = image::open(path)?.thumbnail(width, width).to_rgba8();
@@ -147,8 +198,10 @@ impl Bus {
                 } else {
                     selected_files(&paths, &out, &agent)?
                 };
-                let scan = !opening || !project.root.join("index.sqlite").is_file();
-                let brain = daemon(&project, scan, bus, &stop)?;
+                // Checking source digests on reopen also catches an edited
+                // script, replaced media and moved project folders. The
+                // daemon reuses cached analysis for unchanged sources.
+                let brain = daemon(&project, bus, &stop)?;
                 let library = Index::open(&project.root)?.load()?;
                 let mut pictures = HashMap::new();
                 for m in &library.media {
@@ -159,26 +212,25 @@ impl Bus {
                         pictures.insert(m.id.clone(), img);
                     }
                 }
-                let brief = fs::read(project.root.join("brief.json"))
-                    .ok()
-                    .and_then(|bytes| serde_json::from_slice::<Brief>(&bytes).ok())
-                    .unwrap_or_default();
-                let plans = (1..=brief.versions.min(10))
-                    .filter_map(|i| planner::agent::read_plan(&project.root, &format!("v{i}")).ok())
-                    .collect();
-                let previews = project.root.join("renders/previews/index.json").is_file();
-                let report = fs::read(project.root.join("report.json"))
-                    .ok()
-                    .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+                let mut brief = Brief::load(&project)?;
+                if !opening {
+                    brief.full_pack = true;
+                }
+                let review = crate::review::Update::load(&project, brief.versions)?;
+                let local = crate::creative::LocalLibrary::open(&library)?;
                 bus.send(Message::Loaded(Box::new(Loaded {
+                    covers: review
+                        .report
+                        .as_ref()
+                        .map(|r| bus.covers(&project, r))
+                        .unwrap_or_default(),
                     required: module_manager::required(&project.root),
                     project,
                     library,
                     brain,
                     brief,
-                    plans,
-                    previews,
-                    report,
+                    review,
+                    local,
                     pictures,
                 })));
                 Ok(())
@@ -243,7 +295,7 @@ fn selected_files(paths: &[PathBuf], out: &Path, agent: &str) -> Result<Project>
     }
     render_farm::stage(&base, out, agent, &Queue::default())
 }
-fn daemon(p: &Project, scan: bool, bus: &Bus, stop: &acp_client::Stop) -> Result<Brain> {
+fn daemon(p: &Project, bus: &Bus, stop: &acp_client::Stop) -> Result<Brain> {
     let socket = tempfile::tempdir()?;
     let address = if cfg!(target_os = "macos") {
         socket.path().join("brain").to_string_lossy().into_owned()
@@ -257,9 +309,7 @@ fn daemon(p: &Project, scan: bool, bus: &Bus, stop: &acp_client::Stop) -> Result
         .arg(&address)
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    if scan {
-        cmd.arg("--in").arg(p.root.join("media"));
-    }
+    cmd.arg("--in").arg(p.scoped(Path::new("media"))?);
     let mut child = cmd.spawn()?;
     let stdout = child.stdout.take().unwrap();
     let mut brain = Brain {
@@ -305,22 +355,47 @@ pub struct EditTask {
 impl EditTask {
     fn run(mut self, bus: &Bus) -> Result<()> {
         let p = &mut self.project;
+        if self.action == Action::Storyboard {
+            let lib = Index::open(&p.root)?.load()?;
+            crate::creative::attach_assets(p, &lib, self.brief.look(), bus)?;
+            planner::Inputs::invalidate(p)?;
+        } else {
+            ensure!(
+                planner::Inputs::current(p, &Index::open(&p.root)?.load()?)?,
+                "The source or brief changed. Plan the storyboards again."
+            );
+        }
         p.settings.agent = self.agent.clone();
+        p.settings.brand_kit = Some(self.brief.look().name.clone());
         p.settings.style_cards = self.brief.style.iter().map(|s| s.id.to_string()).collect();
         p.save()?;
-        save_json(&p.root.join("brief.json"), &self.brief)?;
+        self.brief.save(p)?;
         let library = Index::open(&p.root)?.load()?;
+        let inputs = planner::Inputs::capture(p, &library)?;
         if self.action == Action::Preview {
             for plan in &self.plans {
-                planner::agent::write_plan(p, &library, plan)?;
+                if planner::agent::read_plan(&p.root, &plan.id).as_ref().ok() != Some(plan) {
+                    planner::review::save_plan(
+                        p,
+                        &library,
+                        plan,
+                        "user",
+                        "Edited the storyboard before preview",
+                    )?;
+                }
             }
         }
         if self.agent == "rules" {
             match self.action {
                 Action::Storyboard => {
                     for plan in planner::plan_versions(&library, &self.brief)? {
-                        planner::agent::write_plan(p, &library, &plan)?;
-                        p.record("rules", "write_plan", json!({"id":plan.id,"after":plan}))?;
+                        planner::review::save_plan(
+                            p,
+                            &library,
+                            &plan,
+                            "rules",
+                            "Planned the storyboard",
+                        )?;
                     }
                 }
                 Action::Preview => {
@@ -332,50 +407,22 @@ impl EditTask {
                     )?)?;
                     render_farm::export(p, &library, &self.plans, previews, &self.queue)?;
                 }
-                Action::All => unreachable!(),
+                Action::Comment(_) | Action::All => unreachable!(),
             }
         } else {
-            let agent = if self.agent == "mock" {
-                Agent::new(
-                    "mock",
-                    "Scripted agent",
-                    mcp_hub::sibling("mock-agent")?,
-                    vec![],
-                )
-            } else {
-                acp_client::resolve(&self.agent)?
-            };
-            let request = SessionRequest {
-                project: p,
-                agent: &agent,
-                binary: &mcp_hub::sibling("cutroom-mcp")?,
-                action: self.action,
-            };
-            mcp_hub::run_with_editors(
-                &self.manager,
-                request,
-                &self.editors,
-                Some(self.queue.clone()),
-                |event| {
-                    if let Event::Permission { title, .. } = &event {
-                        let (tx, rx) = mpsc::channel();
-                        bus.send(Message::Approve(title.clone(), tx));
-                        let start = Instant::now();
-                        while !self.manager.stop.cancelled()
-                            && start.elapsed() < Duration::from_secs(300)
-                        {
-                            match rx.recv_timeout(Duration::from_millis(100)) {
-                                Ok(decision) => return decision,
-                                Err(mpsc::RecvTimeoutError::Disconnected) => return false,
-                                Err(_) => {}
-                            }
-                        }
-                    } else {
-                        bus.send(Message::Agent(event));
-                    }
-                    false
-                },
-            )?;
+            self.run_agent(bus, self.action)?;
+        }
+        let p = &self.project;
+        if self.action == Action::Storyboard {
+            for n in 1..=self.brief.versions {
+                planner::agent::read_plan(&p.root, &format!("v{n}"))?.validate(&library)?;
+            }
+            inputs.save(p)?;
+        }
+        if matches!(self.action, Action::Storyboard | Action::Preview) {
+            bus.send(Message::Revisions(
+                crate::review::Update::load(p, self.brief.versions)?.review,
+            ));
         }
         if matches!(self.action, Action::Preview | Action::Export) {
             bus.send(Message::Documents(module_manager::required(&p.root)));
@@ -387,11 +434,60 @@ impl EditTask {
                     .collect::<Result<Vec<_>>>()?,
             ),
             Action::Preview => Message::Previews,
-            Action::Export => Message::Exported(serde_json::from_slice(
-                &fs::read(p.root.join("report.json")).context("Retry the export.")?,
-            )?),
-            Action::All => unreachable!(),
+            Action::Export => {
+                let report = serde_json::from_slice(
+                    &fs::read(p.root.join("report.json")).context("Retry the export.")?,
+                )?;
+                bus.send(Message::Covers(bus.covers(p, &report)));
+                Message::Exported(report)
+            }
+            Action::Comment(_) | Action::All => unreachable!(),
         });
+        Ok(())
+    }
+    pub fn run_agent(&self, bus: &Bus, action: Action) -> Result<()> {
+        let p = &self.project;
+        let agent = if self.agent == "mock" {
+            Agent::new(
+                "mock",
+                "Scripted agent",
+                mcp_hub::sibling("mock-agent")?,
+                vec![],
+            )
+        } else {
+            acp_client::resolve(&self.agent)?
+        };
+        let request = SessionRequest {
+            project: p,
+            agent: &agent,
+            binary: &mcp_hub::sibling("cutroom-mcp")?,
+            action,
+        };
+        mcp_hub::run_with_editors(
+            &self.manager,
+            request,
+            &self.editors,
+            Some(self.queue.clone()),
+            |event| {
+                if let Event::Permission { title, .. } = &event {
+                    let (tx, rx) = mpsc::channel();
+                    bus.send(Message::Approve(title.clone(), tx));
+                    let start = Instant::now();
+                    while !self.manager.stop.cancelled()
+                        && start.elapsed() < Duration::from_secs(300)
+                    {
+                        match rx.recv_timeout(Duration::from_millis(100)) {
+                            Ok(decision) => return decision,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+                            Err(_) => {}
+                        }
+                    }
+                } else {
+                    bus.send(Message::Agent(event));
+                }
+                false
+            },
+        )?;
         Ok(())
     }
 }

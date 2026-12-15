@@ -14,7 +14,7 @@ pub enum MissingShot {
     Shoot,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Brief {
     pub versions: usize,
@@ -27,6 +27,19 @@ pub struct Brief {
     pub hook_line: Option<usize>,
     pub beat_sync: bool,
     pub title: String,
+    pub hook: Option<Hook>,
+    pub builtin: Builtin,
+    pub platform: Platform,
+    pub tone: Tone,
+    pub audience: Audience,
+    pub goal: Goal,
+    pub brand: BrandKit,
+    pub template: Option<Template>,
+    pub series: Option<SeriesKit>,
+    pub auto_duck: bool,
+    pub screen_polish: bool,
+    pub full_pack: bool,
+    pub missing_lines: std::collections::BTreeMap<usize, MissingShot>,
 }
 impl Default for Brief {
     fn default() -> Self {
@@ -41,7 +54,60 @@ impl Default for Brief {
             hook_line: None,
             beat_sync: true,
             title: String::new(),
+            hook: None,
+            builtin: Builtin::default(),
+            platform: Platform::default(),
+            tone: Tone::default(),
+            audience: Audience::default(),
+            goal: Goal::default(),
+            brand: BrandKit::default(),
+            template: None,
+            series: None,
+            auto_duck: true,
+            screen_polish: true,
+            full_pack: false,
+            missing_lines: Default::default(),
         }
+    }
+}
+impl Brief {
+    /// Delivery formats can be chosen at export. Every other change must
+    /// go through planning again before approving the storyboard.
+    pub fn same_story(&self, planned: &Self) -> bool {
+        if self.full_pack == planned.full_pack {
+            return self == planned;
+        }
+        let mut draft = self.clone();
+        draft.full_pack = planned.full_pack;
+        &draft == planned
+    }
+    pub fn look(&self) -> &BrandKit {
+        self.series.as_ref().map_or(&self.brand, |s| &s.brand)
+    }
+    pub fn set_platform(&mut self, platform: Platform) {
+        self.platform = platform;
+        self.loudness_lufs = platform.loudness().lufs();
+        self.aspect = platform.aspect();
+    }
+    pub fn missing_choice(&self, line: usize) -> MissingShot {
+        self.missing_lines
+            .get(&line)
+            .copied()
+            .unwrap_or(self.missing)
+    }
+    pub fn load(project: &project::Project) -> Result<Self> {
+        let path = project.scoped(std::path::Path::new("brief.json"))?;
+        let brief: Self = if path.exists() {
+            serde_json::from_slice(&std::fs::read(path)?)?
+        } else {
+            Self::default()
+        };
+        brief.look().validate()?;
+        Ok(brief)
+    }
+    pub fn save(&self, project: &project::Project) -> Result<()> {
+        self.look().save(project)?;
+        project::save_json(&project.scoped(std::path::Path::new("brief.json"))?, self)
     }
 }
 
@@ -138,7 +204,8 @@ fn storyboard<'a>(
         .enumerate()
         .filter(|(_, l)| {
             !l.matches.is_empty()
-                || brief.missing == MissingShot::Graphic && strategy != Strategy::Teaser15s
+                || brief.missing_choice(l.number) == MissingShot::Graphic
+                    && strategy != Strategy::Teaser15s
         })
         .map(|(i, l)| {
             let role = if lines.len() > 1 && i + 1 == lines.len() {
@@ -219,6 +286,51 @@ fn storyboard<'a>(
         order[..end].rotate_left(1);
         order[0].role = Hook;
     }
+    if strategy != Strategy::StoryArc {
+        match brief.goal {
+            Goal::Explain => front(&mut order, Problem),
+            Goal::Sell => front(&mut order, Proof),
+            Goal::Recap => front(&mut order, Demo),
+            Goal::Launch => {}
+        }
+    }
+    if let Some(template) = brief
+        .template
+        .as_ref()
+        .filter(|_| strategy == Strategy::Custom)
+    {
+        let mut used = HashSet::new();
+        let source = order.clone();
+        order = template
+            .beats
+            .iter()
+            .map(|beat| {
+                let pick = source
+                    .iter()
+                    .find(|m| {
+                        m.line.is_some_and(|l| Some(l.number) == beat.line) && beat.line.is_some()
+                    })
+                    .or_else(|| {
+                        source.iter().find(|m| {
+                            m.role == beat.role && m.line.is_some_and(|l| !used.contains(&l.number))
+                        })
+                    })
+                    .or_else(|| {
+                        source
+                            .iter()
+                            .find(|m| m.line.is_some_and(|l| !used.contains(&l.number)))
+                    });
+                let line = pick.and_then(|m| m.line);
+                if let Some(line) = line {
+                    used.insert(line.number);
+                }
+                Moment {
+                    line,
+                    role: beat.role,
+                }
+            })
+            .collect();
+    }
     if let Some(i) = order
         .iter()
         .position(|b| brief.hook_line.is_some() && b.line.map(|l| l.number) == brief.hook_line)
@@ -284,7 +396,7 @@ fn clip(m: &Media, track: Track, start: f64, offset: f64, duration: f64) -> Clip
         offset_s: offset,
         speed: 1.,
         reframe: match m.bin {
-            Bin::TalkingHead => Reframe::TrackSubject,
+            Bin::TalkingHead | Bin::BRoll | Bin::Photo => Reframe::TrackSubject,
             Bin::ScreenRecording => Reframe::FollowCursor,
             _ => Reframe::Center,
         },
@@ -304,7 +416,13 @@ struct Director<'a> {
     last: Option<&'a str>,
 }
 impl<'a> Director<'a> {
-    fn choose(&self, m: Moment<'_>, piece: usize) -> &'a Media {
+    fn choose(
+        &self,
+        m: Moment<'_>,
+        piece: usize,
+        brief: &Brief,
+        pattern: Option<&ShotPattern>,
+    ) -> &'a Media {
         use Bin::*;
         let preferred = match self.strategy {
             Strategy::HookFirstFast => [TalkingHead, BRoll, ScreenRecording][self.serial % 3],
@@ -336,6 +454,19 @@ impl<'a> Director<'a> {
             }
             Strategy::Custom => BRoll,
         };
+        let preferred = match (brief.builtin, brief.audience, m.role, piece) {
+            (Builtin::Testimonial | Builtin::Podcast, _, _, 0) | (_, Audience::Team, _, 0) => {
+                TalkingHead
+            }
+            (Builtin::Changelog, _, _, _)
+            | (_, Audience::Developers, Role::Demo | Role::Proof | Role::Solution, _) => {
+                ScreenRecording
+            }
+            (_, Audience::Customers, Role::Proof | Role::Cta, _) => BRoll,
+            (Builtin::Reel, _, _, 1) => BRoll,
+            _ => preferred,
+        };
+        let preferred = pattern.map_or(preferred, |s| s.bin);
         let n = self.pictures.len();
         let candidate = (self.serial + self.version) % n;
         (0..n)
@@ -348,12 +479,24 @@ impl<'a> Director<'a> {
                 let unmatched =
                     source.bin == TalkingHead && m.take().is_none_or(|t| t.media_id != source.id);
                 let repeat = Some(source.id.as_str()) == self.last;
-                (bad, unmatched, repeat, source.bin != preferred)
+                (
+                    bad,
+                    unmatched,
+                    pattern.is_some() && source.bin != preferred,
+                    repeat,
+                    source.bin != preferred,
+                )
             })
             .unwrap()
     }
     fn compose(&mut self, m: Moment<'_>, length: usize, index: usize, brief: &Brief) -> Beat {
         let duration = seconds(length);
+        let template = brief
+            .template
+            .as_ref()
+            .filter(|_| self.strategy == Strategy::Custom)
+            .and_then(|t| t.beats.get(index));
+        let kit = brief.look();
         let mut b = Beat {
             role: m.role,
             script_line: m
@@ -362,7 +505,7 @@ impl<'a> Director<'a> {
                 .filter(|_| !self.library.lines.is_empty()),
             duration_s: duration,
             clips: vec![],
-            captions: true,
+            captions: template.is_none_or(|b| b.captions),
             cues: vec![],
             motion_graphics: vec![],
             sfx: vec![],
@@ -383,9 +526,14 @@ impl<'a> Director<'a> {
                     .iter()
                     .filter(|w| w.start >= t.start - 0.001 && w.end <= t.end + 0.001)
                     .collect();
-                let group = self.style.map_or(6, |s| {
-                    s.captions.words_per_line.round().clamp(2., 10.) as usize
-                });
+                let group = match kit.captions {
+                    CaptionLook::Emphasis => 3,
+                    CaptionLook::Minimal => 7,
+                    CaptionLook::Center => 4,
+                    CaptionLook::Standard => self.style.map_or(6, |s| {
+                        s.captions.words_per_line.round().clamp(2., 10.) as usize
+                    }),
+                };
                 for chunk in words.chunks(group) {
                     let at_s = (chunk[0].start - voice_in).max(0.);
                     let end_s = (chunk.last().unwrap().end - voice_in).min(duration);
@@ -394,10 +542,19 @@ impl<'a> Director<'a> {
                         .map(|w| w.text.as_str())
                         .collect::<Vec<_>>()
                         .join(" ");
-                    if let Some(style) = self.style
-                        && style.captions.case == style_lib::Case::Upper
+                    if kit.captions == CaptionLook::Emphasis
+                        || (kit.captions == CaptionLook::Standard
+                            && self
+                                .style
+                                .is_some_and(|style| style.captions.case == style_lib::Case::Upper))
                     {
                         text = text.to_uppercase();
+                    } else if kit.captions == CaptionLook::Standard
+                        && self
+                            .style
+                            .is_some_and(|s| s.captions.case == style_lib::Case::Lower)
+                    {
+                        text = text.to_lowercase();
                     }
                     if end_s > at_s {
                         b.cues.push(Caption { at_s, end_s, text });
@@ -408,14 +565,17 @@ impl<'a> Director<'a> {
         let mut elapsed = 0;
         let mut piece = 0;
         while elapsed < length {
-            let source = self.choose(m, piece);
+            let pattern = template.and_then(|b| b.shots.get(piece));
+            let source = self.choose(m, piece, brief, pattern);
             let available = if source.probe.fps == 0. {
                 length
             } else {
                 (source.probe.duration * FPS).floor() as usize
             };
             let remaining = length - elapsed;
-            let ideal = if remaining * 3 < self.shot * 4 {
+            let ideal = if let Some(shot) = pattern {
+                frames(shot.duration_s).max(1)
+            } else if remaining * 3 < self.shot * 4 {
                 remaining
             } else {
                 self.shot
@@ -462,6 +622,15 @@ impl<'a> Director<'a> {
             {
                 picture.punch_in = 1.08;
             }
+            if let Some(pattern) = pattern {
+                picture.transition_in = pattern.transition;
+                picture.punch_in = pattern.punch_in;
+            } else if brief.tone == Tone::Bold && piece == 0 {
+                picture.punch_in = 1.12;
+            }
+            if !brief.screen_polish && picture.reframe == Reframe::FollowCursor {
+                picture.reframe = Reframe::Center;
+            }
             b.clips.push(picture);
             elapsed += count;
             piece += 1;
@@ -492,6 +661,10 @@ impl<'a> Director<'a> {
             });
             let text = if missing {
                 m.text()
+            } else if index == 0 && !kit.intro.trim().is_empty() {
+                kit.intro.as_str()
+            } else if m.role == Role::Cta && !kit.outro.trim().is_empty() {
+                kit.outro.as_str()
             } else if index == 0 && !brief.title.trim().is_empty() {
                 brief.title.as_str()
             } else if kind == GraphicKind::LowerThird {
@@ -510,11 +683,7 @@ impl<'a> Director<'a> {
                 });
             }
             if m.role == Role::Cta
-                && let Some(logo) = self
-                    .library
-                    .media
-                    .iter()
-                    .find(|m| m.bin == Bin::Graphic && editable(m))
+                && let Some(logo) = kit.logo(self.library)
             {
                 b.clips.push(clip(logo, Track::Overlay, 0., 0., duration));
             }
@@ -535,6 +704,13 @@ impl<'a> Director<'a> {
 }
 
 pub fn plan_versions(library: &Library, brief: &Brief) -> Result<Vec<EditPlan>> {
+    brief.look().validate()?;
+    if let Some(template) = &brief.template {
+        template.validate()?;
+    }
+    if let Some(series) = &brief.series {
+        series.validate()?;
+    }
     ensure!(
         (1..=10).contains(&brief.versions),
         "Choose between one and ten versions."
@@ -560,10 +736,18 @@ pub fn plan_versions(library: &Library, brief: &Brief) -> Result<Vec<EditPlan>> 
     } else {
         &library.lines
     };
+    let mood = brief.look().music;
     let track = library
         .media
         .iter()
-        .find(|m| m.bin == Bin::Music && editable(m) && m.probe.duration > 0.);
+        .filter(|m| {
+            mood != MusicMood::Off && m.bin == Bin::Music && editable(m) && m.probe.duration > 0.
+        })
+        .min_by_key(|m| match mood {
+            MusicMood::Quiet => (m.audio.onsets_per_min * 100.) as i32,
+            MusicMood::Energetic => -(m.audio.onsets_per_min * 100.) as i32,
+            _ => 0,
+        });
     let interval = track.and_then(|t| {
         style_lib::median(
             &t.audio
@@ -573,7 +757,11 @@ pub fn plan_versions(library: &Library, brief: &Brief) -> Result<Vec<EditPlan>> 
                 .collect::<Vec<_>>(),
         )
     });
-    let sync = brief.beat_sync && interval.is_some();
+    let sync = brief
+        .series
+        .as_ref()
+        .map_or(brief.beat_sync, |s| s.beat_sync)
+        && interval.is_some();
     let grid = if sync {
         frames(interval.unwrap()).clamp(1, 48)
     } else {
@@ -584,15 +772,60 @@ pub fn plan_versions(library: &Library, brief: &Brief) -> Result<Vec<EditPlan>> 
     card.validate()?;
     (0..brief.versions)
         .map(|i| {
-            let strategy = ALL[i % ALL.len()];
+            let template = brief.template.as_ref().filter(|_| i == 0);
+            let strategy = if template.is_some() {
+                Strategy::Custom
+            } else {
+                ALL[i % ALL.len()]
+            };
             let total = frames(
                 brief
                     .duration_s
                     .unwrap_or_else(|| strategy.target_seconds()),
             );
-            let style = (strategy == Strategy::StyleMatch && brief.strength > 0.).then_some(card);
+            let style =
+                (strategy == Strategy::StyleMatch && brief.strength > 0. && brief.series.is_none())
+                    .then_some(card);
             let mut order = storyboard(lines, strategy, brief, i / ALL.len(), pictures.len());
-            let lengths = allocate(&mut order, total, grid);
+            let hook = brief.hook.as_ref().filter(|_| total >= frames(3.));
+            if let Some(hook) = hook
+                && let Some(pos) = order.iter().position(|m| {
+                    m.line.is_some_and(|l| Some(l.number) == hook.line)
+                        || (hook.line.is_none() && !hook.words.is_empty() && m.text() == hook.words)
+                })
+            {
+                order.remove(pos);
+            }
+            let remaining = if hook.is_some() {
+                total - frames(3.)
+            } else {
+                total
+            };
+            let lengths = if remaining == 0 {
+                order.clear();
+                vec![]
+            } else if let Some(t) = template.filter(|t| {
+                hook.is_none()
+                    && frames(t.duration()) == remaining
+                    && t.beats.len() == order.len()
+                    && t.beats.iter().zip(&order).all(|(b, m)| {
+                        m.take()
+                            .is_none_or(|take| take.end - take.start <= b.duration_s)
+                    })
+            }) {
+                let lengths = t
+                    .beats
+                    .iter()
+                    .map(|b| frames(b.duration_s))
+                    .collect::<Vec<_>>();
+                if lengths.iter().sum::<usize>() == remaining && !lengths.contains(&0) {
+                    lengths
+                } else {
+                    allocate(&mut order, remaining, grid)
+                }
+            } else {
+                allocate(&mut order, remaining, grid)
+            };
             let strength = if style.is_some() { brief.strength } else { 0. };
             let rate = match strategy {
                 Strategy::HookFirstFast => 1.,
@@ -604,7 +837,19 @@ pub fn plan_versions(library: &Library, brief: &Brief) -> Result<Vec<EditPlan>> 
                 }
                 Strategy::Custom => 2.5,
             };
-            let shot = if style.is_some() {
+            let rate = if let Some(series) = &brief.series {
+                series.median_shot_s
+            } else if style.is_some() {
+                rate
+            } else {
+                rate * match brief.tone {
+                    Tone::Calm => 1.35,
+                    Tone::Bold => 0.8,
+                    Tone::Playful => 0.7,
+                    Tone::Confident => 1.,
+                }
+            };
+            let shot = if style.is_some() || brief.series.is_some() {
                 frames(rate).clamp(3, total.max(3))
             } else {
                 ((frames(rate) + grid / 2) / grid * grid).max(grid)
@@ -614,17 +859,22 @@ pub fn plan_versions(library: &Library, brief: &Brief) -> Result<Vec<EditPlan>> 
                 version: i,
                 pictures: pictures.clone(),
                 library,
-                style,
+                style: style.or(brief.style.as_ref().filter(|_| brief.strength >= 0.5)),
                 shot,
                 serial: 0,
                 last: None,
             };
-            let beats: Vec<_> = order
+            let mut beats: Vec<_> = order
                 .iter()
                 .zip(lengths)
                 .enumerate()
-                .map(|(i, (&moment, n))| director.compose(moment, n, i, brief))
+                .map(|(i, (&moment, n))| {
+                    director.compose(moment, n, i + usize::from(hook.is_some()), brief)
+                })
                 .collect();
+            if let Some(hook) = hook {
+                beats.insert(0, hook.beat(library, brief)?);
+            }
             let flagged_lines = library
                 .lines
                 .iter()
@@ -648,7 +898,15 @@ pub fn plan_versions(library: &Library, brief: &Brief) -> Result<Vec<EditPlan>> 
             let plan = EditPlan {
                 id: format!("v{}", i + 1),
                 strategy,
-                rationale: rationale(strategy).into(),
+                rationale: template.map_or_else(
+                    || rationale(strategy).into(),
+                    |t| {
+                        format!(
+                            "Recreate the {} structure with this project's shots.",
+                            t.name
+                        )
+                    },
+                ),
                 target: Target {
                     duration_s,
                     fps: FPS,
@@ -663,9 +921,21 @@ pub fn plan_versions(library: &Library, brief: &Brief) -> Result<Vec<EditPlan>> 
                 music: track.map(|m| Music {
                     media_id: m.id.clone(),
                     in_s: if sync { m.audio.beats[0] } else { 0. },
-                    gain_db: -10.,
+                    gain_db: template
+                        .and_then(|t| t.music_gain_db)
+                        .unwrap_or(match mood {
+                            MusicMood::Quiet => -17.,
+                            MusicMood::Energetic => -7.,
+                            _ => -10.,
+                        }),
                     beat_sync: sync,
-                    duck_db: style.map_or(-12., |s| s.audio.music_ducking_db),
+                    duck_db: if !brief.auto_duck {
+                        0.
+                    } else if let Some(t) = template {
+                        t.duck_db
+                    } else {
+                        style.map_or(-12., |s| s.audio.music_ducking_db)
+                    },
                 }),
                 thumbnail_frames_s: vec![duration_s * 0.06, duration_s * 0.44, duration_s * 0.82],
             };

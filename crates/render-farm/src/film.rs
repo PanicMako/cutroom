@@ -6,7 +6,7 @@ use craft_adapter::{
     Placement, Session, Transform as T,
 };
 use media_brain::{Library, Media};
-use planner::{Clip, EditPlan, Track, Transition as Cut};
+use planner::{Brief, CaptionLook, Clip, EditPlan, Track, Transition as Cut};
 use project::Project;
 use serde_json::Value;
 use std::{
@@ -15,12 +15,15 @@ use std::{
 };
 
 struct Editor<'a> {
+    project: &'a Project,
     session: Session,
     queue: &'a Queue,
     items: HashMap<PathBuf, u64>,
     size: (u32, u32),
     fps: f64,
     preview: bool,
+    lut: Option<PathBuf>,
+    camera: Vec<crate::framing::CameraTrack>,
 }
 impl Editor<'_> {
     fn exec(&mut self, intent: Intent<'_>) -> Result<Value> {
@@ -64,8 +67,14 @@ impl Editor<'_> {
             Track::Sfx => "A3",
             Track::Voice => "A1",
         };
-        let path = m.source(self.preview && c.picture());
-        let clip = self.place(path, track, at + c.offset_s, c.in_s, c.out_s - c.in_s)?;
+        let prepared =
+            crate::screen::prepare(self.project, m, c, self.preview, self.fps, self.queue)?;
+        let (path, source_in) = if let Some(screen) = &prepared {
+            (screen.path.as_path(), 0.)
+        } else {
+            (m.source(self.preview && c.picture()), c.in_s)
+        };
+        let clip = self.place(path, track, at + c.offset_s, source_in, c.out_s - c.in_s)?;
         if c.speed != 1. {
             self.exec(Speed {
                 clip,
@@ -95,7 +104,6 @@ impl Editor<'_> {
             media_brain::probe(path)?
         };
         self.exec(Fit(clip))?;
-        let fit = (w / source.width as f64).min(h / source.height as f64);
         if c.track == Track::Overlay {
             let scale = h.min(w) * 0.13 / source.width as f64;
             self.exec(Transform {
@@ -108,12 +116,41 @@ impl Editor<'_> {
                 value: T::Position(w * 0.89, h * 0.14),
                 at: None,
             })?;
-        } else if c.punch_in != 1. {
-            self.exec(Transform {
-                clip,
-                value: T::Scale(100. * fit * c.punch_in),
-                at: None,
-            })?;
+        } else {
+            let start = at + c.offset_s;
+            let dimensions = (source.width, source.height);
+            let keys = crate::framing::timed_keys(
+                &m.visual,
+                c,
+                self.size,
+                dimensions,
+                self.fps,
+                prepared.as_ref().map(|p| p.clock.as_slice()),
+            );
+            let animate_scale = keys.iter().any(|k| (k.scale - keys[0].scale).abs() > 0.001);
+            for (n, key) in keys.iter().enumerate() {
+                if n == 0 || animate_scale {
+                    self.exec(Transform {
+                        clip,
+                        value: T::Scale(key.scale),
+                        at: animate_scale.then_some(start + key.time),
+                    })?;
+                }
+                self.exec(Transform {
+                    clip,
+                    value: T::Position(key.x, key.y),
+                    at: (keys.len() > 1).then_some(start + key.time),
+                })?;
+            }
+            self.camera.push(crate::framing::CameraTrack {
+                media_id: m.id.clone(),
+                source: dimensions,
+                at: start,
+                keys,
+            });
+            if let Some(path) = self.lut.clone() {
+                self.exec(Lut { clip, path: &path })?;
+            }
         }
         if matches!(c.transition_in, Cut::Dissolve | Cut::Whip | Cut::Zoom) {
             let frames = ((c.duration() * self.fps / 3.) as u32).clamp(1, 6);
@@ -186,14 +223,16 @@ pub(crate) fn build(
     library: &Library,
     plan: &EditPlan,
     output: &Output,
-    graphics: &[Layer],
-    bed: Option<&Bed>,
+    sources: Sources<'_>,
     queue: &Queue,
 ) -> Result<()> {
     let (width, height) = plan.target.aspect.dimensions(output.preview);
+    let brief = Brief::load(project)?;
+    let kit = brief.look();
     let fps = plan.target.fps;
     let live = queue.live(&plan.id).filter(|_| output.preview);
     let mut s = Editor {
+        project,
         session: match live {
             Some(endpoint) => Session::bridge(endpoint, &project.root)?,
             None => Session::headless(App::Video, &project.root)?,
@@ -203,6 +242,8 @@ pub(crate) fn build(
         size: (width, height),
         fps,
         preview: output.preview,
+        lut: crate::grade::for_kit(project, kit)?,
+        camera: vec![],
     };
     if live.is_some() {
         let current = s.exec(Inspect)?;
@@ -223,6 +264,9 @@ pub(crate) fn build(
     let mut dialogue = false;
     for (at, beat) in plan.timeline() {
         for c in &beat.clips {
+            if sources.narration.is_some() && c.track == Track::Voice {
+                continue;
+            }
             let source = library
                 .by_id(&c.media_id)
                 .context("Relink this source in Video.")?;
@@ -231,10 +275,19 @@ pub(crate) fn build(
             dialogue |= c.track == Track::Voice;
         }
     }
-    for layer in graphics {
+    if let Some(voice) = sources.narration {
+        let clip = s.place(voice, "A1", 0., 0., plan.duration())?;
+        s.exec(AudioRole {
+            clip,
+            dialogue: true,
+        })?;
+        s.exec(Normalize { clip, lufs: -16. })?;
+        dialogue = true;
+    }
+    for layer in sources.graphics {
         s.place(&layer.path, "V3", layer.at, 0., layer.duration)?;
     }
-    if let Some(mix) = bed {
+    if let Some(mix) = sources.bed {
         let clip = s.place(&mix.path, "A4", 0., mix.offset, plan.duration())?;
         s.duck(clip, dialogue, mix.duck)?;
     } else {
@@ -246,11 +299,28 @@ pub(crate) fn build(
         project::atomic_write(&sidecar, crate::srt(plan).as_bytes())?;
         project::atomic_write(&sidecar.with_extension("vtt"), crate::vtt(plan).as_bytes())?;
         s.exec(Captions(&sidecar))?;
+        let background = format!("{}dd", kit.background);
+        let emphatic = kit.captions == CaptionLook::Emphasis;
+        let font_size = match (width.cmp(&height), emphatic) {
+            (std::cmp::Ordering::Less, true) => 38.,
+            (std::cmp::Ordering::Less, false) => 30.,
+            (std::cmp::Ordering::Equal, true) => 54.,
+            (std::cmp::Ordering::Equal, false) => 40.,
+            (_, true) => 68.,
+            (_, false) => 52.,
+        };
         s.exec(CaptionStyle {
-            font: "Arial",
+            font: &kit.caption_font,
             // Caption style units are pixels at 1080 lines, even in previews.
-            size: if width < height { 32. } else { 52. },
-            color: "#ffffff",
+            size: font_size,
+            color: if emphatic {
+                &kit.accent
+            } else {
+                &kit.foreground
+            },
+            background: (kit.captions != CaptionLook::Minimal).then_some(&background),
+            center: kit.captions == CaptionLook::Center,
+            margin: if width < height { 0.18 } else { 0.08 },
         })?;
         s.exec(BurnIn(true))?;
     }
@@ -264,6 +334,13 @@ pub(crate) fn build(
         plan.duration() * fps
     );
     s.exec(Save(&project.root.join(&output.film)))?;
+    project::save_json(
+        &project
+            .root
+            .join(&output.film)
+            .with_extension("framing.json"),
+        &s.camera,
+    )?;
     if live.is_some() {
         // Keep interactive playback available while a separate process encodes.
         project.record(
@@ -296,6 +373,12 @@ pub(crate) fn build(
         "The movie was not written. Choose a writable export folder."
     );
     Ok(())
+}
+
+pub(crate) struct Sources<'a> {
+    pub graphics: &'a [Layer],
+    pub bed: Option<&'a Bed>,
+    pub narration: Option<&'a Path>,
 }
 
 pub fn frame(project: &Project, film: &Path, at: f64, path: &Path, queue: &Queue) -> Result<()> {

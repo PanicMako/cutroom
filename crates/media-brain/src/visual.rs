@@ -12,6 +12,8 @@ use std::{
 const W: usize = 160;
 const H: usize = 90;
 const N: usize = W * H;
+mod subject;
+mod typing;
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Point {
@@ -43,6 +45,8 @@ pub struct Visual {
     pub text_runs: f64,
     pub clicks: Vec<Point>,
     pub cursor: Vec<Point>,
+    #[serde(default)]
+    pub typing: Vec<crate::Span>,
     pub subject: Vec<Point>,
 }
 
@@ -220,6 +224,7 @@ struct Trends {
     last_point: Option<Point>,
     last_change: Option<Point>,
     candidate: Option<(Point, usize)>,
+    typing: typing::Typing,
 }
 impl Trends {
     fn compare(&mut self, v: &mut Visual, prev: &Stats, now: &Stats, fps: f64) {
@@ -234,6 +239,7 @@ impl Trends {
         let mut diff = 0u64;
         let mut changed = 0;
         let (mut x, mut y, mut edges) = (0, 0, 0);
+        let mut bounds = [W, H, 0, 0];
         for i in 0..N {
             let delta = prev.luma[i].abs_diff(now.luma[i]);
             diff += u64::from(delta);
@@ -242,6 +248,10 @@ impl Trends {
                 changed += 1;
                 x += i % W;
                 y += i / W;
+                bounds[0] = bounds[0].min(i % W);
+                bounds[1] = bounds[1].min(i / W);
+                bounds[2] = bounds[2].max(i % W);
+                bounds[3] = bounds[3].max(i / W);
             }
         }
         let avg = diff as f64 / (N * 255) as f64;
@@ -258,6 +268,9 @@ impl Trends {
             self.last_shift = (0, 0);
             self.zoom_base = now.density;
             self.pan_frames = 0;
+            self.typing = typing::Typing::default();
+            self.candidate = None;
+            self.last_change = None;
             return;
         }
         self.noise = 0.94 * self.noise + 0.06 * score;
@@ -293,6 +306,8 @@ impl Trends {
                 y: y as f64 / (changed * H) as f64,
             };
             let near = |q: &Point| (pt.x - q.x).hypot(pt.y - q.y) < 0.12;
+            self.typing
+                .sample(&pt, bounds, self.prev_delta < 2, &mut v.typing);
             if let Some((candidate, n)) = &mut self.candidate {
                 if (pt.x - candidate.x).hypot(pt.y - candidate.y) < 0.04 {
                     *n += 1;
@@ -361,12 +376,9 @@ pub fn analyze_visual(path: &Path, probe: &Probe) -> Result<Visual> {
             trends.compare(&mut v, prev, &stats, fps);
         }
         let at = v.frames as f64 / fps;
-        if v.subject.last().is_none_or(|p| at - p.at >= 0.5) {
-            v.subject.push(Point {
-                at,
-                x: stats.subject.0,
-                y: stats.subject.1,
-            });
+        if v.subject.last().is_none_or(|p| at - p.at >= 0.5) || v.cuts.last() == Some(&v.frames) {
+            let (x, y) = subject::locate(&frame, &stats);
+            v.subject.push(Point { at, x, y });
         }
         for (i, vote) in votes.iter_mut().enumerate() {
             *vote += (stats.hash >> i) & 1;

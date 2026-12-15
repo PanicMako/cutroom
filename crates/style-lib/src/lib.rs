@@ -20,3 +20,6 @@ mod card;
 pub use card::*;
 mod analyze;
 pub use analyze::{analyze, analyze_many, shot_lengths, starters};
+
+mod taste;
+pub use taste::{DropOff, Feedback, Taste, drop_offs};

@@ -249,6 +249,9 @@ fn filmcraft_edit_and_roundtrip() -> Result<()> {
         },
     )?;
     let duck = run(s, Duck(bed))?;
+    let automation = run(s, InspectAudio(bed))?;
+    assert_eq!(automation["clips"][0]["clip"], bed);
+    assert_eq!(automation["clips"][0]["volumeAnimated"], true);
     assert!(
         duck["clips"][0]["keyframes"]
             .as_array()
@@ -262,13 +265,28 @@ fn filmcraft_edit_and_roundtrip() -> Result<()> {
         },
     )?;
     assert_eq!(normalized["clips"][0]["targetLufs"], -16.);
+    assert!(
+        run(s, CaptionTracks)?
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|track| track["captions"].as_array().unwrap().is_empty())
+    );
     run(s, Captions(&r.join("line.srt")))?;
+    let tracks = run(s, CaptionTracks)?;
+    assert_eq!(tracks[0]["enabled"], true);
+    assert_eq!(tracks[0]["captions"][0]["text"], "A new day");
+    let end = tracks[0]["captions"][0]["end"].as_f64().unwrap();
+    assert!(end > 0. && end <= 2.);
     run(
         s,
         CaptionStyle {
             font: "Arial",
             size: 14.,
             color: "#FFEEAA",
+            background: Some("#11131cdd"),
+            center: false,
+            margin: 0.08,
         },
     )?;
     assert_eq!(run(s, BurnIn(true))?["settings"]["burnCaptions"], true);
@@ -357,6 +375,7 @@ fn effectcraft_edit_and_roundtrip() -> Result<()> {
             &mut s,
             Title {
                 text: "Launch",
+                font: "Arial",
                 x: 160.,
                 y: 90.,
                 size: 25.,
@@ -422,6 +441,7 @@ fn photocraft_edit_and_roundtrip() -> Result<()> {
         &mut s,
         Brand {
             text: "Headline",
+            font: "Arial",
             x: 18.,
             y: 48.,
             size: 24.,

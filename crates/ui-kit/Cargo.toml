@@ -7,3 +7,4 @@ publish.workspace = true
 [dependencies]
 egui = "=0.37.0"
 project.workspace = true
+serde.workspace = true

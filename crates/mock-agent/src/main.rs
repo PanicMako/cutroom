@@ -135,6 +135,76 @@ impl Agent {
         result
     }
     fn script(&mut self, out: &mut impl Write, prompt: &str) -> Result<()> {
+        if prompt.starts_with("Translate caption lines for review.") {
+            // Scripted Spanish transcript for the offline launch shoot.
+            let info = self.call(out, "cutroom-project", "get_caption_lines", json!({}))?;
+            ensure!(
+                info["language"] == "es",
+                "The scripted agent has a Spanish demo only."
+            );
+            let lines = info["lines"]
+                .as_array()
+                .context("Missing captions")?
+                .iter()
+                .map(|v| {
+                    let text = v.as_str().context("Choose a caption.")?.to_uppercase();
+                    Ok(match text.as_str() {
+                        "MAKE SPACE FOR" => "Haz tiempo para",
+                        "DEEP WORK." => "concentrarte.",
+                        "WHERE DID YOUR" => "¿Adónde se fue",
+                        "MORNING GO?" => "tu mañana?",
+                        "MEET DAYLIGHT, YOUR" => "Descubre Daylight,",
+                        "NEW PLANNER." => "tu nueva agenda.",
+                        "PICK ONE IMPORTANT" => "Elige una tarea",
+                        "TASK." => "importante.",
+                        "TRY IT FREE" => "Pruébala gratis",
+                        "TODAY." => "hoy.",
+                        _ => bail!("The scripted agent only translates the sample project."),
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            self.call(
+                out,
+                "cutroom-project",
+                "submit_caption_draft",
+                json!({"lines":lines}),
+            )?;
+            return say(out, "The caption draft is ready for review.");
+        }
+        if let Some((_, tail)) = prompt.split_once("Requested task Comment(") {
+            let id: u64 = tail
+                .split_once(')')
+                .context("Missing comment number.")?
+                .0
+                .parse()?;
+            say(out, "Reviewing the note at the playhead.\n")?;
+            let server = "cutroom-project";
+            let comments = self.call(out, server, "get_comments", json!({}))?;
+            let note = comments
+                .as_array()
+                .and_then(|a| a.iter().find(|v| v["id"] == id && v["resolved"] == false))
+                .context("Choose an open comment.")?;
+            self.call(out, server, "get_plan", json!({"id":note["version"]}))?;
+            let revision = self.call(out, server, "suggest_edit", json!({"comment":id}))?;
+            self.call(
+                out,
+                server,
+                "validate_plan",
+                json!({"plan":revision["plan"]}),
+            )?;
+            let diff = self.call(
+                out,
+                server,
+                "resolve_comment",
+                json!({"comment":id,"summary":revision["diff"]["summary"],"plan":revision["plan"]}),
+            )?;
+            return say(
+                out,
+                diff["summary"]
+                    .as_str()
+                    .context("Missing revision summary.")?,
+            );
+        }
         let all = prompt.contains("Requested task All.");
         for stage in SCRIPT {
             match stage {

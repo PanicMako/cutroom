@@ -38,3 +38,92 @@ an original effect has its own license.
 The media brain and verifier need local FFmpeg and ffprobe executables on PATH.
 The editor programs do all creative project construction and delivery exports.
 See [upstream notes](UPSTREAM_NOTES.md) for pinned editor tools.
+
+## Review and export
+
+The desktop starts in Simple mode. Switch to Pro to show installed editors in the
+shared toolbar. The sliders button or Cmd/Ctrl+, opens Appearance. Choose Sky,
+Mint, Iris, Apricot or Graphite, then Dark or Light. Cmd/Ctrl+Shift+L changes
+the color mode. These choices are local to the device.
+
+1. Drop a shoot or choose **Try demo**. Use the transcript search to find words
+   inside clips. **Hide flagged** filters the view without deleting files.
+2. In Brief, choose a platform and a preset. Brand kit accepts a local logo and
+   a cube LUT. Hook lab renders a three-second audition. Script can assemble a
+   draft from recorded lines. Give each missing line its own treatment.
+3. Review the storyboard thumbnails, reorder beats or adjust captions, then
+   approve the preview render. The first cut is playable while others finish.
+4. Compare two cuts on a shared clock. Space toggles playback. Scrub to a
+   moment and try “faster here”, “use another take” or “louder music”. History
+   shows the affected fields. Cmd/Ctrl+Z undoes the selected version's last
+   revision. Add Shift to redo. An unresolved comment can be retried.
+5. **Mix and match** copies the opening beat, middle beats and ending beat from
+   the versions you select. The middle supplies the music bed. Undo also works
+   for a mix. **Pick** and **Reject** adjust the local My style profile.
+6. Export defaults to the complete pack in the desktop app. **Save as template**
+   keeps the structure, pacing, caption and brand choices. **Save series kit**
+   locks the series look. Reuse them from **My templates** in another brief.
+   A new script, changed source or interrupted planning pass requires fresh
+   approval. The old files stay on disk.
+
+For the same delivery from the CLI, add `--full-pack`. Optionally provide
+`--brief /path/to/brief.json`. Explicit `--versions` takes precedence over the
+saved count. The primary master lives under `renders/final/`. Additional
+formats are grouped by aspect ratio. `renders/final/publish/v1/` contains
+the title, description, chapters, hashtags and a combined post in plain text,
+along with structured metadata. Every movie with captions has SRT and WebVTT
+sidecars. Each edition has a matching editable timeline and a camera track
+beside it.
+
+Try one version of the branded sample with the included [launch brief](../templates/launch-brief.json).
+
+```sh
+target/release/cutroom-cli run --in fixtures/launch-demo --out out/brand-demo --agent rules --brief templates/launch-brief.json --versions 1
+```
+
+### Editing published files by hand
+
+Open the editor for the asset you want to change. Video's **Timeline**,
+Motion's **Compositions**, Photo's **Thumbnails (3)** and Sound's **Mix**
+choose a document. Save in the editor first. Use the context row to update
+the linked output.
+
+- Video renders the saved timeline for the chosen resolution. Unchanged
+  subtitle cues retain their original millisecond precision.
+- Motion updates the selected composition and its linked movie.
+- Photo publishes the chosen layered cover to the corresponding PNG.
+- Sound updates the linked mix in the preview and every exported format.
+  **Check levels** measures integrated loudness and sample peak on the movie.
+
+Hand changes to preview timelines or graphics stay at preview resolution.
+Make final adjustments on the master after exporting. Each aspect is a
+separate document. Generating a fresh cut from a storyboard can replace a
+hand-edited document. Earlier timelines and linked outputs are archived
+under `renders/revisions/`, and older Sound sessions with their relative
+media under `craft/sound/revisions/`. Consult `history.jsonl` for the paths.
+Studio history restores planning decisions. Use the editor's own undo for
+unpublished changes. Save before switching documents or closing an editor.
+
+### Narration and languages
+
+**Add narration** uses a recording of your own voice aligned from the start
+of the cut. Confirm consent for the selected file. Choosing a different file
+resets consent. The new edition keeps the original music and effects and
+replaces dialogue. No voice is synthesized or cloned.
+
+Build with `cargo build --release --workspace --features shell/translations`
+to enable localized editions. Enter a language tag and review each translated
+line, either by hand or using **Draft with agent**. The optional agent receives
+caption text in cue order and the target language. The tool accepts a bounded text response. The
+original cue times are fixed. An optional translated recording uses the same
+consent control. The initial movie remains intact.
+
+### Reproducing the checks
+
+`just edit-check` uses a fresh project and all four editing modules. It saves
+changes through their public adapters, checks the original documents and
+backup records, hashes decoded frames and audio, then reopens the new movie.
+`just e2e-full` also checks the agent comment, revision, undo, redo, mixed cut,
+portable template, new shoot, publishing packs, framing, beat grid, cursor
+smoothing and ducking automation. `cargo xtask verify-outputs out/e2e-full`
+validates that delivery again without rendering it.

@@ -74,8 +74,21 @@ fn acceptance_against_independent_truth() -> Result<()> {
         }
     }
     assert!(lookup(&lib, "intro.mp4").flags.is_empty());
+    // Both presenters must remain centered in a 9:16 crop. These are
+    // the horizontal anchor positions in the independent fixture drawings.
+    for (name, anchor) in [("intro.mp4", 304.), ("demo.mp4", 367.)] {
+        let subject = &lookup(&lib, name).visual.subject;
+        assert!(subject.len() >= 6);
+        for p in subject {
+            assert!((p.x * 640. - anchor).abs() < 13., "{name} at {p:?}");
+        }
+    }
     for (name, points) in truth["clicks_s"].as_table().unwrap() {
         let m = lookup(&lib, name);
+        assert!(
+            m.visual.typing.is_empty(),
+            "Clicks must stay at normal speed"
+        );
         assert_eq!(m.visual.clicks.len(), points.as_array().unwrap().len());
         for (actual, expected) in m.visual.clicks.iter().zip(points.as_array().unwrap()) {
             assert!((actual.at - expected.as_float().unwrap()).abs() < 0.05);

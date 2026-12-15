@@ -17,3 +17,8 @@ tempfile.workspace = true
 tiny-skia = "0.12"
 hound = "3.5"
 rayon = "1"
+sha2.workspace = true
+hex.workspace = true
+
+[features]
+translations = []

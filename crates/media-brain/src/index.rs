@@ -15,7 +15,7 @@ use std::{
     time::Duration,
 };
 
-const SCHEMA: &str = "analysis-1";
+const SCHEMA: &str = "analysis-3";
 const DIMS: usize = 384;
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -369,6 +369,19 @@ impl Index {
                 )?;
             }
         }
+        Self::write_lines(&tx, lib)?;
+        tx.commit()?;
+        Ok(())
+    }
+    /// Preserve transcripts and semantic embeddings when only the script changes.
+    pub fn replace_script(&mut self, lib: &Library) -> Result<()> {
+        let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM script_lines", [])?;
+        Self::write_lines(&tx, lib)?;
+        tx.commit()?;
+        Ok(())
+    }
+    fn write_lines(tx: &rusqlite::Transaction<'_>, lib: &Library) -> Result<()> {
         for l in &lib.lines {
             tx.execute(
                 "INSERT INTO script_lines VALUES(?,?,?)",
@@ -379,7 +392,6 @@ impl Index {
                 ],
             )?;
         }
-        tx.commit()?;
         Ok(())
     }
     pub fn load(&self) -> Result<Library> {

@@ -25,6 +25,8 @@ pub fn build_shell() -> Result<()> {
             .args([
                 "build",
                 "--release",
+                "--features",
+                "shell/gpu-tests,shell/translations",
                 "-p",
                 "shell",
                 "-p",
@@ -84,7 +86,28 @@ pub fn default_bundle(dir: &Path, desktop: bool) -> Result<()> {
 pub fn smoke() -> Result<()> {
     build_shell()?;
     let dir = fresh("ui-smoke")?;
-    println!("Native screenshots in {}", dir.display());
+    println!("Native GPU screenshots in {}", dir.display());
+    ensure!(
+        Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-i",
+                "fixtures/launch-demo/intro.mp4",
+                "-vn",
+                "-ar",
+                "48000",
+                "-ac",
+                "1",
+                "-c:a",
+                "pcm_s16le"
+            ])
+            .arg(dir.join("synthetic-test.wav"))
+            .status()?
+            .success(),
+        "Could not extract the offline synthetic narration fixture."
+    );
     let first = dir.join("defaults");
     fs::create_dir_all(&first)?;
     let modules = tempfile::tempdir_in(&first)?;
@@ -192,6 +215,13 @@ pub fn smoke() -> Result<()> {
             "Missing {label} on reopen."
         );
     }
+    let saved: Value = serde_json::from_slice(&fs::read(first.join("profile/appearance.json"))?)?;
+    ensure!(
+        saved == serde_json::json!({"theme":"iris", "light":true})
+            && data["shots"]["playback"]["theme"] == "iris"
+            && data["shots"]["playback"]["light"] == true,
+        "Appearance was not retained on relaunch."
+    );
     let playback = image::open(reopen.join("playback.png"))?.to_rgb8();
     ensure!(
         has_label(&data["shots"]["playback"], &playback, "Review cuts")
@@ -425,6 +455,10 @@ fn check(dir: &Path) -> Result<()> {
         );
     }
     let shots = &report["shots"];
+    check_appearance(dir, shots)?;
+    check_review(dir, shots)?;
+    check_creative(dir, shots)?;
+    check_narration(dir, shots)?;
     for name in ["disabled", "needs"] {
         let shot = &shots[name];
         let image = image::open(dir.join(format!("{name}.png")))?.to_rgb8();
@@ -497,4 +531,421 @@ fn hidden_text_and_empty_pixels_fail() {
     image.put_pixel(5, 5, image::Rgb([255; 3]));
     assert!(has_label(&shot, &image, "Studio"));
     assert!(!has_label(&shot, &image, "Video"));
+}
+
+/// Inspect GPU pixels in addition to the layout record. A painted label elsewhere
+/// in a dialog or the context row cannot stand in for a missing toolbar button.
+fn check_toolbar(shot: &Value, image: &RgbImage) -> Result<[u8; 3]> {
+    let scale = shot["scale"].as_f64().context("No screen scale")?;
+    let rect = |v: &Value| -> [u32; 4] {
+        std::array::from_fn(|i| (v[i].as_f64().unwrap_or_default() * scale).round() as u32)
+    };
+    let rail = &shot["toolbar"];
+    let [left, top, right, bottom] = rect(&rail["rect"]);
+    ensure!(
+        left > 0
+            && right < image.width()
+            && top > 0
+            && bottom < image.height() / 6
+            && bottom - top > 30,
+        "Toolbar outside the window"
+    );
+    let tools = rail["tools"].as_array().context("No toolbar")?;
+    let names = [
+        "Studio",
+        "Video",
+        "Motion",
+        "Photo",
+        "Sound",
+        "Vector",
+        "Animation",
+    ];
+    ensure!(tools.len() == names.len(), "Expected all seven tools");
+    let mut previous = left;
+    let mut accent = None;
+    for (i, (tool, name)) in tools.iter().zip(names).enumerate() {
+        let [x, y, r, b] = rect(&tool["rect"]);
+        ensure!(
+            tool["index"] == i && x >= previous && r < right && top < y && b < bottom && x < r,
+            "Overlapping or misplaced {name} segment"
+        );
+        let label = shot["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| {
+                let [l, t, s, e] = rect(&v["rect"]);
+                v["text"] == name && l > x && s < r && t > y && e < b
+            })
+            .with_context(|| format!("Missing {name} label inside the toolbar"))?;
+        let text = rect(&label["rect"]);
+        ensure!(
+            contrast(image, text) > 90 && contrast(image, [x + 3, y + 5, text[0] - 3, b - 5]) > 110,
+            "Missing glyph or low contrast text for {name}"
+        );
+        let sample = image.get_pixel((x + r) / 2, y + (3. * scale) as u32).0;
+        let sum = sample.iter().map(|&v| u32::from(v)).sum::<u32>();
+        let on = shot["tab"] == i;
+        ensure!(
+            (sum > 400) == on,
+            "Active tool highlight mismatch at {name}"
+        );
+        if on {
+            let low = image.get_pixel((x + r) / 2, b - (3. * scale) as u32).0;
+            ensure!(
+                sum > low.into_iter().map(u32::from).sum::<u32>() + 45,
+                "Missing highlight gradient"
+            );
+            accent = Some(sample);
+        }
+        previous = r;
+    }
+    let plus = rect(&rail["plus"]);
+    ensure!(
+        previous < plus[0]
+            && plus[2] < right
+            && top < plus[1]
+            && plus[3] < bottom
+            && contrast(image, plus) > 100,
+        "The module store must be visible inside the toolbar"
+    );
+    accent.context("No active tool")
+}
+fn check_appearance(dir: &Path, shots: &Value) -> Result<()> {
+    let dialog = image::open(dir.join("appearance.png"))?.to_rgb8();
+    for label in [
+        "Appearance",
+        "Dark",
+        "Light",
+        "Sky",
+        "Mint",
+        "Iris",
+        "Apricot",
+        "Graphite",
+        "Done",
+    ] {
+        ensure!(
+            has_label(&shots["appearance"], &dialog, label),
+            "Missing {label} in Appearance"
+        );
+    }
+    let mut colors = HashSet::new();
+    for name in [
+        "studio",
+        "mint",
+        "iris",
+        "apricot",
+        "graphite",
+        "compact",
+        "compact-animation",
+        "video",
+        "motion",
+        "photo",
+        "sound",
+        "vector",
+        "animation",
+    ] {
+        let shot = &shots[name];
+        let image = image::open(dir.join(format!("{name}.png")))?.to_rgb8();
+        let color = check_toolbar(shot, &image).with_context(|| format!("Toolbar in {name}"))?;
+        let expected = match name {
+            "mint" | "iris" | "apricot" | "graphite" => name,
+            _ => "sky",
+        };
+        ensure!(
+            shot["theme"] == expected && shot["light"] == false,
+            "Unexpected theme on {name}"
+        );
+        colors.insert(color);
+        if name.starts_with("compact") {
+            ensure!(
+                (image.width() as f64 / shot["scale"].as_f64().unwrap() - 980.).abs() < 1.
+                    && shot["tab"] == if name == "compact" { 0 } else { 6 },
+                "Compact toolbar navigation failed"
+            );
+        }
+    }
+    ensure!(colors.len() == 5, "Expected five distinct theme accents");
+    let light = image::open(dir.join("light.png"))?.to_rgb8();
+    ensure!(
+        light
+            .get_pixel(light.width() - 4, light.height() / 2)
+            .0
+            .iter()
+            .all(|v| *v > 220),
+        "Unpainted area around the agent panel"
+    );
+    println!(
+        "Five distinct finishes · icons, labels, gradient, store and active segments verified down to 980 pt"
+    );
+    Ok(())
+}
+
+fn check_review(dir: &Path, shots: &Value) -> Result<()> {
+    let ready = shots["review"]["progressive"]
+        .as_array()
+        .context("No progressive previews")?;
+    ensure!(
+        ready.len() == 5 && (1..=5).all(|n| ready.contains(&serde_json::json!(format!("v{n}")))),
+        "Did not publish all five previews individually"
+    );
+    let note = &shots["commented"]["notes"][0];
+    ensure!(
+        note["version"] == "v1"
+            && note["text"] == "Faster here"
+            && (note["at_s"].as_f64().unwrap_or(0.) - 0.6).abs() < 0.001
+            && note["resolved"] == true
+            && note["diff"]["changes"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty()),
+        "No timestamped edit or diff"
+    );
+    for (name, expected) in [
+        (
+            "history",
+            &["Edit history", "Before", "After", "Resolved", "Faster here"][..],
+        ),
+        (
+            "mix",
+            &["Mix and match", "Hook", "Middle", "Ending", "Apply mix"][..],
+        ),
+        ("playing", &["Pause", "Unmute"][..]),
+        ("paused", &["Play", "Unmute"][..]),
+    ] {
+        let image = image::open(dir.join(format!("{name}.png")))?.to_rgb8();
+        for text in expected {
+            ensure!(
+                has_label(&shots[name], &image, text),
+                "Missing {text} in {name}"
+            );
+        }
+    }
+    for (name, revisions, resolved) in [
+        ("commented", 1, true),
+        ("undo", 0, false),
+        ("redo", 1, true),
+        ("mixed", 2, true),
+        ("restored", 0, false),
+    ] {
+        ensure!(
+            shots[name]["edits"] == revisions && shots[name]["notes"][0]["resolved"] == resolved,
+            "Unexpected review state at {name}"
+        );
+    }
+    ensure!(
+        shots["mixed"]["strategy"] == "custom"
+            && shots["restored"]["strategy"] == "hook_first_fast"
+            && shots["rated"]["taste"] == serde_json::json!([1, 1, 1]),
+        "Failed to mix, restore or capture feedback."
+    );
+    let frame = |name: &str| -> Result<_> {
+        let image = image::open(dir.join(format!("{name}.png")))?.to_rgb8();
+        let scale = shots[name]["scale"].as_f64().unwrap();
+        let region = image::imageops::crop_imm(
+            &image,
+            (90. * scale) as u32,
+            (315. * scale) as u32,
+            (295. * scale) as u32,
+            (165. * scale) as u32,
+        );
+        Ok(region.to_image())
+    };
+    let a = frame("review")?;
+    let b = frame("commented")?;
+    ensure!(
+        a != b && frame("undo")? == a && frame("redo")? == b && frame("restored")? == a,
+        "Visible review frames did not follow version history."
+    );
+    ensure!(
+        shots["playing"]["playing"] == true
+            && shots["playing"]["muted"] == true
+            && shots["playing"]["playhead"].as_f64().unwrap_or_default() >= 1.25
+            && shots["paused"]["playing"] == false
+            && frame("playing")? != a,
+        "Playback did not advance."
+    );
+    println!(
+        "Progressive previews · timestamped ACP edit, visible diff, pixel-exact undo and redo, mix, taste and playback verified"
+    );
+    Ok(())
+}
+
+fn check_creative(dir: &Path, shots: &Value) -> Result<()> {
+    for (name, expected) in [
+        (
+            "script",
+            &["Write one for me from the footage", "Match to footage"][..],
+        ),
+        (
+            "brand",
+            &[
+                "Show logo",
+                "Title font",
+                "Caption font",
+                "Colors",
+                "Opening",
+                "Ending",
+                "Import LUT",
+                "Save brand kit",
+            ][..],
+        ),
+        (
+            "styles",
+            &["Main style", "Blend with", "Choose videos", "Match closely"][..],
+        ),
+        (
+            "hooks",
+            &[
+                "1",
+                "5",
+                "10",
+                "Preview hook",
+                "Import my retention CSV",
+                "Use this opening",
+            ][..],
+        ),
+        ("hook-preview", &["Pause hook"][..]),
+        (
+            "finished",
+            &[
+                "Full export pack",
+                "16:9",
+                "9:16",
+                "1:1",
+                "Show publishing copy",
+                "Save as template",
+                "Save series kit",
+            ][..],
+        ),
+        (
+            "save-template",
+            &["Name your preset", "Launch rhythm", "Save to library"][..],
+        ),
+        (
+            "library",
+            &["Templates", "Launch rhythm", "Series kits", "Launch series"][..],
+        ),
+    ] {
+        let image = image::open(dir.join(format!("{name}.png")))?.to_rgb8();
+        for label in expected {
+            ensure!(
+                has_label(&shots[name], &image, label),
+                "Missing {label} in {name}"
+            );
+        }
+    }
+    let draft = image::open(dir.join("inferred.png"))?.to_rgb8();
+    let script = fs::read_to_string(root().join("fixtures/launch-demo/script.md"))?;
+    let spoken = script
+        .lines()
+        .enumerate()
+        .filter_map(|(i, s)| (i != 3).then_some(s))
+        .collect::<Vec<_>>()
+        .join("\n");
+    ensure!(
+        shots["inferred"]["suggested"] == true && has_label(&shots["inferred"], &draft, &spoken),
+        "The suggested script must include exactly the five recorded lines."
+    );
+    ensure!(
+        shots["hooks"]["hooks"] == 10
+            && shots["hooks"]["hook_preview"] == false
+            && shots["hook-preview"]["hook_preview"] == true
+            && shots["hook-preview"]["hook_playing"] == true
+            && matches!(shots["hook-preview"]["hook_playhead"].as_f64(), Some(t) if (0.5..3.).contains(&t)),
+        "The selected hook did not render and play."
+    );
+    ensure!(
+        shots["finished"]["covers"] == 3,
+        "Did not load all three covers."
+    );
+    let library = planner::Collection::load(&dir.join("profile/studio"))?;
+    let locked = image::open(dir.join("locked.png"))?.to_rgb8();
+    let reused = image::open(dir.join("reused.png"))?.to_rgb8();
+    ensure!(
+        has_label(
+            &shots["locked"],
+            &locked,
+            "A series kit locks this look. Unlock the series in Brief to change it."
+        ) && shots["locked"]["series"] == "Launch series"
+            && shots["reused"]["template"] == "Launch rhythm"
+            && has_label(&shots["reused"], &reused, "Restore previous brief")
+            && ["locked", "reused"]
+                .into_iter()
+                .all(|name| shots[name]["draft"] == true && shots[name]["can_export"] == false)
+            && shots["enabled"]["draft"] == false
+            && shots["enabled"]["can_export"] == true,
+        "A changed brief must require new storyboards or a return to the approved brief."
+    );
+    ensure!(
+        library.templates.len() == 1
+            && library.templates[0].name == "Launch rhythm"
+            && library.series.len() == 1
+            && library.series[0].name == "Launch series"
+            && library.templates[0].brand == library.series[0].brand,
+        "Template or series kit did not survive a reload."
+    );
+    let key = library.series[0]
+        .brand
+        .logo
+        .as_ref()
+        .context("No portable brand logo")?;
+    ensure!(
+        media_brain::hash(&dir.join(format!("profile/studio/logos/{key}.png")))? == *key,
+        "The saved logo changed."
+    );
+    println!("Script, brand, style, 10 openings, hook playback, covers and saved library verified");
+    Ok(())
+}
+
+fn check_narration(dir: &Path, shots: &Value) -> Result<()> {
+    for (name, consent) in [("voice", false), ("consent", true), ("voice-reset", false)] {
+        let image = image::open(dir.join(format!("{name}.png")))?.to_rgb8();
+        ensure!(
+            has_label(&shots[name], &image, "synthetic-test.wav")
+                && has_label(
+                    &shots[name],
+                    &image,
+                    "This is my voice and I consent to using it in this edition"
+                )
+                && shots[name]["voice_consent"] == consent
+                && shots[name]["can_render_voice"] == consent,
+            "The selected recording was not gated by its own consent."
+        );
+    }
+    for (name, labels) in [
+        (
+            "draft",
+            &[
+                "Draft with agent",
+                "Haz tiempo para",
+                "concentrarte.",
+                "Export edition",
+            ][..],
+        ),
+        ("edition", &["Your edition is ready", "Show edition"][..]),
+    ] {
+        let image = image::open(dir.join(format!("{name}.png")))?.to_rgb8();
+        for label in labels {
+            ensure!(
+                has_label(&shots[name], &image, label),
+                "Missing {label} in {name}"
+            );
+        }
+    }
+    let folder = Path::new(
+        shots["edition"]["edition"]
+            .as_str()
+            .context("No edition was created.")?,
+    )
+    .canonicalize()?;
+    let project = project::Project::open(dir.join("projects/launch-demo.cutroom"))?;
+    ensure!(
+        folder.starts_with(project.root.join("renders/final/editions/v1")),
+        "Unexpected narration destination."
+    );
+    verify::check_edition(&project, &folder, &dir.join("synthetic-test.wav"))?;
+    println!(
+        "Consent, reset, Spanish draft, timed captions, alternate voice and three editable editions verified"
+    );
+    Ok(())
 }

@@ -17,7 +17,11 @@ fn rejects_ambiguous_tool_names() {
     }
 }
 
+#[cfg(feature = "translations")]
+mod captions;
 mod hub;
+#[cfg(feature = "translations")]
+pub use captions::{Translation, translate};
 mod process;
 mod relay;
 mod tools;

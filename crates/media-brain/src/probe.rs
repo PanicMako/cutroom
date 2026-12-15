@@ -13,7 +13,11 @@ pub struct Probe {
     pub container: String,
     pub video_codec: Option<String>,
     pub audio_codec: Option<String>,
+    /// The usable video range, or audio range for sound-only material.
     pub duration: f64,
+    /// Container length may include codec padding beyond the last frame.
+    #[serde(default)]
+    pub container_duration: Option<f64>,
     pub fps: f64,
     pub width: u32,
     pub height: u32,
@@ -97,10 +101,13 @@ pub fn probe(path: &Path) -> Result<Probe> {
             .to_owned(),
         video_codec: codec(video),
         audio_codec: codec(audio),
-        duration: number(&v["format"]["duration"])
-            .or_else(|| number(&video["duration"]))
+        // Never extend a picture trim into the trailing AAC packet.
+        duration: number(&video["duration"])
+            .filter(|duration| *duration > 0.)
+            .or_else(|| number(&v["format"]["duration"]))
             .or_else(|| number(&audio["duration"]))
             .unwrap_or_default(),
+        container_duration: number(&v["format"]["duration"]),
         fps: if still {
             0.
         } else {

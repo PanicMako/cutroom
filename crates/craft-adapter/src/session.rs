@@ -148,6 +148,24 @@ impl Session {
                 "Media import failed. Check that the file can be read."
             );
         }
+        if matches!(intent, Intent::CaptionTracks) {
+            let mut tracks = result["tracks"]
+                .as_array()
+                .context("Cannot read caption tracks.")?
+                .clone();
+            for track in &mut tracks {
+                for cue in track["captions"]
+                    .as_array_mut()
+                    .context("Cannot read captions.")?
+                {
+                    for field in ["start", "end"] {
+                        let ticks = cue[field].as_i64().context("Cannot read caption time.")?;
+                        cue[field] = json!(ticks as f64 / 254_016_000_000.);
+                    }
+                }
+            }
+            return Ok(Value::Array(tracks));
+        }
         if matches!(intent, Intent::Export(_) | Intent::Render) {
             ensure!(
                 result["offlineMedia"].as_array().is_none_or(Vec::is_empty),

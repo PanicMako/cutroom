@@ -15,11 +15,15 @@ e2e-real-agent: fixtures
     cargo run --release -p cutroom-cli -- run --in fixtures/launch-demo --versions 5 --agent auto --out out/e2e-real
     cargo run -p xtask -- verify-outputs out/e2e-real
 e2e-full: fixtures
+    cargo build --release -p mcp-hub -p mock-agent
     cargo run -p xtask -- e2e-full
+    cargo run -p xtask -- verify-outputs out/e2e-full
 ui-smoke: fixtures
     cargo run -p xtask -- ui-smoke
 embed-check: fixtures
     cargo run -p xtask -- embed-check
+edit-check: fixtures
+    cargo run -p xtask -- edit-check
 module-e2e: fixtures
     cargo build --release -p mock-agent
     cargo run -p xtask -- module-e2e

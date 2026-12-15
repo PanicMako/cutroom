@@ -128,7 +128,12 @@ pub fn check() -> Result<()> {
         ("unminimized", &["Video", "Timeline"][..]),
         ("studio-return", &["Your footage", "Continue to brief"][..]),
         ("restart", &["Video stopped responding", "Restart"][..]),
-        ("recovered", &["Video", "Timeline"][..]),
+        (
+            "recovered",
+            &["Video", "Timeline", "Render saved preview"][..],
+        ),
+        ("documents", &["Choose a timeline", "Keep editing"][..]),
+        ("transcript", &["morning", "intro.mp4", "intro-alt.mp4"][..]),
     ] {
         let image = image::open(dir.join(format!("{name}.png")))?.to_rgb8();
         for label in labels {

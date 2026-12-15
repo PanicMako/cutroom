@@ -48,6 +48,7 @@ pub enum Action {
     Storyboard,
     Preview,
     Export,
+    Comment(u64),
     All,
 }
 pub struct SessionRequest<'a> {
@@ -77,6 +78,7 @@ pub fn run_with_editors(
         servers.use_queue(&p.root, worker.clone())?;
     }
     let instruction = match request.action {
+        Action::Comment(_) => planner::agent::COMMENT,
         Action::Storyboard => {
             "Use summary from cutroom-index, get_brief and prepare_versions from cutroom-project. Only create and validate storyboards. Stop before rendering."
         }
@@ -121,6 +123,7 @@ pub fn run_with_editors(
     let required: &[&str] = match request.action {
         Action::Storyboard => &["write_plan"],
         Action::Preview => &["preview"],
+        Action::Comment(_) => &["resolve_comment"],
         Action::Export => &["export"],
         Action::All => &["write_plan", "preview", "export"],
     };
@@ -133,6 +136,21 @@ pub fn run_with_editors(
         "The agent left a step unfinished. Check the project history and retry."
     );
     let expected = match request.action {
+        Action::Comment(id) => {
+            ensure!(
+                history
+                    .iter()
+                    .skip(prior)
+                    .any(|item| item["actor"] == "agent"
+                        && item["action"] == "resolve_comment"
+                        && item["detail"]["comment"] == id)
+                    && planner::review::comments(p)?.iter().any(|n| n.id == id
+                        && n.resolved
+                        && n.diff.as_ref().is_some_and(|d| !d.changes.is_empty())),
+                "The agent left this note open. Review its reply and retry the edit."
+            );
+            "comments.json"
+        }
         Action::Storyboard => "plans/v1.json",
         Action::Preview => "renders/previews/index.json",
         Action::Export | Action::All => "report.json",

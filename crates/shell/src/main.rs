@@ -1,10 +1,18 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod app;
+mod appearance;
+mod audio;
+mod brief;
 mod chrome;
+mod creative;
 mod editors;
 mod embed_check;
+#[cfg(feature = "gpu-tests")]
+mod gpu_test;
 mod modules;
+mod narration;
 mod player;
+mod review;
 mod smoke;
 mod studio;
 mod worker;
@@ -40,9 +48,21 @@ fn main() {
         .build()
         .expect("Worker runtime");
     let _runtime = runtime.enter();
+    let isolated = args.smoke.is_some() || args.default_check.is_some();
+    #[cfg(feature = "gpu-tests")]
+    if isolated && std::env::var_os("CUTROOM_NATIVE_TEST").is_none() {
+        if let Err(error) = gpu_test::run(args, start) {
+            eprintln!(
+                "The offscreen GPU test failed. Check the graphics driver and retry. {error:#}"
+            );
+            std::process::exit(1);
+        }
+        return;
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(title("Studio"))
+            .with_title(title(if isolated { "Interface test" } else { "Studio" }))
+            .with_maximize_button(!isolated)
             .with_inner_size([1300., 820.])
             .with_min_inner_size([980., 660.]),
         // XWayland is required for physical positioning on a Wayland desktop.
@@ -54,6 +74,9 @@ fn main() {
             }
         })),
         renderer: eframe::Renderer::Wgpu,
+        // A decoded 8-bit preview and the active theme must keep their exact
+        // channel values as the playhead, panels and window move.
+        dithering: false,
         centered: true,
         ..Default::default()
     };

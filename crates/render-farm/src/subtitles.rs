@@ -11,13 +11,13 @@ fn clock(seconds: f64, separator: char) -> String {
         ms % 1000
     )
 }
-fn subtitles(plan: &EditPlan, web: bool) -> String {
+pub(crate) fn subtitles(cues: &[planner::Caption], web: bool) -> String {
     let (mut output, separator) = if web {
         (String::from("WEBVTT\n\n"), '.')
     } else {
         (String::new(), ',')
     };
-    for (i, cue) in plan.cues().iter().enumerate() {
+    for (i, cue) in cues.iter().enumerate() {
         writeln!(
             &mut output,
             "{}\n{} --> {}\n{}\n",
@@ -31,10 +31,10 @@ fn subtitles(plan: &EditPlan, web: bool) -> String {
     output
 }
 pub fn srt(plan: &EditPlan) -> String {
-    subtitles(plan, false)
+    subtitles(&plan.cues(), false)
 }
 pub fn vtt(plan: &EditPlan) -> String {
-    subtitles(plan, true)
+    subtitles(&plan.cues(), true)
 }
 #[test]
 fn rounded_boundaries_carry_into_next_minute() {

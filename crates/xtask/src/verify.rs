@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, ensure};
 use craft_adapter::{App, Intent, Session};
 use media_brain::{Index, Library, analyze_audio, analyze_visual, hash, probe};
-use planner::{EditPlan, Track};
+use planner::{Aspect, Brief, EditPlan, Reframe, Track};
 use project::Project;
 use render_farm::{Output, Report};
 use std::{
@@ -13,7 +13,7 @@ use std::{
     process::Command,
 };
 
-fn safe(root: &Path, path: &Path) -> Result<PathBuf> {
+pub(crate) fn safe(root: &Path, path: &Path) -> Result<PathBuf> {
     ensure!(path.is_relative(), "Expected a project-relative path.");
     let file = root.join(path).canonicalize()?;
     ensure!(file.starts_with(root), "Output escapes the project folder.");
@@ -186,6 +186,11 @@ fn reopen(project: &Project, o: &Output, plan: &EditPlan) -> Result<()> {
         fs::read_to_string(sidecar)? == render_farm::srt(plan),
         "SRT is stale."
     );
+    let vtt = safe(&project.root, &o.srt.with_extension("vtt"))?;
+    ensure!(
+        fs::read_to_string(vtt)? == render_farm::vtt(plan),
+        "WebVTT is stale."
+    );
     ensure!(
         read.len() == expected.len()
             && read.iter().zip(expected).all(|(x, y)| x.text == y.text
@@ -206,6 +211,15 @@ pub(crate) fn check_movie(
         plan.id == output.id,
         "The report points to another version."
     );
+    let mut approved = planner::agent::read_plan(&project.root, &plan.id)?;
+    if !output.preview && output.movie.parent() != Some(Path::new("renders/final")) {
+        approved.target.aspect = plan.target.aspect;
+    }
+    ensure!(
+        plan == approved && render_farm::current(project, &plan, output),
+        "The rendered decisions differ from the approved storyboard or brand."
+    );
+    camera(project, lib, output, &plan)?;
     let movie = safe(&project.root, &output.movie)?;
     let probe = probe(&movie)?;
     let target = &plan.target;
@@ -223,6 +237,12 @@ pub(crate) fn check_movie(
     ensure!(
         (probe.duration - target.duration_s).abs() <= 1. / target.fps + 0.001,
         "Exported duration differs from its target."
+    );
+    ensure!(
+        probe
+            .container_duration
+            .is_some_and(|d| (d - target.duration_s).abs() <= 1. / target.fps + 0.001),
+        "Container duration differs from its target."
     );
     reopen(project, output, &plan)?;
     let loudness = analyze_audio(&movie, probe.channels)?
@@ -260,7 +280,8 @@ pub(crate) fn check_movie(
 }
 pub fn verify(out: &Path) -> Result<()> {
     let out = out.canonicalize()?;
-    let report: Report = serde_json::from_slice(&fs::read(out.join("report.json"))?)?;
+    let bytes = fs::read(out.join("report.json"))?;
+    let report: Report = serde_json::from_slice(&bytes)?;
     let dir = if out.join("project.toml").is_file() {
         out.clone()
     } else {
@@ -311,19 +332,168 @@ pub fn verify(out: &Path) -> Result<()> {
             plans.push(plan);
         }
     }
+    verify_pack(&project, &lib, &report, &assets)?;
+    if out.file_name().is_some_and(|s| s == "e2e-full")
+        || serde_json::from_slice::<serde_json::Value>(&bytes)?
+            .get("exercise")
+            .is_some()
+    {
+        let batch: crate::full::Batch = serde_json::from_slice(&bytes)?;
+        ensure!(
+            batch.report.pack.full && batch.report.agent == "mock",
+            "Expected a complete ACP exercise."
+        );
+        crate::full::verify_exercise(&out, &project, &lib, &batch.exercise)?;
+    }
+    println!(
+        "Verified five distinct versions and three editable covers in {}",
+        dir.display()
+    );
+    Ok(())
+}
+pub(crate) fn verify_custom(p: &Project) -> Result<()> {
+    let lib = Index::open(&p.root)?.load()?;
+    let report: Report = serde_json::from_slice(&fs::read(p.root.join("report.json"))?)?;
+    ensure!(
+        report.pack.full
+            && report.versions == 1
+            && report.pack.previews.len() == 1
+            && report.pack.masters.len() == 1
+            && report.pack.thumbnails.len() == 3,
+        "Missing custom cut files."
+    );
+    for (preview, output) in [
+        (true, &report.pack.previews[0]),
+        (false, &report.pack.masters[0]),
+    ] {
+        let (plan, _) = check_movie(p, &lib, output)?;
+        ensure!(
+            plan.id == "v1"
+                && plan.strategy == planner::Strategy::Custom
+                && output.preview == preview,
+            "Custom cut was replaced."
+        );
+    }
+    let assets: Vec<_> = serde_json::from_slice(&fs::read(p.root.join("assets.json"))?)?;
+    verify_pack(p, &lib, &report, &assets)
+}
+fn verify_pack(
+    project: &Project,
+    lib: &Library,
+    report: &Report,
+    assets: &[serde_json::Value],
+) -> Result<()> {
+    let dir = &project.root;
+    let pack = &report.pack;
+    let brief = Brief::load(project)?;
+    ensure!(
+        report.versions == brief.versions
+            && pack.full == brief.full_pack
+            && pack.metadata.len() == report.versions,
+        "The delivery is missing requested formats or copy."
+    );
+    let registered = assets
+        .iter()
+        .map(|item| {
+            let path = item["path"].as_str().context("Missing asset path.")?;
+            ensure!(
+                item["source"]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty())
+                    && item["license"]
+                        .as_str()
+                        .is_some_and(|s| !s.trim().is_empty())
+                    && item["reference_only"] != true
+                    && !path
+                        .replace('\\', "/")
+                        .split('/')
+                        .any(|part| part == "style-ref"),
+                "Missing asset rights or forbidden reference material."
+            );
+            Ok(PathBuf::from(path))
+        })
+        .collect::<Result<HashSet<_>>>()?;
+    for source in &lib.media {
+        let path = source.path.strip_prefix(dir)?;
+        ensure!(
+            path.starts_with("media")
+                && registered.contains(path)
+                && hash(&safe(dir, path)?)? == source.sha256,
+            "An original is missing, changed or unlicensed."
+        );
+    }
+    let mut files = HashSet::new();
+    for output in pack
+        .previews
+        .iter()
+        .chain(&pack.masters)
+        .chain(&pack.alternate_aspects)
+    {
+        for path in [
+            &output.movie,
+            &output.plan,
+            &output.film,
+            &output.srt,
+            &output.srt.with_extension("vtt"),
+            &output.film.with_extension("framing.json"),
+            &output.plan.with_extension("brand.json"),
+        ] {
+            ensure!(
+                registered.contains(path) && files.insert(safe(dir, path)?),
+                "Unregistered or reused output {}",
+                path.display()
+            );
+        }
+    }
+    let mut expected = HashSet::new();
+    for (master, metadata) in pack.masters.iter().zip(&pack.metadata) {
+        let plan = planner::agent::read_plan(dir, &master.id)?;
+        ensure!(
+            master.movie == Path::new(&format!("renders/final/{}.mp4", plan.id))
+                && plan.target.aspect == brief.aspect
+                && plan.target.loudness_lufs == brief.loudness_lufs,
+            "Primary delivery differs from the brief."
+        );
+        if pack.full {
+            for aspect in [Aspect::Wide, Aspect::Portrait, Aspect::Square] {
+                if aspect != plan.target.aspect {
+                    expected.insert((master.id.clone(), aspect));
+                }
+            }
+        }
+        publishing(project, lib, &plan, &brief, metadata, &registered)?;
+    }
+    let mut unique = HashSet::new();
+    for alternate in &pack.alternate_aspects {
+        let (plan, digest) = check_movie(project, lib, alternate)
+            .with_context(|| format!("Checking {}", alternate.movie.display()))?;
+        let a = plan.target.aspect;
+        ensure!(
+            !alternate.preview
+                && expected.remove(&(alternate.id.clone(), a))
+                && alternate.movie
+                    == Path::new(&format!("renders/final/{}/{}.mp4", a.slug(), alternate.id))
+                && unique.insert(digest),
+            "Repeated or unexpected aspect ratio."
+        );
+    }
+    ensure!(expected.is_empty(), "Missing aspect ratios: {expected:?}");
     let mut covers = HashSet::new();
     for (i, p) in pack.thumbnails.iter().enumerate() {
-        let path = safe(&dir, p)?;
+        let path = safe(dir, p)?;
         let info = probe(&path)?;
         ensure!(
             info.video_codec.as_deref() == Some("png") && (info.width, info.height) == (1280, 720),
             "Invalid cover dimensions."
         );
         ensure!(covers.insert(hash(&path)?), "Duplicate covers.");
-        let mut photo = Session::headless(App::Photo, &dir)?;
-        photo.execute(Intent::Open(
-            &dir.join(format!("craft/photo/cover-{}.psd", i + 1)),
-        ))?;
+        let doc = PathBuf::from(format!("craft/photo/cover-{}.psd", i + 1));
+        ensure!(
+            registered.contains(p) && registered.contains(&doc),
+            "Missing cover provenance."
+        );
+        let mut photo = Session::headless(App::Photo, dir)?;
+        photo.execute(Intent::Open(&safe(dir, &doc)?))?;
         ensure!(
             photo
                 .execute(Intent::Inspect)?
@@ -333,8 +503,9 @@ pub fn verify(out: &Path) -> Result<()> {
         );
     }
     println!(
-        "Verified five distinct versions and three editable covers in {}",
-        dir.display()
+        "Verified {} alternate masters, {} publishing packs, SRT, VTT, framing and source rights",
+        pack.alternate_aspects.len(),
+        pack.metadata.len()
     );
     Ok(())
 }
@@ -348,5 +519,205 @@ fn cross_correlation_detects_out_of_tolerance_audio() -> Result<()> {
     let (delay, confidence) = correlate(&speech, &delayed, 600)?;
     assert!(confidence > 0.9999 && (delay - 0.15).abs() < 1e-5);
     assert!(correlate(&speech, &[0.; 1800], 600).is_err());
+    Ok(())
+}
+
+/// Check the final geometric placement independently of the interpolation
+/// algorithm. Both edges of each axis must be covered and the tracked point
+/// visible even when panning is limited by the edge of a source image.
+fn camera(project: &Project, lib: &Library, output: &Output, plan: &EditPlan) -> Result<()> {
+    let path = safe(&project.root, &output.film.with_extension("framing.json"))?;
+    let tracks: Vec<render_farm::framing::CameraTrack> = serde_json::from_slice(&fs::read(path)?)?;
+    let pictures = plan
+        .timeline()
+        .flat_map(|(at, b)| {
+            b.clips
+                .iter()
+                .filter(|c| c.picture())
+                .map(move |c| (at + c.offset_s, c))
+        })
+        .collect::<Vec<_>>();
+    ensure!(tracks.len() == pictures.len(), "Missing reframe track.");
+    let (width, height) = plan.target.aspect.dimensions(output.preview);
+    for ((at, clip), track) in pictures.into_iter().zip(tracks) {
+        let source = lib
+            .by_id(&clip.media_id)
+            .context("Missing reframed source.")?;
+        let path = source.source(output.preview);
+        let dimensions = if path == source.path {
+            (source.probe.width, source.probe.height)
+        } else {
+            let info = probe(path)?;
+            (info.width, info.height)
+        };
+        ensure!(
+            track.media_id == clip.media_id
+                && (track.at - at).abs() < 0.001
+                && track.source == dimensions
+                && track.keys.first().is_some_and(|k| k.time == 0.)
+                && track
+                    .keys
+                    .windows(2)
+                    .all(|pair| pair[0].time < pair[1].time),
+            "The camera track does not match its picture."
+        );
+        for k in &track.keys {
+            ensure!(
+                k.time < clip.duration() && k.scale > 0.,
+                "Camera time or scale outside the shot."
+            );
+            if clip.reframe == Reframe::None {
+                continue;
+            }
+            for (center, extent, source, focus) in [
+                (k.x, width, dimensions.0, k.focus[0]),
+                (k.y, height, dimensions.1, k.focus[1]),
+            ] {
+                let source_size = f64::from(source) * k.scale / 100.;
+                let screen = center + (focus - 0.5) * source_size;
+                ensure!(
+                    (0.0..=1.).contains(&focus)
+                        && center - source_size * 0.5 <= 0.01
+                        && center + source_size * 0.5 >= f64::from(extent) - 0.01
+                        && screen >= -0.01
+                        && screen <= f64::from(extent) + 0.01,
+                    "The camera cropped out the subject or exposed an empty edge."
+                );
+            }
+            if k.click {
+                let fit = (f64::from(width) / f64::from(dimensions.0))
+                    .max(f64::from(height) / f64::from(dimensions.1));
+                ensure!(
+                    clip.reframe == Reframe::FollowCursor
+                        && k.scale > 120. * fit
+                        && source.visual.clicks.iter().any(|p| {
+                            (p.at - (clip.in_s + k.time * clip.speed)).abs() < 0.55
+                                && (p.x - k.focus[0]).hypot(p.y - k.focus[1]) < 0.03
+                        }),
+                    "Missing cursor zoom at the recorded click."
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn publishing(
+    project: &Project,
+    lib: &Library,
+    plan: &EditPlan,
+    brief: &Brief,
+    metadata: &Path,
+    registered: &HashSet<PathBuf>,
+) -> Result<()> {
+    use render_farm::publishing::Copy;
+    let dir = PathBuf::from("renders/final/publish").join(&plan.id);
+    ensure!(
+        metadata == dir.join("metadata.json") && registered.contains(metadata),
+        "Missing publishing metadata."
+    );
+    let copy: Copy = serde_json::from_slice(&fs::read(safe(&project.root, metadata)?)?)?;
+    ensure!(
+        copy == Copy::from_plan(project, lib, plan, brief)
+            && !copy.title.trim().is_empty()
+            && !copy.description.trim().is_empty()
+            && !copy.hashtags.is_empty()
+            && copy
+                .hashtags
+                .iter()
+                .all(|s| s.starts_with('#') && s.len() > 1 && !s.contains(' '))
+            && copy.chapters.len() == plan.beats.len()
+            && copy
+                .chapters
+                .iter()
+                .zip(plan.timeline())
+                .all(|(c, (at, _))| !c.title.trim().is_empty() && (at - c.start_s).abs() < 0.001),
+        "Publishing text differs from the approved story."
+    );
+    let tags = copy.hashtags.join(" ");
+    let chapters = copy.chapter_text();
+    let post = format!(
+        "{}\n\n{}\n\n{tags}\n\n{chapters}",
+        copy.title, copy.description
+    );
+    for (name, text) in [
+        ("title", &copy.title),
+        ("description", &copy.description),
+        ("hashtags", &tags),
+        ("chapters", &chapters),
+        ("post", &post),
+    ] {
+        let path = dir.join(format!("{name}.txt"));
+        ensure!(
+            registered.contains(&path) && fs::read_to_string(safe(&project.root, &path)?)? == *text,
+            "Missing or stale {name} file for {}.",
+            plan.id
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn check_edition(p: &Project, folder: &Path, source: &Path) -> Result<()> {
+    let edition: render_farm::edition::Edition =
+        serde_json::from_slice(&fs::read(folder.join("edition.json"))?)?;
+    let original = planner::agent::read_plan(&p.root, "v1")?;
+    let before = original.cues();
+    let recording = hash(source)?;
+    ensure!(
+        edition.outputs.len() == 3
+            && edition.language.as_deref() == Some("es")
+            && edition.version == "v1"
+            && edition.recording_sha256.as_ref() == Some(&recording),
+        "Wrong edition, recording or language."
+    );
+    let assets: Vec<serde_json::Value> =
+        serde_json::from_slice(&fs::read(p.root.join("assets.json"))?)?;
+    ensure!(
+        assets.iter().any(|a| a["source_sha256"] == recording
+            && a["consent"] == true
+            && a["license"].is_string())
+            && p.history()?
+                .iter()
+                .any(|event| event["action"] == "authorize_narration"
+                    && event["actor"] == "user"
+                    && event["detail"]["recording_sha256"] == recording),
+        "Recording lacks permission or attribution."
+    );
+    let speech = samples(source)?;
+    let mut aspects = HashSet::new();
+    for output in &edition.outputs {
+        let decision: EditPlan = serde_json::from_slice(&fs::read(safe(&p.root, &output.plan)?)?)?;
+        let cues = decision.cues();
+        ensure!(
+            cues.len() == before.len()
+                && !cues.is_empty()
+                && cues
+                    .iter()
+                    .zip(&before)
+                    .all(|(a, b)| a.text != b.text && a.at_s == b.at_s && a.end_s == b.end_s)
+                && aspects.insert(decision.target.aspect),
+            "Translation changed cue timing or repeated an aspect."
+        );
+        let movie = safe(&p.root, &output.movie)?;
+        let video = probe(&movie)?;
+        ensure!(
+            movie.starts_with(folder)
+                && (video.width, video.height) == decision.target.aspect.dimensions(false)
+                && (video.duration - decision.duration()).abs() < 0.045
+                && video
+                    .container_duration
+                    .is_some_and(|d| (d - decision.duration()).abs() < 0.045)
+                && analyze_audio(&movie, video.channels)?
+                    .lufs
+                    .is_some_and(|lu| (lu - decision.target.loudness_lufs).abs() <= 1.),
+            "The alternate recording changed the delivery format or missed the loudness target."
+        );
+        let (delay, score) = correlate(&speech, &samples(&movie)?, 0)?;
+        ensure!(
+            score > 0.6 && delay.abs() < 0.1,
+            "The alternate dialogue does not match the authorized recording."
+        );
+        reopen(p, output, &decision)?;
+    }
     Ok(())
 }

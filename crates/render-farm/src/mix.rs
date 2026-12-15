@@ -65,7 +65,6 @@ pub(crate) fn build(
         return Ok(None);
     }
     let dir = project.root.join("craft/sound").join(&plan.id);
-    fs::create_dir_all(&dir)?;
     let track = plan.music.as_ref();
     let offset = track.map_or(0., |m| m.in_s);
     let output = dir.join("mix.wav");
@@ -86,6 +85,10 @@ pub(crate) fn build(
     if output.is_file() && fs::read(&metadata).ok().as_ref() == Some(&signature) {
         return Ok(Some(bed));
     }
+    // Sound saves media relative to the session folder and refuses to overwrite
+    // an existing project. Finish and validate the replacement in isolation.
+    let jobs = project.scoped(std::path::Path::new("craft/sound"))?;
+    let scratch = tempfile::Builder::new().prefix(".mix-").tempdir_in(&jobs)?;
     let mut session = Session::headless(App::Sound, &project.root)?;
     let mut call = |op| queue.command(&mut session, op);
     call(New(&plan.id))?;
@@ -129,14 +132,32 @@ pub(crate) fn build(
             .context("A mix track was lost. Reopen Sound.")?;
         queue.command(&mut session, TrackGain { track: id, db })?;
     }
-    queue.command(&mut session, Save(&dir.join("mix.scraft")))?;
+    queue.command(&mut session, Save(&scratch.path().join("mix.scraft")))?;
     queue.command(
         &mut session,
         Bounce {
-            path: &output,
+            path: &scratch.path().join("mix.wav"),
             duration: end,
         },
     )?;
-    project::atomic_write(&metadata, &signature)?;
+    drop(session);
+    let wave = scratch.path().join("mix.wav");
+    let wav = hound::WavReader::open(&wave)?;
+    anyhow::ensure!(wav.duration() > 0, "The new audio mix is empty.");
+    drop(wav);
+    project::atomic_write(&scratch.path().join("decisions.json"), &signature)?;
+    let archives = jobs.join("revisions").join(&plan.id);
+    fs::create_dir_all(&archives)?;
+    let backup = archives.join(scratch.path().file_name().unwrap());
+    let previous = dir.exists();
+    if previous {
+        fs::rename(&dir, &backup)?;
+    }
+    if let Err(error) = fs::rename(scratch.path(), &dir) {
+        if previous {
+            fs::rename(&backup, &dir)?;
+        }
+        return Err(error.into());
+    }
     Ok(Some(bed))
 }

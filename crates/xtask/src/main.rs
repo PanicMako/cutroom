@@ -1,6 +1,8 @@
 mod bundle;
+mod edits;
 mod embed;
 mod fixtures;
+mod full;
 mod module_e2e;
 mod ui;
 mod verify;
@@ -35,6 +37,7 @@ enum Task {
         initialize: bool,
     },
     E2eFull,
+    EditCheck,
     CiLocal,
 }
 fn root() -> PathBuf {
@@ -55,6 +58,8 @@ fn main() -> anyhow::Result<()> {
         } if !enabled => module_e2e::defaults(&out),
         Task::ModuleProbe { enabled, .. } => module_e2e::probe(enabled),
         Task::MakeFixtures => fixtures::build(),
+        Task::E2eFull => full::exercise(),
+        Task::EditCheck => edits::check(),
         Task::UiSmoke => ui::smoke(),
         Task::EmbedCheck => embed::check(),
         Task::VerifyOutputs { dir } => verify::verify(&dir),

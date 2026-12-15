@@ -1,11 +1,12 @@
 //! Native window placement and project selection for the editor tabs.
 use crate::{
     app::{Dialog, Studio},
-    worker::EditTask,
+    worker::{EditTask, Message},
 };
 use craft_adapter::{APPS, App, Intent};
 use craft_host::{Editor, Launch, Pane, Phase};
 use egui::{Context, Rect, Ui};
+use render_farm::publish::{self, Selection};
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -25,6 +26,8 @@ pub struct Editors {
     pub minimized: bool,
     suspended: Arc<AtomicBool>,
     monitoring: bool,
+    pub cover: usize,
+    pub graphic: usize,
     pub seek: Option<f64>,
     pub pending: Option<EditTask>,
     pub following: Option<String>,
@@ -41,6 +44,8 @@ impl Editors {
             minimized: false,
             suspended: Arc::default(),
             monitoring: false,
+            cover: 0,
+            graphic: 0,
             seek: None,
             pending: None,
             following: None,
@@ -168,29 +173,289 @@ impl Studio {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
     }
-    fn document(&self, app: App) -> Option<PathBuf> {
-        let root = &self.project.as_ref()?.root;
-        let plan = self.plans.get(self.selected)?;
+    fn selection(&self, app: App) -> Option<Selection> {
         if !self.approved || !self.store.required.contains(&app) {
             return None;
         }
-        let preview = self.report.is_none();
-        let id = &plan.id;
-        let path = match app {
-            App::Video => format!(
-                "craft/film/{id}{}.fcproj",
-                if preview { "-preview" } else { "" }
-            ),
+        Some(match app {
+            App::Video => Selection::Timeline,
+            App::Photo if self.report.is_some() => Selection::Cover(self.editors.cover),
+            App::Sound => Selection::Mix,
             App::Motion => {
-                let g = plan.beats.iter().flat_map(|b| &b.motion_graphics).next()?;
-                let (w, h) = plan.target.aspect.dimensions(preview);
-                format!("craft/motion/{id}/{w}x{h}/01-{:?}.ecproj", g.kind)
+                let count = self
+                    .plans
+                    .get(self.selected)?
+                    .beats
+                    .iter()
+                    .map(|b| b.motion_graphics.len())
+                    .sum::<usize>();
+                Selection::Graphic(self.editors.graphic.min(count.saturating_sub(1)))
             }
-            App::Sound if plan.music.is_some() => format!("craft/sound/{id}/mix.scraft"),
-            App::Photo if !preview => "craft/photo/cover-1.psd".into(),
             _ => return None,
+        })
+    }
+    fn document(&self, app: App) -> Option<PathBuf> {
+        let path = self
+            .selection(app)?
+            .document(self.plans.get(self.selected)?, self.report.is_none())?;
+        Some(self.project.as_ref()?.root.join(path))
+    }
+    pub fn editor_publication(&mut self, ui: &mut Ui) {
+        let Some(&app) = APPS.get(self.persona.wrapping_sub(1)) else {
+            return;
         };
-        Some(root.join(path))
+        let Some(action) = self.selection(app) else {
+            return;
+        };
+        let Some(plan) = self.plans.get(self.selected) else {
+            return;
+        };
+        let preview = self.report.is_none();
+        if action.document(plan, preview).is_none() {
+            return;
+        }
+        let t = self.t;
+        let mut new_selection = None;
+        if let Selection::Cover(i) | Selection::Graphic(i) = action {
+            let n = if app == App::Photo {
+                3
+            } else {
+                plan.beats.iter().map(|b| b.motion_graphics.len()).sum()
+            };
+            if n > 1 {
+                if ui_kit::glyph(ui, t, ui_kit::Icon::Back, "Previous document") {
+                    new_selection = Some((i + n - 1) % n);
+                }
+                ui.label(label(format!("{} / {n}", i + 1), 12., t.muted));
+                if ui_kit::glyph(ui, t, ui_kit::Icon::Arrow, "Next document") {
+                    new_selection = Some((i + 1) % n);
+                }
+            }
+        }
+        if let Some(index) = new_selection
+            && self.busy.is_none()
+        {
+            self.dialog = Some(Dialog::ChangeDocument {
+                tab: self.persona,
+                index,
+            });
+            return;
+        }
+        let ready = self.editors.tabs.get(&self.persona).is_some_and(|e| {
+            e.status().phase == Phase::Ready && e.launch.document == self.document(app)
+        });
+        let (name, tip) = match (action, preview) {
+            (Selection::Timeline, true) => (
+                "Render saved preview",
+                "Save in Video first. Changes apply to this preview. Edit the master after export for final adjustments.",
+            ),
+            (Selection::Graphic(_), true) => (
+                "Update preview",
+                "Save in Motion first. This composition is linked to the preview resolution.",
+            ),
+            _ => (
+                action.label(),
+                "Save in the editor first. Update the linked export and keep a copy of the previous files.",
+            ),
+        };
+        if ui
+            .add_enabled_ui(ready && self.busy.is_none(), |ui| {
+                ui_kit::button(
+                    ui,
+                    t,
+                    name,
+                    Some(ui_kit::Icon::Export),
+                    ui_kit::Kind::Secondary,
+                )
+                .on_hover_text(tip)
+                .clicked()
+            })
+            .inner
+        {
+            let Some(p) = self.project.clone() else {
+                return;
+            };
+            let plan = plan.clone();
+            let report = self.report.clone();
+            self.start(crate::app::Busy::Export, "Publishing saved changes");
+            let queue = self.queue.clone();
+            self.bus.do_work("The saved changes could not be published. Save the document, check for offline media and retry.", move |bus| {
+                publish::saved(&p, &plan, action, preview, &queue)?;
+                if let Some(report) = report
+                    && matches!(action, Selection::Cover(_))
+                {
+                    bus.send(Message::Covers(bus.covers(&p, &report)));
+                }
+                bus.send(Message::Published);
+                Ok(())
+            });
+        }
+    }
+    pub fn documents_dialog(&mut self, ui: &mut Ui) {
+        let t = self.t;
+        let tab = self.persona;
+        let preview = self.report.is_none();
+        let cut = self.plans.get(self.selected);
+        let choices = match tab {
+            1 | 4 => self
+                .plans
+                .iter()
+                .enumerate()
+                .filter(|(_, plan)| tab == 1 || Selection::Mix.document(plan, preview).is_some())
+                .map(|(i, plan)| {
+                    (
+                        i,
+                        format!(
+                            "{}    {}    ·    {}",
+                            plan.id.to_uppercase(),
+                            plan.strategy.title(),
+                            ui_kit::duration(plan.duration())
+                        ),
+                    )
+                })
+                .collect::<Vec<_>>(),
+            2 => cut
+                .into_iter()
+                .flat_map(|p| &p.beats)
+                .flat_map(|b| &b.motion_graphics)
+                .enumerate()
+                .map(|(i, g)| {
+                    (
+                        i,
+                        format!(
+                            "{:02}    {}",
+                            i + 1,
+                            g.text.chars().take(46).collect::<String>()
+                        ),
+                    )
+                })
+                .collect(),
+            3 => (0..3).map(|i| (i, format!("Cover {}", i + 1))).collect(),
+            _ => Vec::new(),
+        };
+        let selected = match tab {
+            3 => self.editors.cover,
+            2 => self.editors.graphic.min(choices.len().saturating_sub(1)),
+            _ => self.selected,
+        };
+        let Some(&app) = tab.checked_sub(1).and_then(|i| APPS.get(i)) else {
+            self.dialog = None;
+            return;
+        };
+        if choices.is_empty() || !self.store.required.contains(&app) {
+            ui.label(label("This cut has no saved document here. Choose another version or create one in the editor.",14.,t.muted));
+        } else {
+            ui.label(label(if preview {
+                "These are preview projects. Export your cuts to open the full-resolution documents."
+            } else {
+                "Save changes in the editor, then update the linked export from the toolbar."
+            },13.,t.muted));
+            for (i, title) in choices {
+                ui.horizontal(|ui| {
+                    if tab == 3
+                        && let Some(tex) = self.covers.get(i)
+                    {
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(132., 74.), egui::Sense::hover());
+                        ui_kit::image(ui, tex, rect, 12);
+                    }
+                    if ui_kit::choice(ui, t, &title, i == selected) {
+                        self.dialog =
+                            (i != selected).then_some(Dialog::ChangeDocument { tab, index: i });
+                    }
+                });
+            }
+        }
+        if ui_kit::ghost(ui, t, "Keep editing") {
+            self.dialog = None;
+        }
+    }
+    pub fn sound_dialog(&mut self, ui: &mut Ui) {
+        let t = self.t;
+        ui.label(label(
+            "Lower the soundtrack while someone is speaking. The music rises between lines.",
+            14.,
+            t.muted,
+        ));
+        ui.checkbox(&mut self.brief.auto_duck, "Lower music under speech");
+        if self.revised_brief() {
+            ui.label(label("Replan in Studio to preview the new mix. The current export stays available until you render again.",13.,t.strong));
+            if action(ui, t, "Review brief") {
+                self.switch(0);
+                self.step = 1;
+            }
+        } else if action(ui, t, "Done") {
+            self.dialog = None;
+        }
+    }
+    pub fn check_levels(&mut self) {
+        let (Some(p), Some(plan)) = (self.project.clone(), self.plans.get(self.selected)) else {
+            return;
+        };
+        let target = plan.target.loudness_lufs;
+        let id = plan.id.clone();
+        let kind = if self.report.is_some() {
+            "final"
+        } else {
+            "previews"
+        };
+        self.start(crate::app::Busy::Style, "Measuring the rendered mix");
+        self.bus.do_work("The mix could not be measured. Render the preview or export again.", move |bus| {
+            let path=p.scoped(std::path::Path::new(&format!("renders/{kind}/{id}.mp4")))?;
+            let probe=media_brain::probe(&path)?;
+            let mix=media_brain::analyze_audio(&path,probe.channels)?;
+            let text=if let Some(lufs)=mix.lufs {
+                let peak=20.*mix.peak.max(1e-6).log10();
+                format!("{}  ·  {lufs:.1} LUFS integrated  ·  target {target:.0} LUFS  ·  {peak:.1} dBFS sample peak",id.to_uppercase())
+            } else {
+                "The rendered mix is silent. Check your tracks and update the mix.".to_string()
+            };
+            bus.send(Message::Levels(text));
+            Ok(())
+        });
+    }
+    pub fn change_document_dialog(&mut self, ui: &mut Ui, tab: usize, index: usize) {
+        let t = self.t;
+        ui.label(label(
+            format!(
+                "This will close the current document and open {} {}.",
+                match tab {
+                    1 => "timeline",
+                    2 => "graphic",
+                    3 => "cover",
+                    _ => "mix",
+                },
+                index + 1
+            ),
+            14.,
+            t.text,
+        ));
+        ui.label(label(
+            "Save your changes in the editor before switching. Unsaved changes may be lost.",
+            13.,
+            t.muted,
+        ));
+        ui.add_space(8.);
+        ui.horizontal(|ui| {
+            if ui_kit::ghost(ui, t, "Stay here") {
+                self.dialog = None;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if action(ui, t, "Switch documents") && self.persona == tab {
+                    match tab {
+                        3 => self.editors.cover = index,
+                        2 => self.editors.graphic = index,
+                        _ if index < self.plans.len() => {
+                            self.selected = index;
+                            self.player.reset();
+                            self.editors.graphic = 0;
+                        }
+                        _ => {}
+                    }
+                    self.dialog = None;
+                }
+            });
+        });
     }
     pub fn native_editor(&mut self, ui: &mut Ui) -> bool {
         let n = self.persona;

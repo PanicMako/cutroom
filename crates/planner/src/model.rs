@@ -142,7 +142,10 @@ pub struct Clip {
 }
 impl Clip {
     pub fn duration(&self) -> f64 {
-        (self.out_s - self.in_s) / self.speed
+        // Different source offsets can give the same trim a different binary
+        // rounding error. Keep time independent of where the shot was found.
+        let span = (self.out_s - self.in_s) / self.speed;
+        (span * 1_000_000_000.).round() / 1_000_000_000.
     }
     pub fn end(&self) -> f64 {
         self.offset_s + self.duration()

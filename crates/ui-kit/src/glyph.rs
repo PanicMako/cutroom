@@ -199,7 +199,14 @@ pub fn icon(p: &Painter, center: Pos2, size: f32, what: Icon, color: C) {
             line(&[(12., 15.), (12., 2.)]);
             line(&[(6., 8.), (12., 2.), (18., 8.)]);
         }
-        Sun | Settings => {
+        Settings => {
+            for (x, y) in [(9., 5.), (16., 12.), (8., 19.)] {
+                line(&[(2., y), (x - 3., y)]);
+                line(&[(x + 3., y), (22., y)]);
+                circle(x, y, 2.7);
+            }
+        }
+        Sun => {
             circle(12., 12., 5.);
             for i in 0..8 {
                 let v = egui::Vec2::angled(i as f32 * std::f32::consts::FRAC_PI_4);

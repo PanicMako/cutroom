@@ -13,11 +13,39 @@ enum Action {
         input: PathBuf,
         #[arg(long)]
         out: PathBuf,
-        #[arg(long,default_value_t=5,value_parser=clap::value_parser!(u8).range(1..=10))]
-        versions: u8,
+        /// Override the brief's version count. Defaults to five for a new brief.
+        #[arg(long,value_parser=clap::value_parser!(u8).range(1..=10))]
+        versions: Option<u8>,
         #[arg(long, default_value = "rules")]
         agent: String,
+        /// Include widescreen, square and portrait masters with publishing copy.
+        #[arg(long)]
+        full_pack: bool,
+        /// Optional saved creative settings for this shoot.
+        #[arg(long)]
+        brief: Option<PathBuf>,
     },
+}
+fn read_brief(
+    path: Option<PathBuf>,
+    versions: Option<u8>,
+    full_pack: bool,
+) -> anyhow::Result<planner::Brief> {
+    let mut brief: planner::Brief = if let Some(path) = path {
+        serde_json::from_slice(&std::fs::read(path)?)?
+    } else {
+        Default::default()
+    };
+    if let Some(count) = versions {
+        brief.versions = count as usize;
+    }
+    anyhow::ensure!(
+        (1..=10).contains(&brief.versions),
+        "Choose one to ten versions."
+    );
+    brief.full_pack |= full_pack;
+    brief.look().validate()?;
+    Ok(brief)
 }
 fn run(args: Args) -> anyhow::Result<()> {
     let Action::Run {
@@ -25,7 +53,10 @@ fn run(args: Args) -> anyhow::Result<()> {
         out,
         versions,
         agent,
+        full_pack,
+        brief,
     } = args.command;
+    let brief = read_brief(brief, versions, full_pack)?;
     let selected = match agent.as_str() {
         "rules" => None,
         "mock" => Some(acp_client::Agent::new(
@@ -40,11 +71,7 @@ fn run(args: Args) -> anyhow::Result<()> {
     let queue =
         render_farm::Queue::new(|e| eprintln!("{}  {}  {:.0}%", e.id, e.stage, e.fraction * 100.));
     let (project, library) = render_farm::import(&input, &out, label, &queue)?;
-    let brief = planner::Brief {
-        versions: versions as usize,
-        ..Default::default()
-    };
-    project::save_json(&project.root.join("brief.json"), &brief)?;
+    brief.save(&project)?;
     let report = if let Some(agent) = selected {
         let binary = mcp_hub::sibling("cutroom-mcp")?;
         let request = mcp_hub::SessionRequest {
@@ -85,17 +112,21 @@ fn run(args: Args) -> anyhow::Result<()> {
     } else {
         let plans = planner::plan_versions(&library, &brief)?;
         for plan in &plans {
-            planner::agent::write_plan(&project, &library, plan)?;
+            planner::review::save_plan(
+                &project,
+                &library,
+                plan,
+                "rules",
+                "Planned the storyboard",
+            )?;
         }
         let previews = render_farm::previews(&project, &library, &plans, &queue)?;
         render_farm::export(&project, &library, &plans, previews, &queue)?
     };
     project::save_json(&out.join("report.json"), &report)?;
-    println!(
-        "Saved {} versions in {}",
-        report.versions,
-        project.root.display()
-    );
+    let count = report.versions;
+    let noun = if count == 1 { "version" } else { "versions" };
+    println!("Saved {count} {noun} in {}", project.root.display());
     Ok(())
 }
 fn main() {
@@ -109,6 +140,20 @@ fn main() {
         }
         std::process::exit(1);
     }
+}
+#[test]
+fn cli_loads_the_portable_brief_and_applies_only_explicit_overrides() -> anyhow::Result<()> {
+    let sample =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../templates/launch-brief.json");
+    let original = read_brief(Some(sample.clone()), None, false)?;
+    assert_eq!(original.versions, 5);
+    assert!(original.full_pack);
+    let one = read_brief(Some(sample), Some(1), false)?;
+    assert_eq!(one.versions, 1);
+    assert_eq!(one.look(), original.look());
+    assert_eq!(read_brief(None, None, false)?, planner::Brief::default());
+    assert!(read_brief(None, None, true)?.full_pack);
+    Ok(())
 }
 #[test]
 fn cli_enforces_version_limits() {

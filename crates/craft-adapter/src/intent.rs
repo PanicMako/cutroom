@@ -67,10 +67,14 @@ pub enum Intent<'a> {
     },
     Seek(f64),
     Captions(&'a Path),
+    CaptionTracks,
     CaptionStyle {
         font: &'a str,
         size: f64,
         color: &'a str,
+        background: Option<&'a str>,
+        center: bool,
+        margin: f64,
     },
     BurnIn(bool),
     ExportCaptions(&'a Path),
@@ -87,6 +91,7 @@ pub enum Intent<'a> {
         db: f64,
     },
     Duck(u64),
+    InspectAudio(u64),
     Normalize {
         clip: u64,
         lufs: f64,
@@ -120,6 +125,7 @@ pub enum Intent<'a> {
     },
     Title {
         text: &'a str,
+        font: &'a str,
         x: f64,
         y: f64,
         size: f64,
@@ -149,6 +155,7 @@ pub enum Intent<'a> {
     },
     Brand {
         text: &'a str,
+        font: &'a str,
         x: f64,
         y: f64,
         size: f64,
@@ -254,9 +261,17 @@ impl Intent<'_> {
             ),
             Seek(seconds) => ("timeline.seek", json!({"seconds":seconds})),
             Captions(path) => ("captions.import_srt", json!({"path":path})),
-            CaptionStyle { font, size, color } => (
+            CaptionTracks => ("captions.inspect", json!({})),
+            CaptionStyle {
+                font,
+                size,
+                color,
+                background,
+                center,
+                margin,
+            } => (
                 "captions.style",
-                json!({"track":"C1","font":font,"size":size,"color":color,"margin":0.08,"anchor":"bottom","background":true,"backgroundColor":"#11131cdd","outline":0}),
+                json!({"track":"C1","font":font,"size":size,"color":color,"margin":margin,"anchor":if center{"middle"}else{"bottom"},"background":background.is_some(),"backgroundColor":background.unwrap_or("#00000000"),"outline":if background.is_some(){0}else{3},"outlineColor":"#000000"}),
             ),
             BurnIn(enabled) => ("captions.burn_in", json!({"burnCaptions":enabled})),
             ExportCaptions(path) => ("captions.export", json!({"path":path,"track":"C1"})),
@@ -273,6 +288,7 @@ impl Intent<'_> {
                 json!({"clips":[clip],"values":{"ducking.enabled":true,"ducking.against":["dialogue"],"ducking.reduceDb":-db.abs()}}),
             ),
             Duck(clip) => ("audio.duck_under_dialogue", json!({"clips":[clip]})),
+            InspectAudio(clip) => ("audio.inspect", json!({"clips":[clip]})),
             Normalize { clip, lufs } => (
                 "audio.normalize_loudness",
                 json!({"clips":[clip],"target":lufs}),
@@ -315,13 +331,14 @@ impl Intent<'_> {
             ),
             Title {
                 text,
+                font,
                 x,
                 y,
                 size,
                 color,
             } => (
                 "motion.title",
-                json!({"text":text,"size":size,"fill":color,"position":[x,y],"justify":"center"}),
+                json!({"text":text,"font":font,"size":size,"fill":color,"position":[x,y],"justify":"center"}),
             ),
             Rectangle {
                 center,
@@ -351,13 +368,14 @@ impl Intent<'_> {
             }
             Brand {
                 text,
+                font,
                 x,
                 y,
                 size,
                 color,
             } => (
                 "photo.apply_brand",
-                json!({"text":text,"x":x,"y":y,"color":color,"size":size,"name":"Title"}),
+                json!({"text":text,"font":font,"x":x,"y":y,"color":color,"size":size,"name":"Title"}),
             ),
             Logo(path) => ("photo.place", json!({"path":path})),
             Png(path) => ("photo.export_png", json!({"path":path,"format":"png"})),

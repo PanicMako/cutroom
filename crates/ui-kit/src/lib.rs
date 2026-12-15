@@ -18,7 +18,10 @@ fn labels_fit_the_shortcut_range_and_are_unique() {
 
 mod glyph;
 mod theme;
+mod toolbar;
 mod widgets;
 pub use glyph::{Icon, icon, mark};
 pub use theme::*;
 pub use widgets::*;
+
+pub use toolbar::*;

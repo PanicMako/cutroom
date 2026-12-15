@@ -11,13 +11,21 @@ fn reserves_cpu_for_interactive_work() {
 
 mod assets;
 mod delivery;
+pub mod edition;
 mod film;
+pub mod framing;
+pub mod grade;
 mod graphics;
 mod mix;
+pub mod publish;
+pub mod publishing;
 mod queue;
+pub mod screen;
 mod subtitles;
 pub use assets::{import, record_outputs, stage};
-pub use delivery::{MediaPack, Output, Report, export, previews, render_one, thumbnails};
+pub use delivery::{
+    MediaPack, Output, Report, current, export, previews, refresh_preview, render_one, thumbnails,
+};
 pub use film::frame;
 pub use queue::{Control, Event, Queue};
 pub use subtitles::{srt, vtt};

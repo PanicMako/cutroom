@@ -28,18 +28,23 @@ impl egui::DroppedFile for DropPath {
 enum Step {
     Capture(&'static str),
     Click(&'static str),
+    Type(&'static str),
     Plus,
     Shortcut(Key),
     Probe(Check),
     Resize,
+    Size(u16, u16),
     Minimize,
     Move,
     Drop,
+    Recording,
 }
 enum Input {
     Pointer(Pos2, bool),
+    Text(&'static str),
     Key(Key, bool),
     Drop,
+    Recording,
 }
 
 pub struct Smoke {
@@ -59,12 +64,42 @@ pub struct Smoke {
     minimized: bool,
 }
 impl Smoke {
+    #[cfg(feature = "gpu-tests")]
+    pub fn record_gpu_frame(&mut self, elapsed: Duration) {
+        self.integration.push(elapsed.as_secs_f64() * 1000.);
+    }
+
     pub fn new(dir: PathBuf) -> Self {
         use Step::*;
         let actions = VecDeque::from([
             Capture("welcome"),
             Click("Pro"),
             Capture("studio"),
+            Shortcut(Key::Comma),
+            Capture("appearance"),
+            Click("Mint"),
+            Click("Done"),
+            Capture("mint"),
+            Shortcut(Key::Comma),
+            Click("Iris"),
+            Click("Done"),
+            Capture("iris"),
+            Shortcut(Key::Comma),
+            Click("Apricot"),
+            Click("Done"),
+            Capture("apricot"),
+            Shortcut(Key::Comma),
+            Click("Graphite"),
+            Click("Done"),
+            Capture("graphite"),
+            Shortcut(Key::Comma),
+            Click("Sky"),
+            Click("Done"),
+            Size(980, 660),
+            Capture("compact"),
+            Click("Animation"),
+            Capture("compact-animation"),
+            Size(1300, 820),
             Shortcut(Key::Num2),
             Capture("video"),
             Shortcut(Key::Num3),
@@ -93,14 +128,94 @@ impl Smoke {
             Capture("footage"),
             Click("Continue to brief"),
             Capture("brief"),
+            Click("Script"),
+            Capture("script"),
+            Click("Write one for me from the footage"),
+            Capture("inferred"),
+            Click("Cancel"),
+            Click("Brand kit"),
+            Capture("brand"),
+            Click("Done"),
+            Click("Style library"),
+            Capture("styles"),
+            Click("Done"),
+            Click("Hook lab"),
+            Capture("hooks"),
+            Click("Preview hook"),
+            Capture("hook-preview"),
+            Click("Let Studio choose"),
             Click("Plan versions"),
             Capture("versions"),
             Click("Approve and preview"),
             Capture("review"),
+            Click("At 0:01  ·  Try “faster here” or “use another take”"),
+            Type("Faster here"),
+            Click("Add comment"),
+            Capture("commented"),
+            Click("History"),
+            Capture("history"),
+            Click("Done"),
+            Click("Undo"),
+            Capture("undo"),
+            Click("Redo"),
+            Capture("redo"),
+            Click("Mix and match"),
+            Capture("mix"),
+            Click("Apply mix"),
+            Capture("mixed"),
+            Click("Undo"),
+            Click("Undo"),
+            Capture("restored"),
+            Click("Pick"),
+            Click("Reject"),
+            Capture("rated"),
+            Click("Mute"),
+            Click("Play"),
+            Capture("playing"),
+            Click("Pause"),
+            Capture("paused"),
             Click("Choose export"),
             Capture("export"),
             Click("Export movies"),
             Capture("finished"),
+            Click("Add narration"),
+            Recording,
+            Capture("voice"),
+            Click("This is my voice and I consent to using it in this edition"),
+            Capture("consent"),
+            Recording,
+            Capture("voice-reset"),
+            Click("This is my voice and I consent to using it in this edition"),
+            #[cfg(feature = "translations")]
+            Click("Translate captions"),
+            #[cfg(feature = "translations")]
+            Click("Draft with agent"),
+            #[cfg(feature = "translations")]
+            Capture("draft"),
+            Click("Export edition"),
+            Capture("edition"),
+            Click("Close"),
+            Click("Save as template"),
+            Click("Give it a name"),
+            Type("Launch rhythm"),
+            Capture("save-template"),
+            Click("Save to library"),
+            Click("Save series kit"),
+            Click("Give it a name"),
+            Type("Launch series"),
+            Click("Save to library"),
+            Click("Brief"),
+            Click("My templates"),
+            Capture("library"),
+            Click("Launch series"),
+            Click("Brand kit"),
+            Capture("locked"),
+            Click("Done"),
+            Click("Restore previous brief"),
+            Click("My templates"),
+            Click("Launch rhythm"),
+            Capture("reused"),
+            Click("Restore previous brief"),
             Click("Pro"),
             Click("Review"),
             Plus,
@@ -149,6 +264,11 @@ impl Smoke {
                 Capture("bundled"),
                 Shortcut(Key::Num3),
                 Capture("bundled-motion"),
+                Shortcut(Key::Comma),
+                Click("Iris"),
+                Click("Light"),
+                Click("Done"),
+                Capture("saved-appearance"),
             ])
         };
         test
@@ -185,11 +305,26 @@ impl Smoke {
             Click("Restart"),
             Probe(Recovered),
             Capture("recovered"),
+            Click("Timeline"),
+            Capture("documents"),
+            Click("Keep editing"),
+            Click("Find a take"),
+            Type("morning"),
+            Capture("transcript"),
         ]);
         test
     }
-    pub fn input(&mut self, raw: &mut RawInput) {
+    pub fn input(&mut self, raw: &mut RawInput, isolated: bool) {
+        // Production never enters this path. Let the scripted pointer own the
+        // screenshot harness without swallowing native close/window events.
+        // The separate embedding harness still exercises physical input.
+        if isolated {
+            raw.events.clear();
+            raw.dropped_files.clear();
+            raw.hovered_files.clear();
+        }
         match self.input.pop_front() {
+            Some(Input::Text(text)) => raw.events.push(Event::Text(text.into())),
             Some(Input::Pointer(pos, pressed)) => {
                 raw.events.push(Event::PointerMoved(pos));
                 raw.events.push(Event::PointerButton {
@@ -226,6 +361,9 @@ impl Smoke {
                     .join("fixtures/launch-demo");
                 raw.dropped_files.push(Arc::new(DropPath(path)));
             }
+            Some(Input::Recording) => raw
+                .dropped_files
+                .push(Arc::new(DropPath(self.dir.join("synthetic-test.wav")))),
             None => (),
         }
     }
@@ -366,6 +504,12 @@ impl Smoke {
                 }
                 eprintln!("Video minimized and restored with the shell.");
             }
+            Step::Size(w, h) => {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                        w as f32, h as f32,
+                    )))
+            }
             Step::Resize => ui
                 .ctx()
                 .send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1130., 744.))),
@@ -386,6 +530,7 @@ impl Smoke {
                     self.input.push_back(Input::Pointer(rect.center(), pressed));
                 }
             }
+            Step::Type(text) => self.input.push_back(Input::Text(text)),
             Step::Click(name) => {
                 let Some((_, bounds)) = labels(ui).into_iter().find(|(text, _)| text == name)
                 else {
@@ -405,14 +550,38 @@ impl Smoke {
                 }
             }
             Step::Drop => self.input.push_back(Input::Drop),
+            Step::Recording => self.input.push_back(Input::Recording),
             Step::Capture(name) => {
                 // A high refresh rate can fit several repaints inside egui's
                 // fade-in. Wait for the actual painted window to settle.
                 if self.changed.elapsed().as_secs_f32() < ui.style().animation_time + 0.08 {
                     return;
                 }
-                if matches!(name, "review" | "playback")
-                    && studio.player.frames.iter().any(Option::is_none)
+                if name == "hook-preview"
+                    && (studio.creative.preview.is_none()
+                        || studio.creative.player.time < 0.5
+                        || studio.creative.player.frames[0].is_none())
+                {
+                    return;
+                }
+                if name == "playing" && studio.player.time < 1.25 {
+                    return;
+                }
+                if name == "transcript" && studio.matches.is_empty() {
+                    return;
+                }
+                if matches!(
+                    name,
+                    "review"
+                        | "playback"
+                        | "commented"
+                        | "undo"
+                        | "redo"
+                        | "mixed"
+                        | "restored"
+                        | "playing"
+                        | "paused"
+                ) && studio.player.frames.iter().any(Option::is_none)
                 {
                     return;
                 }
@@ -420,7 +589,27 @@ impl Smoke {
                     .into_iter()
                     .map(|(text, r)| json!({"text":text,"rect":[r.min.x,r.min.y,r.max.x,r.max.y]}))
                     .collect::<Vec<_>>();
+                let coords = |r: Rect| [r.min.x, r.min.y, r.max.x, r.max.y];
+                let toolbar = studio.toolbar.as_ref().map(|rail|json!({
+                    "rect":coords(rail.bounds),"plus":coords(rail.plus),
+                    "tools":rail.tools.iter().map(|&(n,r)| json!({"index":n,"rect":coords(r)})).collect::<Vec<_>>()
+                }));
                 self.shots.insert(name.into(),json!({
+                    "toolbar":toolbar, "theme":studio.t.theme,
+                    "edition":studio.narration.finished,
+                    "voice_consent":studio.narration.request.recording.as_ref().is_some_and(|r|r.consent),
+                    "can_render_voice":studio.plans.get(studio.selected).is_some_and(|plan|studio.narration.request.validate(plan).is_ok()),
+                    "suggested":studio.creative.use_suggestion,"hooks":studio.creative.hooks.len(),
+                    "hook_preview":studio.creative.preview.is_some(),"covers":studio.covers.len(),
+                    "hook_playhead":studio.creative.player.time, "hook_playing":studio.creative.player.playing,
+                    "draft":studio.revised_brief(), "can_export":studio.can_step(4),
+                    "template":studio.brief.template.as_ref().map(|t| &t.name),
+                    "series":studio.brief.series.as_ref().map(|s| &s.name),
+                    "playhead":studio.player.time, "playing":studio.player.playing, "muted":studio.player.muted,
+                    "progressive":studio.ready, "notes": studio.review.comments,
+                    "edits": studio.review.revisions.first().map(|r|r.changes.len()),
+                    "taste":[studio.taste.picks,studio.taste.rejections,studio.taste.comments],
+                    "strategy":studio.plans.first().map(|p|p.strategy),
                     "labels":labels,"available":studio.available,"tab":studio.persona,"pro":studio.pro,"step":studio.step,"light":studio.t.light,
                     "media":studio.lib.media.len(),"missing":studio.lib.missing().map(|l|l.number).collect::<Vec<_>>(),
                     "plans":studio.plans.len(),"approved":studio.approved,"exported":studio.report.is_some(),

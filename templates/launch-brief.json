@@ -1,0 +1,21 @@
+{
+  "versions": 5,
+  "title": "Daylight",
+  "aspect": "16:9",
+  "loudness_lufs": -14.0,
+  "full_pack": true,
+  "beat_sync": true,
+  "auto_duck": true,
+  "screen_polish": true,
+  "missing": "graphic",
+  "brand": {
+    "name": "Daylight",
+    "intro": "Meet Daylight",
+    "outro": "Try Daylight today",
+    "captions": "emphasis",
+    "background": "#102643",
+    "accent": "#FCDC84",
+    "music": "energetic",
+    "grade": "warm"
+  }
+}
