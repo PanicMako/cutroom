@@ -1,0 +1,281 @@
+{
+  "$defs": {
+    "Animation": {
+      "enum": [
+        "pop",
+        "static",
+        "highlight"
+      ],
+      "type": "string"
+    },
+    "Camera": {
+      "additionalProperties": false,
+      "properties": {
+        "punch_in_rate_per_min": {
+          "format": "double",
+          "type": "number"
+        },
+        "zoom_ease": {
+          "$ref": "#/$defs/Ease"
+        }
+      },
+      "required": [
+        "punch_in_rate_per_min",
+        "zoom_ease"
+      ],
+      "type": "object"
+    },
+    "Captions": {
+      "additionalProperties": false,
+      "properties": {
+        "animation": {
+          "$ref": "#/$defs/Animation"
+        },
+        "case": {
+          "$ref": "#/$defs/Case"
+        },
+        "position": {
+          "$ref": "#/$defs/Position"
+        },
+        "present": {
+          "type": "boolean"
+        },
+        "words_per_line": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "present",
+        "words_per_line",
+        "position",
+        "animation",
+        "case"
+      ],
+      "type": "object"
+    },
+    "Case": {
+      "enum": [
+        "upper",
+        "sentence",
+        "lower"
+      ],
+      "type": "string"
+    },
+    "Color": {
+      "additionalProperties": false,
+      "properties": {
+        "contrast": {
+          "format": "double",
+          "type": "number"
+        },
+        "saturation": {
+          "format": "double",
+          "type": "number"
+        },
+        "warmth": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "contrast",
+        "saturation",
+        "warmth"
+      ],
+      "type": "object"
+    },
+    "Ease": {
+      "enum": [
+        "fast_out",
+        "smooth",
+        "linear"
+      ],
+      "type": "string"
+    },
+    "Hook": {
+      "additionalProperties": false,
+      "properties": {
+        "first_cut_s": {
+          "format": "double",
+          "type": "number"
+        },
+        "pattern": {
+          "$ref": "#/$defs/HookPattern"
+        },
+        "text_on_screen_in_first_3s": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "first_cut_s",
+        "text_on_screen_in_first_3s",
+        "pattern"
+      ],
+      "type": "object"
+    },
+    "HookPattern": {
+      "enum": [
+        "question",
+        "bold_claim",
+        "result_first"
+      ],
+      "type": "string"
+    },
+    "Length": {
+      "additionalProperties": false,
+      "properties": {
+        "typical": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "typical"
+      ],
+      "type": "object"
+    },
+    "Pacing": {
+      "additionalProperties": false,
+      "properties": {
+        "cuts_per_min": {
+          "format": "double",
+          "type": "number"
+        },
+        "median_shot_s": {
+          "format": "double",
+          "type": "number"
+        },
+        "p90_shot_s": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "median_shot_s",
+        "p90_shot_s",
+        "cuts_per_min"
+      ],
+      "type": "object"
+    },
+    "Position": {
+      "enum": [
+        "top",
+        "center",
+        "center_lower",
+        "bottom"
+      ],
+      "type": "string"
+    },
+    "Sound": {
+      "additionalProperties": false,
+      "properties": {
+        "music_ducking_db": {
+          "format": "double",
+          "type": "number"
+        },
+        "music_energy": {
+          "format": "double",
+          "type": "number"
+        },
+        "sfx_per_min": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "music_energy",
+        "sfx_per_min",
+        "music_ducking_db"
+      ],
+      "type": "object"
+    },
+    "Transitions": {
+      "additionalProperties": false,
+      "properties": {
+        "hard_cut_ratio": {
+          "format": "double",
+          "type": "number"
+        },
+        "other": {
+          "format": "double",
+          "type": "number"
+        },
+        "whip_ratio": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "hard_cut_ratio",
+        "whip_ratio",
+        "other"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A card is deliberately a closed set of scalars. There is no extension map\nfor free-form metadata and no reference filename, keyframe or transcript.",
+  "properties": {
+    "audio": {
+      "$ref": "#/$defs/Sound"
+    },
+    "broll_cover_ratio": {
+      "format": "double",
+      "type": "number"
+    },
+    "camera": {
+      "$ref": "#/$defs/Camera"
+    },
+    "captions": {
+      "$ref": "#/$defs/Captions"
+    },
+    "color": {
+      "$ref": "#/$defs/Color"
+    },
+    "hook": {
+      "$ref": "#/$defs/Hook"
+    },
+    "id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "length_s": {
+      "$ref": "#/$defs/Length"
+    },
+    "name": {
+      "maxLength": 64,
+      "minLength": 1,
+      "pattern": "^[\\p{L}\\p{N} _&'()\\-]+$",
+      "type": "string"
+    },
+    "pacing": {
+      "$ref": "#/$defs/Pacing"
+    },
+    "source_count": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "transitions": {
+      "$ref": "#/$defs/Transitions"
+    }
+  },
+  "required": [
+    "id",
+    "name",
+    "source_count",
+    "pacing",
+    "hook",
+    "captions",
+    "camera",
+    "transitions",
+    "color",
+    "audio",
+    "length_s",
+    "broll_cover_ratio"
+  ],
+  "title": "StyleCard",
+  "type": "object"
+}

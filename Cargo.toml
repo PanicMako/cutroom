@@ -18,6 +18,9 @@ sha2 = "0.10"
 hex = "0.4"
 clap = { version = "4", features = ["derive"] }
 thiserror = "2"
+schemars = { version = "1.2", features = ["uuid1"] }
+uuid = { version = "1", features = ["serde", "v5", "v4"] }
+jsonschema = { version = "0.66", default-features = false }
 project = { path = "crates/project" }
 ui-kit = { path = "crates/ui-kit" }
 craft-adapter = { path = "crates/craft-adapter" }
