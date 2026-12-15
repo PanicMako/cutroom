@@ -5,3 +5,32 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+hex.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+clap.workspace = true
+project.workspace = true
+rusqlite = { version = "0.44", features = ["bundled"] }
+sqlite-vec = "=0.1.7"
+ebur128 = "0.1"
+walkdir = "2"
+rayon = "1.11"
+directories = "6"
+interprocess = "2"
+ureq = { version = "3", optional = true }
+whisper-rs = { version = "0.16", optional = true }
+candle-core = { version = "0.11", optional = true }
+fastembed = { version = "7.8", optional = true, default-features = false, features = ["bert-text", "fancy-regex","hf-hub-rustls-tls"] }
+
+[target.'cfg(target_os="macos")'.dependencies]
+whisper-rs = { version = "0.16", optional = true, features = ["metal"] }
+
+[features]
+default = ["whisper"]
+whisper = ["dep:whisper-rs","dep:ureq"]
+cuda = ["whisper","whisper-rs/cuda"]
+semantic = ["dep:fastembed", "dep:candle-core"]

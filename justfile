@@ -1,6 +1,6 @@
 build:
     cargo build --release --workspace
-test:
+test: fixtures
     cargo test --workspace
 lint:
     cargo fmt --check && cargo clippy --workspace -- -D warnings && actionlint
@@ -31,11 +31,11 @@ cli-tools:
     {{python}} scripts/fetch-cli.py
 contracts:
     cargo test -p craft-adapter -- --include-ignored
-index-test:
+index-test: fixtures
     cargo test -p media-brain
-style-test:
+style-test: fixtures
     cargo test -p style-lib
-planner-test:
+planner-test: fixtures
     cargo test -p planner
 agent-test:
     cargo test -p acp-client -p mcp-hub

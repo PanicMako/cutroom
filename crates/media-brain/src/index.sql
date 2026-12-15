@@ -1,0 +1,14 @@
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, analysis TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS media(id TEXT PRIMARY KEY, path TEXT, digest TEXT, kind TEXT, duration REAL, analysis TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS shots(media_id TEXT, start REAL, end REAL);
+CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(text, media_id UNINDEXED, start UNINDEXED, end UNINDEXED, tokenize='unicode61 remove_diacritics 2');
+CREATE TABLE IF NOT EXISTS segments(id INTEGER PRIMARY KEY, media_id TEXT, start REAL, end REAL, text TEXT);
+CREATE VIRTUAL TABLE IF NOT EXISTS embeddings USING vec0(embedding float[384] distance_metric=cosine);
+CREATE TABLE IF NOT EXISTS flags(media_id TEXT, flag TEXT);
+CREATE TABLE IF NOT EXISTS beats(media_id TEXT, at REAL);
+CREATE TABLE IF NOT EXISTS frames(media_id TEXT, at REAL, path TEXT);
+CREATE TABLE IF NOT EXISTS descriptions(media_id TEXT, description TEXT);
+CREATE TABLE IF NOT EXISTS script_lines(number INTEGER PRIMARY KEY, text TEXT, coverage TEXT);
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);

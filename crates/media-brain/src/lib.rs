@@ -20,3 +20,17 @@ fn recognizes_media_but_excludes_sidecars() {
     assert_eq!(kind(Path::new("take.mov.srt")), None);
     assert_eq!(kind(Path::new("take.MOV.bak")), None);
 }
+
+mod audio;
+mod probe;
+mod speech;
+pub use audio::{Audio, Span, analyze_audio};
+pub use probe::{Probe, probe};
+pub use speech::{Transcriber, Word, read_srt};
+mod visual;
+pub use visual::{Keyframe, Point, Visual, analyze_visual};
+mod library;
+pub use library::{Bin, Library, Line, Match, Media, hash};
+mod index;
+pub use index::{Hit, Index, Options, Progress, sources};
+pub mod service;
