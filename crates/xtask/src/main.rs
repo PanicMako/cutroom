@@ -1,3 +1,4 @@
+mod embed;
 mod fixtures;
 mod ui;
 mod verify;
@@ -30,6 +31,7 @@ fn main() -> anyhow::Result<()> {
     match args.task {
         Task::MakeFixtures => fixtures::build(),
         Task::UiSmoke => ui::smoke(),
+        Task::EmbedCheck => embed::check(),
         Task::VerifyOutputs { dir } => verify::verify(&dir),
         _ => anyhow::bail!("This task is still in development. Check the progress log."),
     }

@@ -35,6 +35,7 @@ pub enum Dialog {
     About,
 }
 pub struct Studio {
+    pub editors: crate::editors::Editors,
     pub t: Palette,
     pub pro: bool,
     pub side: bool,
@@ -106,9 +107,14 @@ impl Studio {
                 .unwrap_or_else(std::env::temp_dir)
                 .join(&project::BRAND.name)
         });
-        let smoke = args.smoke.map(Smoke::new);
+        let checking = args.embed_check.is_some();
+        let smoke = args
+            .embed_check
+            .map(Smoke::embed)
+            .or_else(|| args.smoke.map(Smoke::new));
         let agent = if smoke.is_some() { "mock" } else { "rules" }.into();
         let mut studio = Self {
+            editors: crate::editors::Editors::new(checking),
             t,
             pro: args.pro,
             side: true,
@@ -235,7 +241,14 @@ impl Studio {
             Action::Export => self.start(Busy::Export, "Exporting the finished cuts"),
             Action::All => return,
         }
-        self.bus.run(EditTask {
+        let task = EditTask {
+            editors: self
+                .editors
+                .tabs
+                .values()
+                .filter(|e| e.launch.root == p.root && e.launch.document.is_some())
+                .filter_map(|e| e.status().endpoint)
+                .collect(),
             project: p,
             brief: self.brief.clone(),
             plans: self.plans.clone(),
@@ -243,7 +256,14 @@ impl Studio {
             action,
             manager: self.manager.clone(),
             queue: self.queue.clone(),
-        });
+        };
+        if self.live && action == Action::Preview && !self.approved && self.available.contains(&1) {
+            self.switch(1);
+            self.editors.pending = Some(task);
+            self.note("Opening the selected storyboard in Video.");
+        } else {
+            self.bus.run(task);
+        }
     }
     pub fn pause(&mut self) {
         self.paused = !self.paused;
@@ -350,6 +370,7 @@ impl Studio {
             Message::Loaded(loaded) => {
                 self.busy = None;
                 self.step = 0;
+                self.editors.tabs.clear();
                 self.project = Some(loaded.project);
                 self.lib = loaded.library;
                 self.brain = Some(loaded.brain);
@@ -408,6 +429,16 @@ impl Studio {
                 self.note("Review the beats and approve your storyboards to render previews.");
             }
             Message::Previews => {
+                if let Some(id) = self.editors.following.take()
+                    && let Some(editor) = self.editors.tabs.get_mut(&1)
+                {
+                    editor.launch.document = Some(
+                        editor
+                            .launch
+                            .root
+                            .join(format!("craft/film/{id}-preview.fcproj")),
+                    );
+                }
                 self.busy = None;
                 self.step = 3;
                 self.approved = true;
@@ -422,6 +453,12 @@ impl Studio {
             }
             Message::Info(text) => self.status = text,
             Message::Error(text) => {
+                if self.editors.following.take().is_some() {
+                    self.live = false;
+                    self.note(
+                        "Live mode stopped. Save any open work in Video and retry from Studio.",
+                    );
+                }
                 self.busy = None;
                 self.paused = false;
                 self.approval = None;
@@ -516,6 +553,9 @@ impl eframe::App for Studio {
             test.input(raw);
         }
     }
+    fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+        self.editors.geometry(frame, ctx);
+    }
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let tick = Instant::now();
         let indexing = self.busy == Some(Busy::Index);
@@ -524,11 +564,17 @@ impl eframe::App for Studio {
             self.receive(event);
         }
         self.input(&ctx);
+        self.editor_input(&ctx);
         if ctx.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(Key::L)) {
             self.t = Palette::new(!self.t.light);
             self.t.apply(&ctx);
         }
         self.chrome(ui);
+        self.editors.hide_except(if self.dialog.is_some() {
+            0
+        } else {
+            self.persona
+        });
         if self.busy.is_some() || self.smoke.is_some() {
             ctx.request_repaint_after(Duration::from_millis(6));
         }
@@ -536,11 +582,12 @@ impl eframe::App for Studio {
             self.first_frame = Some(self.started.elapsed().as_secs_f64() * 1000.);
         }
         if let Some(mut smoke) = self.smoke.take() {
-            smoke.tick(ui, self, indexing, tick.elapsed(), frame.info().cpu_usage);
+            smoke.tick(ui, self, indexing, tick.elapsed(), frame);
             self.smoke = Some(smoke);
         }
     }
     fn on_exit(&mut self) {
         self.stop();
+        self.editors.close_all();
     }
 }

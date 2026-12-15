@@ -542,6 +542,9 @@ impl Studio {
         };
     }
     fn editor(&mut self, ui: &mut Ui) {
+        if self.native_editor(ui) {
+            return;
+        }
         let t = self.t;
         let n = self.persona;
         let area = ui.max_rect();

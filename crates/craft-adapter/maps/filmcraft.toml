@@ -1,4 +1,5 @@
 [engine]
+"project.autosave" = "file.autoSaveStatus"
 "project.new" = "file.newProject"
 "project.open" = "file.open"
 "project.save" = "file.save"
@@ -6,6 +7,7 @@
 "media.import" = "file.import"
 "media.status" = "media.status"
 "timeline.create" = "file.newSequence"
+"timeline.open" = "sequence.open"
 "timeline.inspect" = "sequence.inspect"
 "timeline.insert_clip" = "timeline.place"
 "timeline.trim" = "timeline.trim"

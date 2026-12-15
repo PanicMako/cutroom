@@ -119,6 +119,7 @@ fn filmcraft_edit_and_roundtrip() -> Result<()> {
     let mut session = Session::headless(App::Video, &r)?;
     let s = &mut session;
     run(s, New("Contract"))?;
+    assert_eq!(run(s, Autosave)?["running"], false);
     run(
         s,
         Sequence {
@@ -128,6 +129,9 @@ fn filmcraft_edit_and_roundtrip() -> Result<()> {
             fps: 24.,
         },
     )?;
+    let sequence = number(&run(s, Inspect)?["activeSequence"])?;
+    run(s, ActivateSequence(sequence))?;
+    assert_eq!(run(s, Inspect)?["activeSequence"], sequence);
     run(
         s,
         Aspect {

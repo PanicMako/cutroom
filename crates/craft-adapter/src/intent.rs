@@ -44,6 +44,7 @@ pub enum Intent<'a> {
         fps: f64,
     },
     Timeline,
+    ActivateSequence(u64),
     Insert(Placement<'a>),
     Trim {
         clip: u64,
@@ -167,6 +168,7 @@ pub enum Intent<'a> {
         path: &'a Path,
         duration: f64,
     },
+    Autosave,
     UiInspect,
     Elements(&'a str),
     Click(&'a str),
@@ -215,6 +217,7 @@ impl Intent<'_> {
                 "timeline.create",
                 json!({"name":name,"width":width,"height":height,"fps":fps,"video":4,"audio":5}),
             ),
+            ActivateSequence(id) => ("timeline.open", json!({"item":id})),
             Timeline => ("timeline.inspect", json!({})),
             Insert(p) => {
                 ensure!(
@@ -363,6 +366,7 @@ impl Intent<'_> {
                 "sound.bounce",
                 json!({"path":path,"format":"wav","start":0,"end":{"seconds":duration},"bit_depth":24}),
             ),
+            Autosave => ("project.autosave", json!({})),
             UiInspect => ("ui.inspect", json!({})),
             Elements(prefix) => ("ui.elements", json!({"prefix":prefix})),
             Click(id) => ("ui.click", json!({"id":id})),

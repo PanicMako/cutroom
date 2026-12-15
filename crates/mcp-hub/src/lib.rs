@@ -19,7 +19,9 @@ fn rejects_ambiguous_tool_names() {
 
 mod hub;
 mod process;
+mod relay;
 mod tools;
 pub use hub::Hub;
-pub use process::{Action, SessionRequest, run_task, servers, sibling};
+pub use process::{Action, SessionRequest, run_task, run_with_editors, servers, sibling};
+pub use relay::{TaskServers, forward};
 pub use tools::{capabilities, craft_name};

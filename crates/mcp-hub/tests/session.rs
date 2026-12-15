@@ -157,3 +157,64 @@ fn path_injection_and_unlisted_fields_leave_other_files_untouched() -> Result<()
     );
     Ok(())
 }
+
+#[test]
+fn live_stdio_server_is_scoped_and_expires_with_the_task() -> Result<()> {
+    let (_dir, p) = create()?;
+    let bin = Path::new(env!("CARGO_BIN_EXE_cutroom-mcp"));
+    let ep = craft_adapter::Endpoint::new(craft_adapter::App::Video, 49861)?;
+    let group = mcp_hub::TaskServers::new(&p.root, bin, &[ep])?;
+    let spec = group
+        .specs
+        .iter()
+        .find(|s| s.name == "video")
+        .unwrap()
+        .clone();
+    assert_eq!(spec.args[0], "--relay");
+    assert_eq!(spec.args.len(), 2);
+    assert!(spec.env.is_empty());
+    assert!(!serde_json::to_string(&spec)?.contains("49861"));
+    let run = || -> Result<_> {
+        let mut child = Command::new(&spec.command)
+            .args(&spec.args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut input = child.stdin.take().unwrap();
+        for request in [
+            json!({"id":1,"method":"initialize"}),
+            json!({"method":"notifications/initialized"}),
+            json!({"id":2,"method":"tools/list"}),
+            json!({"id":3,"method":"tools/call","params":{"name":"video.open","arguments":{"id":"v1"}}}),
+            json!({"id":4,"method":"tools/call","params":{"name":"sound.inspect"}}),
+        ] {
+            write_message(&mut input, &request)?;
+        }
+        drop(input);
+        Ok(child.wait_with_output()?)
+    };
+    let running = run()?;
+    assert!(running.status.success());
+    let mut lines = std::io::Cursor::new(running.stdout);
+    assert_eq!(
+        read_message(&mut lines)?["result"]["serverInfo"]["name"],
+        "video"
+    );
+    let listed = read_message(&mut lines)?;
+    let names: Vec<_> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["video.inspect", "video.timeline", "video.seek"]);
+    for id in 3..=4 {
+        let denied = read_message(&mut lines)?;
+        assert_eq!(denied["id"], id);
+        assert_eq!(denied["result"]["isError"], true);
+    }
+    drop(group);
+    assert!(!run()?.status.success());
+    Ok(())
+}

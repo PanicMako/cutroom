@@ -1,6 +1,9 @@
 //! Drive the real native event loop. Inputs go through the same egui events as
 //! interactive use. The acceptance runner checks the resulting GPU readbacks.
-use crate::app::Studio;
+use crate::{
+    app::Studio,
+    embed_check::{Check, Checks},
+};
 use egui::{Context, Event, Key, Modifiers, Pos2, RawInput, Rect, Shape, Ui};
 use serde_json::{Value, json};
 use std::{
@@ -26,6 +29,10 @@ enum Step {
     Capture(&'static str),
     Click(&'static str),
     Shortcut(Key),
+    Probe(Check),
+    Resize,
+    Minimize,
+    Move,
     Drop,
 }
 enum Input {
@@ -37,6 +44,7 @@ enum Input {
 pub struct Smoke {
     dir: PathBuf,
     actions: VecDeque<Step>,
+    checks: Checks,
     input: VecDeque<Input>,
     pending: Option<mpsc::Receiver<bool>>,
     settling: u8,
@@ -46,6 +54,8 @@ pub struct Smoke {
     was_indexing: bool,
     changed: Instant,
     done: bool,
+    minimizing: Option<mpsc::Receiver<bool>>,
+    minimized: bool,
 }
 impl Smoke {
     pub fn new(dir: PathBuf) -> Self {
@@ -83,6 +93,7 @@ impl Smoke {
         Self {
             dir,
             actions,
+            checks: Checks::default(),
             input: VecDeque::new(),
             pending: None,
             settling: 4,
@@ -92,7 +103,44 @@ impl Smoke {
             was_indexing: false,
             changed: Instant::now(),
             done: false,
+            minimizing: None,
+            minimized: false,
         }
+    }
+    pub fn embed(dir: PathBuf) -> Self {
+        use Check::*;
+        use Step::*;
+        let mut test = Self::new(dir);
+        test.actions = VecDeque::from([
+            Capture("project"),
+            Click("Live"),
+            Shortcut(Key::Num1),
+            Click("Versions"),
+            Capture("approved-plan"),
+            Click("Approve and preview"),
+            Probe(Open),
+            Capture("host"),
+            Move,
+            Probe(Moved),
+            Resize,
+            Probe(Resized),
+            Capture("resized"),
+            Minimize,
+            Capture("unminimized"),
+            Shortcut(Key::Num1),
+            Probe(Hidden),
+            Click("Drop"),
+            Capture("studio-return"),
+            Shortcut(Key::Num2),
+            Probe(Restored),
+            Probe(Crash),
+            Probe(Crashed),
+            Capture("restart"),
+            Click("Restart"),
+            Probe(Recovered),
+            Capture("recovered"),
+        ]);
+        test
     }
     pub fn input(&mut self, raw: &mut RawInput) {
         match self.input.pop_front() {
@@ -139,7 +187,7 @@ impl Smoke {
         self.done = true;
         let summary = json!({"error":failure,"project":studio.project.as_ref().map(|p|&p.root),"agent":studio.agent,
             "index_frames_ms":self.times,"integration_cpu_ms":self.integration,
-            "first_frame_ms":studio.first_frame,"shots":self.shots});
+            "first_frame_ms":studio.first_frame,"minimized":self.minimized,"shots":self.shots,"embedding":self.checks.results});
         if let Err(e) = project::save_json(&self.dir.join("smoke.json"), &summary) {
             eprintln!("Cannot write smoke report: {e}");
         }
@@ -151,7 +199,7 @@ impl Smoke {
         studio: &Studio,
         indexing: bool,
         duration: Duration,
-        previous_cpu: Option<f32>,
+        frame: &eframe::Frame,
     ) {
         if self.done {
             return;
@@ -160,7 +208,7 @@ impl Smoke {
             self.times.push(duration.as_secs_f64() * 1000.);
         }
         if self.was_indexing
-            && let Some(cpu) = previous_cpu
+            && let Some(cpu) = frame.info().cpu_usage
         {
             self.integration.push(cpu as f64 * 1000.);
         }
@@ -195,6 +243,95 @@ impl Smoke {
             return self.finish(ui.ctx(), studio, Some(format!("Timed out before {next:?}")));
         }
         match next {
+            Step::Probe(step) => {
+                match self
+                    .checks
+                    .tick(step, &self.dir, studio, self.changed.elapsed())
+                {
+                    Ok(false) => return,
+                    Err(e) => {
+                        return self.finish(
+                            ui.ctx(),
+                            studio,
+                            Some(format!("{step:?} check: {e:#}")),
+                        );
+                    }
+                    Ok(true) => eprintln!("Video check {step:?} passed."),
+                }
+            }
+            Step::Minimize => {
+                if let Some(rx) = &self.minimizing {
+                    match rx.try_recv() {
+                        Ok(true) => {
+                            self.minimizing = None;
+                            self.minimized = true;
+                        }
+                        Err(mpsc::TryRecvError::Empty) => return,
+                        _ => {
+                            return self.finish(
+                                ui.ctx(),
+                                studio,
+                                Some("The editor remained visible while minimized.".into()),
+                            );
+                        }
+                    }
+                } else if !self.minimized {
+                    let Some(host) = frame.winit_window().cloned() else {
+                        return;
+                    };
+                    let window = studio.editors.tabs[&1].window_monitor();
+                    let (tx, rx) = mpsc::channel();
+                    self.minimizing = Some(rx);
+                    let ctx = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        host.set_minimized(true);
+                        let start = Instant::now();
+                        let hidden = loop {
+                            if host.is_minimized() == Some(true)
+                                && window().is_some_and(|w| w.visible == Some(false))
+                            {
+                                break true;
+                            }
+                            if start.elapsed() > Duration::from_secs(6) {
+                                break false;
+                            }
+                            std::thread::sleep(Duration::from_millis(20));
+                        };
+                        host.set_minimized(false);
+                        let _ = tx.send(hidden);
+                        ctx.request_repaint();
+                    });
+                    return;
+                }
+                if !self.minimized
+                    || studio.editors.minimized
+                    || !studio.editors.tabs.get(&1).is_some_and(|e| {
+                        e.pane().visible && e.status().window.is_some_and(|w| e.pane().matches(&w))
+                    })
+                {
+                    if self.changed.elapsed() > Duration::from_secs(12) {
+                        return self.finish(
+                            ui.ctx(),
+                            studio,
+                            Some("The editor did not minimize and return with the shell.".into()),
+                        );
+                    }
+                    return;
+                }
+                eprintln!("Video minimized and restored with the shell.");
+            }
+            Step::Resize => ui
+                .ctx()
+                .send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1130., 744.))),
+            Step::Move => {
+                let pos = ui
+                    .ctx()
+                    .input(|i| i.viewport().outer_rect.map_or(egui::Pos2::ZERO, |r| r.min));
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::OuterPosition(
+                        pos + egui::vec2(30., 17.),
+                    ));
+            }
             Step::Click(name) => {
                 let Some((_, bounds)) = labels(ui).into_iter().find(|(text, _)| text == name)
                 else {
@@ -206,6 +343,9 @@ impl Smoke {
                 }
             }
             Step::Shortcut(key) => {
+                if key == Key::Num2 {
+                    self.checks.switch = Some(Instant::now());
+                }
                 for pressed in [true, false] {
                     self.input.push_back(Input::Key(key, pressed));
                 }
@@ -249,7 +389,11 @@ impl Smoke {
         }
         self.changed = Instant::now();
         self.actions.pop_front();
-        self.settling = 3;
+        self.settling = if studio.editors.check && matches!(next, Step::Shortcut(_)) {
+            0
+        } else {
+            3
+        };
     }
 }
 

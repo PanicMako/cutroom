@@ -25,3 +25,6 @@ media-brain.workspace = true
 craft-adapter.workspace = true
 style-lib.workspace = true
 image = {version="0.25", default-features=false, features=["png","jpeg"]}
+craft-host.workspace = true
+acp-client.workspace = true
+mcp-hub.workspace = true

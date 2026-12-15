@@ -105,3 +105,29 @@ fn control_only_intents_and_per_launch_authentication() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn private_vector_editor_requires_server_proof() -> Result<()> {
+    let socket = TcpListener::bind(("127.0.0.1", 0))?;
+    let endpoint = Endpoint::new(App::Vector, socket.local_addr()?.port())?;
+    let peer = thread::spawn(move || -> Result<()> {
+        let (mut socket, _) = socket.accept()?;
+        let mut reader = BufReader::new(socket.try_clone()?);
+        let mut request = String::new();
+        reader.read_line(&mut request)?;
+        let value: Value = serde_json::from_str(&request)?;
+        assert_eq!(value["method"], "auth.challenge");
+        assert!(value.get("token").is_none());
+        writeln!(
+            socket,
+            "{}",
+            json!({"id":value["id"],"ok":true,"result":{}})
+        )?;
+        request.clear();
+        assert_eq!(reader.read_line(&mut request)?, 0);
+        Ok(())
+    });
+    assert!(endpoint.session(Duration::from_secs(2)).is_err());
+    peer.join().unwrap()?;
+    Ok(())
+}

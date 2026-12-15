@@ -289,6 +289,7 @@ fn daemon(p: &Project, scan: bool, bus: &Bus, stop: &acp_client::Stop) -> Result
     Ok(brain)
 }
 pub struct EditTask {
+    pub editors: Vec<craft_adapter::Endpoint>,
     pub project: Project,
     pub brief: Brief,
     pub plans: Vec<EditPlan>,
@@ -346,25 +347,31 @@ impl EditTask {
                 binary: &mcp_hub::sibling("cutroom-mcp")?,
                 action: self.action,
             };
-            mcp_hub::run_task(&self.manager, request, |event| {
-                if let Event::Permission { title, .. } = &event {
-                    let (tx, rx) = mpsc::channel();
-                    bus.send(Message::Approve(title.clone(), tx));
-                    let start = Instant::now();
-                    while !self.manager.stop.cancelled()
-                        && start.elapsed() < Duration::from_secs(300)
-                    {
-                        match rx.recv_timeout(Duration::from_millis(100)) {
-                            Ok(decision) => return decision,
-                            Err(mpsc::RecvTimeoutError::Disconnected) => return false,
-                            Err(_) => {}
+            mcp_hub::run_with_editors(
+                &self.manager,
+                request,
+                &self.editors,
+                Some(self.queue.clone()),
+                |event| {
+                    if let Event::Permission { title, .. } = &event {
+                        let (tx, rx) = mpsc::channel();
+                        bus.send(Message::Approve(title.clone(), tx));
+                        let start = Instant::now();
+                        while !self.manager.stop.cancelled()
+                            && start.elapsed() < Duration::from_secs(300)
+                        {
+                            match rx.recv_timeout(Duration::from_millis(100)) {
+                                Ok(decision) => return decision,
+                                Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+                                Err(_) => {}
+                            }
                         }
+                    } else {
+                        bus.send(Message::Agent(event));
                     }
-                } else {
-                    bus.send(Message::Agent(event));
-                }
-                false
-            })?;
+                    false
+                },
+            )?;
         }
         bus.send(match self.action {
             Action::Storyboard => Message::Storyboards(

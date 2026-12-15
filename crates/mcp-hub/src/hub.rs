@@ -17,6 +17,7 @@ pub struct Hub {
     project: Project,
     server: String,
     editor: Option<Session>,
+    endpoint: Option<Endpoint>,
     queue: Queue,
     allowed: Vec<Value>,
 }
@@ -88,6 +89,7 @@ impl Hub {
             project,
             server: server.into(),
             editor: None,
+            endpoint: None,
             allowed,
             queue,
         })
@@ -99,8 +101,18 @@ impl Hub {
             app(&self.server) == Some(endpoint.app),
             "Choose the matching editor."
         );
-        self.editor = Some(Session::bridge(endpoint, &self.project.root)?);
+        // An agent can query or seek an open document, never replace it.
+        self.allowed.retain(|tool| {
+            !tool["name"]
+                .as_str()
+                .is_some_and(|name| name.ends_with(".open"))
+        });
+        self.editor = None;
+        self.endpoint = Some(endpoint.clone());
         Ok(())
+    }
+    pub(crate) fn render_queue(&mut self, queue: Queue) {
+        self.queue = queue;
     }
     fn read<T: serde::de::DeserializeOwned>(&self, name: &str) -> Result<T> {
         Ok(serde_json::from_slice(&fs::read(
@@ -303,7 +315,10 @@ impl Hub {
             None
         };
         if self.editor.is_none() {
-            self.editor = Some(Session::headless(app, &self.project.root)?);
+            self.editor = Some(match &self.endpoint {
+                Some(ep) => Session::bridge(ep, &self.project.root)?,
+                None => Session::headless(app, &self.project.root)?,
+            });
         }
         let session = self.editor.as_mut().unwrap();
         let intent = match verb {

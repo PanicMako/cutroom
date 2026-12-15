@@ -51,9 +51,21 @@ pub fn run_task(
     request: SessionRequest<'_>,
     notify: impl FnMut(Event) -> bool,
 ) -> Result<Completed> {
+    run_with_editors(manager, request, &[], None, notify)
+}
+pub fn run_with_editors(
+    manager: &Manager,
+    request: SessionRequest<'_>,
+    editors: &[craft_adapter::Endpoint],
+    queue: Option<render_farm::Queue>,
+    notify: impl FnMut(Event) -> bool,
+) -> Result<Completed> {
     let p = request.project;
     let brief: planner::Brief = serde_json::from_slice(&std::fs::read(p.root.join("brief.json"))?)?;
-    let servers = servers(&p.root, request.binary);
+    let mut servers = crate::TaskServers::new(&p.root, request.binary, editors)?;
+    if let Some(worker) = &queue {
+        servers.use_queue(&p.root, worker.clone())?;
+    }
     let instruction = match request.action {
         Action::Storyboard => {
             "Use summary from cutroom-index, get_brief and prepare_versions from cutroom-project. Only create and validate storyboards. Stop before rendering."
@@ -81,11 +93,17 @@ pub fn run_task(
         Task {
             project: &p.root,
             agent: request.agent,
-            servers: &servers,
+            servers: &servers.specs,
             prompt: &prompt,
         },
         notify,
-    )?;
+    );
+    if result.is_err()
+        && let Some(worker) = queue
+    {
+        worker.control.cancel();
+    }
+    let result = result?;
     ensure!(
         result.calls > 0,
         "The agent made no tool calls. Check its MCP support and login."

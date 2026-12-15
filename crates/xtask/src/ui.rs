@@ -78,7 +78,7 @@ pub fn smoke() -> Result<()> {
     )?;
     check(&dir)
 }
-fn contrast(image: &RgbImage, [x0, y0, x1, y1]: [u32; 4]) -> u16 {
+pub fn contrast(image: &RgbImage, [x0, y0, x1, y1]: [u32; 4]) -> u16 {
     let (mut min, mut max) = (765u16, 0u16);
     for y in y0..y1.min(image.height()) {
         for x in x0..x1.min(image.width()) {

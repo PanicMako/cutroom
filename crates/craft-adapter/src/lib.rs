@@ -33,6 +33,13 @@ impl App {
             Self::Animation => "anicraft",
         }
     }
+    pub fn desktop(self) -> PathBuf {
+        let exe = format!("{}{}", self.slug(), std::env::consts::EXE_SUFFIX);
+        if let Some(dir) = std::env::var_os("CUTROOM_MODULE_DIR") {
+            return PathBuf::from(dir).join(exe);
+        }
+        self.cli().with_file_name(exe)
+    }
     pub fn cli(self) -> PathBuf {
         let exe = format!("{}-cli{}", self.slug(), std::env::consts::EXE_SUFFIX);
         if let Some(path) = std::env::var_os("CUTROOM_CLI_DIR") {

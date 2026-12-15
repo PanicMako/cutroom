@@ -1,6 +1,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod app;
 mod chrome;
+mod editors;
+mod embed_check;
 mod player;
 mod smoke;
 mod studio;
@@ -18,6 +20,8 @@ struct Options {
     light: bool,
     #[arg(long, hide = true)]
     smoke: Option<PathBuf>,
+    #[arg(long, hide = true)]
+    embed_check: Option<PathBuf>,
     #[arg(long)]
     output: Option<PathBuf>,
 }
@@ -38,6 +42,14 @@ fn main() {
             .with_title(title("Studio"))
             .with_inner_size([1300., 820.])
             .with_min_inner_size([980., 660.]),
+        // XWayland is required for physical positioning on a Wayland desktop.
+        #[cfg(target_os = "linux")]
+        event_loop_builder: Some(Box::new(|events| {
+            use winit::platform::x11::EventLoopBuilderExtX11;
+            if std::env::var_os("DISPLAY").is_some() {
+                events.with_x11();
+            }
+        })),
         renderer: eframe::Renderer::Wgpu,
         centered: true,
         ..Default::default()

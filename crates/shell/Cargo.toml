@@ -26,3 +26,7 @@ mcp-hub.workspace = true
 style-lib.workspace = true
 craft-adapter.workspace = true
 uuid.workspace = true
+craft-host.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["x11"] }

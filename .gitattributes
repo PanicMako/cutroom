@@ -1,0 +1,2 @@
+# A blank context line in a unified diff must retain its one-space prefix.
+patches/*/*.patch text eol=lf whitespace=-blank-at-eol

@@ -134,15 +134,28 @@ pub(crate) fn build(
 ) -> Result<()> {
     let (width, height) = plan.target.aspect.dimensions(output.preview);
     let fps = plan.target.fps;
+    let live = queue.live(&plan.id).filter(|_| output.preview);
     let mut s = Editor {
-        session: Session::headless(App::Video, &project.root)?,
+        session: match live {
+            Some(endpoint) => Session::bridge(endpoint, &project.root)?,
+            None => Session::headless(App::Video, &project.root)?,
+        },
         queue,
         items: HashMap::new(),
         size: (width, height),
         fps,
         preview: output.preview,
     };
-    s.exec(New(&plan.id))?;
+    if live.is_some() {
+        let current = s.exec(Inspect)?;
+        ensure!(
+            current["dirty"] == false && current["activeSequence"].is_null(),
+            "Video has a document open. Save it and turn off Live to render separately."
+        );
+        queue.event(&plan.id, "Building the timeline in Video", 0.46);
+    } else {
+        s.exec(New(&plan.id))?;
+    }
     s.exec(Sequence {
         name: plan.strategy.title(),
         width,
@@ -198,6 +211,16 @@ pub(crate) fn build(
         plan.duration() * fps
     );
     s.exec(Save(&project.root.join(&output.film)))?;
+    if live.is_some() {
+        // Keep interactive playback available while a separate process encodes.
+        project.record(
+            "system",
+            "live_preview",
+            serde_json::json!({"id":plan.id,"frames":count}),
+        )?;
+        s.session = Session::headless(App::Video, &project.root)?;
+        s.exec(Open(&project.root.join(&output.film)))?;
+    }
     queue.event(
         &plan.id,
         if output.preview {

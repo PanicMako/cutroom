@@ -747,6 +747,7 @@ impl Studio {
                     self.player.compare = !compare;
                 }
                 if self.pro && ghost(ui, t, "Open in Video") {
+                    self.editors.seek = Some(self.player.time);
                     self.persona = 1;
                 }
             });

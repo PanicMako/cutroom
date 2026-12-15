@@ -1,0 +1,263 @@
+use crate::{root, ui};
+use anyhow::{Context, Result, ensure};
+use craft_adapter::App;
+use planner::Brief;
+use render_farm::Queue;
+use serde_json::{Value, json};
+use std::{fs, process::Command};
+
+pub fn check() -> Result<()> {
+    if !App::Video.desktop().is_file()
+        && root().join("third_party/filmcraft/.git").exists()
+        && std::env::var_os("CUTROOM_MODULE_DIR").is_none()
+    {
+        ensure!(
+            Command::new("just")
+                .args(["desktop", "video"])
+                .status()?
+                .success(),
+            "The Video desktop build stopped. Check its source pin and try just desktop video."
+        );
+    }
+    ensure!(
+        App::Video.desktop().is_file(),
+        "Install the Video editor or run just sources and just desktop video first."
+    );
+    ui::build_shell()?;
+    let dir = ui::fresh("embed-check")?;
+    let queue = Queue::default();
+    let (project, library) =
+        render_farm::import(&root().join("fixtures/launch-demo"), &dir, "mock", &queue)?;
+    let brief = Brief {
+        versions: 1,
+        ..Default::default()
+    };
+    project::save_json(&project.root.join("brief.json"), &brief)?;
+    let plans = planner::plan_versions(&library, &brief)?;
+    planner::agent::write_plan(&project, &library, &plans[0])?;
+    live_preview(
+        &dir,
+        &project,
+        (plans[0].duration() * plans[0].target.fps).round() as u64,
+    )?;
+    // Start from a fresh unrendered storyboard to cover the Live switch
+    // and explicit approval in the desktop, too.
+    let (project, library) =
+        render_farm::import(&root().join("fixtures/launch-demo"), &dir, "mock", &queue)?;
+    project::save_json(&project.root.join("brief.json"), &brief)?;
+    let plans = planner::plan_versions(&library, &brief)?;
+    planner::agent::write_plan(&project, &library, &plans[0])?;
+    println!("Checking a new local Video edit in {}", dir.display());
+    ui::run(
+        Command::new(ui::executable("shell"))
+            .arg("--pro")
+            .arg("--embed-check")
+            .arg(&dir)
+            .arg(&project.root),
+        240,
+    )?;
+    let data: Value = serde_json::from_slice(&fs::read(dir.join("smoke.json"))?)?;
+    ensure!(
+        data["error"].is_null(),
+        "Embedding stopped: {}",
+        data["error"]
+    );
+    ensure!(
+        project
+            .history()?
+            .iter()
+            .any(|entry| entry["action"] == "live_preview"
+                && entry["detail"]["frames"]
+                    == (plans[0].duration() * plans[0].target.fps).round() as u64),
+        "Live mode did not build the selected storyboard in Video."
+    );
+    ensure!(data["minimized"] == true, "No minimize acknowledgment.");
+    let records = data["embedding"]
+        .as_array()
+        .context("Missing geometry checks.")?;
+    let expected = [
+        "Open",
+        "Moved",
+        "Resized",
+        "Hidden",
+        "Restored",
+        "Recovered",
+    ];
+    ensure!(records.len() == expected.len(), "Missing editor checks.");
+    for (record, name) in records.iter().zip(expected) {
+        let pane = &record["pane"];
+        let window = &record["window"];
+        ensure!(
+            record["check"] == name
+                && window["decorated"] == false
+                && window["visible"] == (name != "Hidden")
+                && window["visible"] == pane["visible"],
+            "Unexpected window at {name}."
+        );
+        if let Some(path) = record["capture"].as_str() {
+            let image = image::open(dir.join(path))?.to_rgb8();
+            let (w, h) = image.dimensions();
+            ensure!(
+                json!([w, h]) == window["size"]
+                    && w > 800
+                    && h > 450
+                    && ui::contrast(&image, [0, 0, w, h]) > 220
+                    && ui::contrast(&image, [0, h / 2, w, h]) > 150,
+                "Blank or mis-sized Video pane at {name}."
+            );
+            ensure!(
+                record["widget"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("Razor")),
+                "Missing editor tool."
+            );
+        }
+        println!(
+            "{name}: pid {}, position {}, size {}, visible {}",
+            record["pid"], window["position"], window["size"], window["visible"]
+        );
+    }
+    for (name, labels) in [
+        (
+            "approved-plan",
+            &["Approve and preview", "Versions", "Live"][..],
+        ),
+        ("host", &["Video", "Timeline", "Agent"][..]),
+        ("resized", &["Video", "Timeline"][..]),
+        ("unminimized", &["Video", "Timeline"][..]),
+        ("studio-return", &["Your footage", "Continue to brief"][..]),
+        ("restart", &["Video stopped responding", "Restart"][..]),
+        ("recovered", &["Video", "Timeline"][..]),
+    ] {
+        let image = image::open(dir.join(format!("{name}.png")))?.to_rgb8();
+        for label in labels {
+            ensure!(
+                ui::has_label(&data["shots"][name], &image, label),
+                "Missing {label} in {name}"
+            );
+        }
+    }
+    let opened = &records[0];
+    let warm = &records[4];
+    let recovered = &records[5];
+    ensure!(
+        opened["bridge"] == true
+            && opened["clicked"] == "Razor"
+            && opened["key"] == "Selection"
+            && warm["tool"] == "Razor"
+            && opened["pid"] == warm["pid"]
+            && warm["pid"] != recovered["pid"],
+        "Input or process checks failed."
+    );
+    ensure!(
+        records[1]["window"]["position"] != opened["window"]["position"]
+            && records[2]["window"]["size"] != opened["window"]["size"],
+        "No resize or move."
+    );
+    ensure!(
+        warm["journal"].is_number()
+            && warm["live_mcp"] == true
+            && recovered["recovered"] == true
+            && recovered["sequence"] == warm["sequence"],
+        "Unsaved changes were lost."
+    );
+    println!(
+        "Tier 1 passed · real control and bridge · warm tab {:.1} ms · unsaved sequence recovered after kill",
+        warm["warm_ms"].as_f64().context("No timing.")?
+    );
+    Ok(())
+}
+
+/// The scripted agent builds this approved preview in a blank, private
+/// editor through the real render MCP service and the authenticated bridge.
+fn live_preview(dir: &std::path::Path, p: &project::Project, frames: u64) -> Result<()> {
+    use acp_client::{Agent, Manager};
+    use craft_host::{Editor, Launch, Pane, Phase};
+    use mcp_hub::{Action, SessionRequest};
+    use std::time::{Duration, Instant};
+    let pane = Pane {
+        position: [400, 450],
+        size: [1890, 1200],
+        visible: true,
+        front: true,
+    };
+    let profile = tempfile::tempdir()?;
+    let mut editor = Editor::start(
+        Launch {
+            app: App::Video,
+            binary: App::Video.desktop(),
+            root: p.root.clone(),
+            profile: profile.path().into(),
+            document: None,
+            sequence: None,
+            recovery: false,
+            checking: false,
+            seek: None,
+        },
+        pane,
+        || {},
+    );
+    let result = (|| -> Result<()> {
+        let start = Instant::now();
+        let ep = loop {
+            let state = editor.status();
+            ensure!(
+                matches!(state.phase, Phase::Starting | Phase::Ready)
+                    && start.elapsed() < Duration::from_secs(50),
+                "Live Video could not open."
+            );
+            if state.window.is_some_and(|w| pane.matches(&w))
+                && let Some(ep) = state.endpoint
+            {
+                break ep;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let mut ui = ep.session(Duration::from_secs(10))?;
+        let before = ui.execute(craft_adapter::Intent::Inspect)?;
+        println!(
+            "Live before preview: dirty {}, sequence {}",
+            before["dirty"], before["activeSequence"]
+        );
+        let mut queue = Queue::new(|e| println!("{} {}", e.id, e.stage));
+        queue.watch("v1", ep.clone())?;
+        let manager = Manager::default();
+        let agent = Agent::new(
+            "mock",
+            "Scripted agent",
+            ui::executable("mock-agent"),
+            vec![],
+        );
+        let result = mcp_hub::run_with_editors(
+            &manager,
+            SessionRequest {
+                project: p,
+                agent: &agent,
+                binary: &ui::executable("cutroom-mcp"),
+                action: Action::Preview,
+            },
+            &[ep],
+            Some(queue),
+            |_| false,
+        )?;
+        let sequence = ui.execute(craft_adapter::Intent::Timeline)?;
+        ensure!(
+            sequence["durationFrames"] == frames
+                && p.history()?
+                    .iter()
+                    .any(|entry| entry["action"] == "live_preview"
+                        && entry["detail"]["frames"] == frames),
+            "The approved preview was not built in the editor."
+        );
+        ui.execute(craft_adapter::Intent::Screenshot(
+            &dir.join("live-preview.png"),
+        ))?;
+        println!(
+            "{} agent tools, {frames} frames assembled in the live editor",
+            result.calls
+        );
+        Ok(())
+    })();
+    editor.shutdown();
+    result
+}

@@ -1,0 +1,74 @@
+"""Build pinned desktop binaries without modifying the source checkouts."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import tomllib
+
+ROOT = Path(__file__).resolve().parents[1]
+TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
+PINS = tomllib.loads((ROOT / "modules/index.toml").read_text())["modules"]
+
+
+def prepare(pin, check_only):
+    app = pin["repo"].split("/")[-1]
+    source = ROOT / "third_party" / app
+    patch = ROOT / "patches" / app / "embed.patch"
+    git = ["git", "-C", source]
+    for ref in ("HEAD", pin["tag"] + "^{commit}"):
+        actual = subprocess.check_output(git + ["rev-parse", ref], text=True).strip()
+        if actual != pin["commit"]:
+            raise ValueError(f"{app} does not match its module pin")
+    subprocess.run(git + ["apply", "--check", patch], check=True)
+    stats = subprocess.check_output(git + ["apply", "--numstat", patch], text=True)
+    lines = sum(int(n) for row in stats.splitlines() for n in row.split()[:2])
+    if lines > 300:
+        raise ValueError(f"{app} embedding changes exceed the patch budget")
+    print(f"{app} {pin['tag']} at {actual} • {lines} changed lines", flush=True)
+    if check_only:
+        return
+    fingerprint = hashlib.sha256(patch.read_bytes() + actual.encode()).hexdigest()
+    parent = TARGET / "embed-src"
+    parent.mkdir(parents=True, exist_ok=True)
+    build = parent / f"{app}-{fingerprint[:16]}"
+    if not build.is_dir():
+        with tempfile.TemporaryDirectory(dir=parent) as scratch:
+            extracted = Path(scratch) / "source"
+            extracted.mkdir()
+            with subprocess.Popen(git + ["archive", actual], stdout=subprocess.PIPE) as archive:
+                with tarfile.open(fileobj=archive.stdout, mode="r|") as files:
+                    files.extractall(extracted, filter="data")
+                if archive.wait():
+                    raise ValueError(f"Failed to read {app} sources")
+            subprocess.run(["git", "apply", "--no-index", patch], cwd=extracted, check=True,
+                           env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(extracted.parent)))
+            if not any(extracted.rglob("window_embed.rs")):
+                raise RuntimeError("The embed patch did not apply to the extracted tree")
+            extracted.rename(build)
+    env = os.environ.copy()
+    env.setdefault("CARGO_PROFILE_RELEASE_LTO", "false")
+    env.setdefault("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16")
+    env.setdefault("CARGO_NET_GIT_FETCH_WITH_CLI", "true")
+    artifacts = TARGET / "craft-desktop"
+    subprocess.run(["cargo", "build", "--locked", "--release", "--target-dir", artifacts,
+                    "-p", app], cwd=build, env=env, check=True)
+    name = app + (".exe" if os.name == "nt" else "")
+    output = ROOT / "third_party" / "bin" / name
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        shutil.copy2(artifacts / "release" / name, tmp)
+        (Path(tmp) / name).replace(output)
+    print(f"Built {output}", flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="only validate pins and patches")
+    parser.add_argument("modules", nargs="*", help="module ids, e.g. video motion (default all)")
+    args = parser.parse_args()
+    for name in args.modules or PINS:
+        prepare(PINS[name], args.check)

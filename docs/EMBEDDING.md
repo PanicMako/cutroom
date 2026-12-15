@@ -49,3 +49,55 @@ Launches the shell plus FilmCraft and verifies: the pane is non-blank and shows 
 FilmCraft widget (via `ui_inspect`); a synthetic click on a known widget takes effect (via
 control-channel state); resizing works; switching tabs and back keeps the state; and killing
 the process shows Restart and restart recovers.
+
+## Running the dock implementation
+
+Run `just sources`, provision the pinned CLIs, then run `just patch-check` and
+`just desktop video`. With no argument `just desktop` builds all six. Set
+`CUTROOM_PYTHON` to a Python 3.11+ executable if needed. The script checks both
+the tag and HEAD against the pin. It extracts that exact commit into the ignored
+build directory, applies only the corresponding embed patch, builds with the
+upstream lockfile and publishes the executable next to its CLI. Source checkouts
+remain untouched. `cargo xtask embed-check` needs the generated fixtures and
+the Video desktop. It builds a missing Video desktop from the local pinned
+checkout. `just embed-check` generates the fixtures too.
+
+This implementation uses tier 1. The host provides a loopback listener port in
+`CUTROOM_EMBED`, sets `CUTROOM_EMBED_DOCK=1` and gives the new process a
+single-use random challenge. With either switch absent the app uses its own
+normal window settings. The private connection carries only physical bounds,
+visibility, level, focus and tab shortcuts. It never executes editor commands.
+The window reports its actual post-placement state and corrects unexpected
+moves at the next update. Mouse, keyboard, IME and native dialogs use the
+editor's normal input stack. On macOS the borderless window follows the
+active Space and can join a full-screen Space. Desktop focus changes lower
+the window level. No Accessibility or screen recording permission is needed.
+On Linux, run an X11 session or enable XWayland. Native Wayland compositors
+do not expose global window placement.
+
+Supervisors check the public control endpoint every two seconds. A process
+exit, a dead window connection or three consecutive missed checks offer a
+restart. FilmCraft journals are isolated per project or document. Recovery
+also reopens the active sequence recorded by the supervisor. Hidden tabs stay
+warm for 15 minutes. Set `CUTROOM_IDLE_MINUTES` to change that interval or
+use zero to keep them warm until the project closes. Save work in the editor
+before changing documents. Recovery of unsaved work depends on each editor's
+own journal support.
+
+In Pro mode, turn on **Live**, return to Studio and approve a new storyboard.
+A blank Video tab builds the selected preview through the bridge while the
+other versions render headless. The builder checks for a clean empty document.
+The encoder reads the saved timeline in a separate process. Existing documents
+are never replaced by the agent's open tool. Agent-facing editor services on
+warm tabs use scoped, task-lifetime local sockets. The shell keeps the control
+credential and launches the matching CLI bridge.
+
+The acceptance harness records independent GPU readbacks of the shell and
+editor in a new folder under `out/embed-check`, plus actual window geometry,
+minimize, input, bridge and recovery results in `smoke.json`. For a separate geometry
+probe run `cargo run -p craft-host --example inspect -- 0`, replacing 0 with
+1 through 5 for Motion, Photo, Sound, Vector and Animation. Animation's public
+control surface only acknowledges the connection, so its check uses window
+bounds and visibility without an image readback.
+Use `just editor-probes` to run all six in sequence. Each one also checks
+the live MCP bridge against its private sample document.

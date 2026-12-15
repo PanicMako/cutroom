@@ -241,6 +241,73 @@ impl Endpoint {
         self.authorize(&mut cmd);
         cmd
     }
+    /// Launch a project using each desktop's documented startup flags. Recovery
+    /// journals are separated from standalone app profiles and other projects.
+    pub fn editor(
+        &self,
+        binary: &Path,
+        root: &Path,
+        profile: &Path,
+        document: Option<&Path>,
+        recovery: bool,
+        checking: bool,
+    ) -> Command {
+        let mut cmd = self.desktop(binary);
+        cmd.current_dir(root);
+        match self.app {
+            App::Video => {
+                cmd.arg("--data-dir").arg(profile).arg(if recovery {
+                    "--recover"
+                } else {
+                    "--no-recover"
+                });
+                if document.is_none() {
+                    cmd.arg(if checking { "--demo" } else { "--empty" });
+                }
+            }
+            App::Photo | App::Vector => {
+                cmd.arg("--new-instance")
+                    .arg("--automation-read-root")
+                    .arg(root)
+                    .arg("--automation-write-root")
+                    .arg(root);
+            }
+            App::Sound if checking => {
+                cmd.arg("--no-audio");
+            }
+            App::Animation => {
+                // The animation app puts a private control file in its profile.
+                cmd.env(
+                    if cfg!(windows) {
+                        "APPDATA"
+                    } else if cfg!(target_os = "macos") {
+                        "HOME"
+                    } else {
+                        "XDG_CONFIG_HOME"
+                    },
+                    profile,
+                );
+            }
+            _ => (),
+        }
+        cmd.env(
+            format!("{}_CONFIG_DIR", self.app.slug().to_uppercase()),
+            profile,
+        );
+        if let Some(doc) = document {
+            cmd.arg(doc);
+        }
+        cmd
+    }
+    /// A private desktop which was started via this endpoint. Vector's
+    /// optional authenticated mode and Photo use the same challenge protocol.
+    pub fn session(&self, timeout: Duration) -> Result<crate::Session> {
+        let mut control = self.connect(timeout)?;
+        if self.app == App::Vector {
+            control.authenticate_challenge()?;
+        }
+        Ok(crate::Session::live(control))
+    }
     pub fn connect(&self, timeout: Duration) -> Result<Control> {
         let socket = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, self.port).into(), timeout)?;
         socket.set_read_timeout(Some(timeout))?;
@@ -252,7 +319,7 @@ impl Endpoint {
             id: 0,
         };
         if self.app == App::Photo {
-            channel.authenticate_photo()?
+            channel.authenticate_challenge()?
         }
         Ok(channel)
     }
@@ -266,7 +333,7 @@ impl Control {
     pub fn app(&self) -> App {
         self.endpoint.app
     }
-    fn authenticate_photo(&mut self) -> Result<()> {
+    fn authenticate_challenge(&mut self) -> Result<()> {
         let client = nonce()?;
         let challenge = self.request("auth.challenge", json!({"clientNonce":client}))?;
         let server = challenge["serverNonce"]
@@ -285,7 +352,9 @@ impl Control {
             .verify_slice(&hex::decode(
                 challenge["serverProof"].as_str().unwrap_or(""),
             )?)
-            .map_err(|_| anyhow::anyhow!("Photo did not authenticate. Restart the module."))?;
+            .map_err(|_| {
+                anyhow::anyhow!("The editor could not authenticate. Restart the module.")
+            })?;
         let client_proof = hex::encode(proof("client").finalize().into_bytes());
         ensure!(
             self.request("auth", json!({"proof":client_proof}))?["authenticated"] == true,

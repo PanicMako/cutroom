@@ -809,6 +809,15 @@ dependencies = [
 [[package]]
 name = "craft-host"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "craft-adapter",
+ "getrandom 0.4.4",
+ "hex",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "crc32fast"
@@ -2679,6 +2688,7 @@ dependencies = [
  "anyhow",
  "clap",
  "craft-adapter",
+ "interprocess",
  "media-brain",
  "planner",
  "project",
@@ -2687,6 +2697,7 @@ dependencies = [
  "serde_json",
  "style-lib",
  "tempfile",
+ "uuid",
 ]
 
 [[package]]
@@ -4417,6 +4428,7 @@ dependencies = [
  "anyhow",
  "clap",
  "craft-adapter",
+ "craft-host",
  "directories",
  "eframe",
  "egui",
@@ -4434,6 +4446,7 @@ dependencies = [
  "tokio",
  "ui-kit",
  "uuid",
+ "winit",
 ]
 
 [[package]]
@@ -6209,15 +6222,18 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 name = "xtask"
 version = "0.1.0"
 dependencies = [
+ "acp-client",
  "anyhow",
  "clap",
  "craft-adapter",
+ "craft-host",
  "epaint_default_fonts",
  "flite-rs",
  "fontdue",
  "hex",
  "hound",
  "image",
+ "mcp-hub",
  "media-brain",
  "planner",
  "project",

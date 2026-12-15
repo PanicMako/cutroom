@@ -2,6 +2,17 @@
 use std::time::Duration;
 pub const PING_PERIOD: Duration = Duration::from_secs(2);
 pub const IDLE_LIMIT: Duration = Duration::from_secs(15 * 60);
+/// A value of zero keeps all tabs warm until the project closes.
+pub fn idle_limit() -> Duration {
+    match std::env::var("CUTROOM_IDLE_MINUTES")
+        .ok()
+        .and_then(|s| s.parse::<u32>().ok())
+    {
+        Some(0) => Duration::MAX,
+        Some(n) => Duration::from_secs(u64::from(n) * 60),
+        None => IDLE_LIMIT,
+    }
+}
 #[derive(Default, Debug)]
 pub struct Health {
     missed: u8,
@@ -30,3 +41,8 @@ fn health_requires_consecutive_misses() {
     h.ping(true);
     assert!(!h.needs_restart());
 }
+
+mod dock;
+mod supervisor;
+pub use dock::{Pane, Window};
+pub use supervisor::{Editor, Launch, Phase, Snapshot};

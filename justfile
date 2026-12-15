@@ -18,19 +18,20 @@ e2e-full: fixtures
     cargo run -p xtask -- e2e-full
 ui-smoke: fixtures
     cargo run -p xtask -- ui-smoke
-embed-check:
+embed-check: fixtures
     cargo run -p xtask -- embed-check
 module-e2e:
     cargo run -p xtask -- module-e2e
 ci-local:
     cargo run -p xtask -- ci-local
 
-# Python 3.11+ is used only for fetching third-party releases.
-python := env("CUTROOM_PYTHON", "python3")
+# Python 3.11+ provisions pinned dependencies. Prefer a recent interpreter
+# when a version manager also exposes an older python3.
+python := env("CUTROOM_PYTHON", `command -v python3.13 || command -v python3.12 || command -v python3.11 || echo python3`)
 sources:
-    {{python}} scripts/fetch-sources.py
+    "{{python}}" scripts/fetch-sources.py
 cli-tools:
-    {{python}} scripts/fetch-cli.py
+    "{{python}}" scripts/fetch-cli.py
 contracts:
     cargo test -p craft-adapter -- --include-ignored
 index-test: fixtures
@@ -41,3 +42,13 @@ planner-test: fixtures
     cargo test -p planner
 agent-test:
     cargo test -p acp-client -p mcp-hub
+
+
+desktop *ids:
+    "{{python}}" scripts/build-desktop.py {{ids}}
+patch-check:
+    "{{python}}" scripts/build-desktop.py --check
+
+# Explicit extra diagnostic. Requires the six patched native desktops.
+editor-probes:
+    @for id in 0 1 2 3 4 5; do cargo run -p craft-host --example inspect -- "$id" || exit 1; done

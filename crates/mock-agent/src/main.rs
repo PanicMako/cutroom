@@ -213,7 +213,15 @@ impl Agent {
                             if (editor == "motion" && !graphics) || (editor == "sound" && !sound) {
                                 continue;
                             }
-                            self.call(out, editor, &format!("{editor}.open"), json!({"id":"v1"}))?;
+                            // The live bridge is already bound to the user's document.
+                            let open = format!("{editor}.open");
+                            if self
+                                .servers
+                                .get(editor)
+                                .is_some_and(|s| s.tools.contains(&open))
+                            {
+                                self.call(out, editor, &open, json!({"id":"v1"}))?;
+                            }
                             self.call(out, editor, &format!("{editor}.inspect"), json!({}))?;
                         }
                     }

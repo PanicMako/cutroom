@@ -17,6 +17,8 @@ serde_json.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 tempfile.workspace = true
+interprocess = "2"
+uuid.workspace = true
 
 [[bin]]
 name = "cutroom-mcp"

@@ -76,3 +76,11 @@ workflow checks the history written by the MCP servers as well as the artifacts.
 The real agent authors the rationales, directs the planning and render calls, and uses
 the same validated deterministic candidate generator as the offline planner. More
 detailed edits use `get_plan`, `validate_plan` and `write_plan`.
+
+When an editable document is already open, its stdio server forwards requests
+over a temporary local socket to the shell. The shell starts the upstream MCP
+bridge on demand and suppresses the tool that replaces an open document.
+Control credentials stay out of agent arguments and environment lists.
+The render server also uses this connection in the desktop so Stop and Pause
+control the active render queue. The selected preview in Live mode is assembled
+through the connected Video editor after approval.
