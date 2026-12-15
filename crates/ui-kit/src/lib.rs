@@ -15,3 +15,10 @@ fn labels_fit_the_shortcut_range_and_are_unique() {
     assert!(PERSONAS.len() <= 9 && PERSONAS.iter().all(|name| seen.insert(name)));
     assert_eq!(STEPS.last(), Some(&"Export"));
 }
+
+mod glyph;
+mod theme;
+mod widgets;
+pub use glyph::{Icon, icon, mark};
+pub use theme::*;
+pub use widgets::*;

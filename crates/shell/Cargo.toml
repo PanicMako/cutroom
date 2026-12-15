@@ -7,3 +7,22 @@ publish.workspace = true
 [dependencies]
 project.workspace = true
 ui-kit.workspace = true
+eframe = { version = "=0.37.0", default-features = false, features = ["wgpu","default_fonts","clipboard","wayland","x11"] }
+egui = "=0.37.0"
+rfd = "0.18"
+image = {version="0.25", default-features=false, features=["jpeg","png"]}
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+directories = "6"
+tempfile.workspace = true
+tokio = {version="1",features=["rt-multi-thread","sync","time"]}
+media-brain.workspace = true
+planner.workspace = true
+render-farm.workspace = true
+acp-client.workspace = true
+mcp-hub.workspace = true
+style-lib.workspace = true
+craft-adapter.workspace = true
+uuid.workspace = true

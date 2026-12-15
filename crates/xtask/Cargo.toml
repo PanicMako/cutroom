@@ -24,3 +24,4 @@ planner.workspace = true
 media-brain.workspace = true
 craft-adapter.workspace = true
 style-lib.workspace = true
+image = {version="0.25", default-features=false, features=["png","jpeg"]}

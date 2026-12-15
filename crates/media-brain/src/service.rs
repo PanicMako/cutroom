@@ -163,3 +163,29 @@ pub fn listen(project: &Path, address: &str) -> Result<()> {
     }
     Ok(())
 }
+
+/// Send one local tool request from a background client. Open a fresh stream
+/// for each search to keep an abandoned query from blocking the next one.
+pub fn remote(address: &str, name: &str, args: Value) -> Result<Value> {
+    let mut stream = interprocess::local_socket::Stream::connect(socket_name(address)?)?;
+    writeln!(
+        stream,
+        "{}",
+        json!({"jsonrpc":"2.0","method":"tools/call","id":1,"params":{"name":name,"arguments":args}})
+    )?;
+    stream.flush()?;
+    let mut line = String::new();
+    BufReader::new(&stream)
+        .take(16 * 1024 * 1024)
+        .read_line(&mut line)?;
+    let reply: Value = serde_json::from_str(&line)?;
+    ensure!(
+        reply["result"]["isError"] == false,
+        "Refresh the local media index."
+    );
+    Ok(serde_json::from_str(
+        reply["result"]["content"][0]["text"]
+            .as_str()
+            .context("No media response.")?,
+    )?)
+}

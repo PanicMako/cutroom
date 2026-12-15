@@ -16,7 +16,7 @@ e2e-real-agent: fixtures
     cargo run -p xtask -- verify-outputs out/e2e-real
 e2e-full: fixtures
     cargo run -p xtask -- e2e-full
-ui-smoke:
+ui-smoke: fixtures
     cargo run -p xtask -- ui-smoke
 embed-check:
     cargo run -p xtask -- embed-check

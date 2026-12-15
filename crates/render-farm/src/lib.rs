@@ -16,7 +16,7 @@ mod graphics;
 mod mix;
 mod queue;
 mod subtitles;
-pub use assets::{import, record_outputs};
+pub use assets::{import, record_outputs, stage};
 pub use delivery::{MediaPack, Output, Report, export, previews, render_one, thumbnails};
 pub use film::frame;
 pub use queue::{Control, Event, Queue};

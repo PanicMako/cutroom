@@ -10,7 +10,7 @@ use std::{
 
 /// Reserve a brand-new project for every run. Existing edits stay intact, even
 /// on retry after cancellation. Only the batch report points to the latest run.
-pub fn import(input: &Path, out: &Path, agent: &str, queue: &Queue) -> Result<(Project, Library)> {
+pub fn stage(input: &Path, out: &Path, agent: &str, queue: &Queue) -> Result<Project> {
     let input = input.canonicalize()?;
     let sources = media_brain::sources(&input)?;
     ensure!(
@@ -82,9 +82,17 @@ pub fn import(input: &Path, out: &Path, agent: &str, queue: &Queue) -> Result<(P
         fs::copy(input.join("script.md"), media.join("script.md"))?;
     }
     save_json(&project.root.join("assets.json"), &provenance)?;
-    let lib = Index::open(&project.root)?.scan(&media, &Options::default(), |p| {
-        queue.event(&p.name, "Indexing footage", p.done as f32 / p.total as f32);
-    })?;
+    Ok(project)
+}
+pub fn import(input: &Path, out: &Path, agent: &str, queue: &Queue) -> Result<(Project, Library)> {
+    let project = stage(input, out, agent, queue)?;
+    let lib = Index::open(&project.root)?.scan(
+        &project.root.join("media"),
+        &Options::default(),
+        |p| {
+            queue.event(&p.name, "Indexing footage", p.done as f32 / p.total as f32);
+        },
+    )?;
     queue.control.check()?;
     Ok((project, lib))
 }
