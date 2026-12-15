@@ -339,6 +339,15 @@ fn effectcraft_edit_and_roundtrip() -> Result<()> {
         },
     )?;
     run(&mut s, Background("#293550"))?;
+    let panel = run(
+        &mut s,
+        Rectangle {
+            center: [160., 90.],
+            size: [200., 60.],
+            color: "#332222",
+        },
+    )?;
+    assert!(panel["layer"].is_number());
     let layer = number(
         &run(
             &mut s,

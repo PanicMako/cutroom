@@ -19,13 +19,50 @@ enum Action {
         agent: String,
     },
 }
-fn main() {
-    let _args = Args::parse();
-    eprintln!(
-        "{} needs the render tools. Check the project setup.",
-        project::BRAND.name
+fn run(args: Args) -> anyhow::Result<()> {
+    let Action::Run {
+        input,
+        out,
+        versions,
+        agent,
+    } = args.command;
+    anyhow::ensure!(
+        matches!(agent.as_str(), "mock" | "rules"),
+        "Choose the local rule planner to build this project."
     );
-    std::process::exit(1);
+    let queue =
+        render_farm::Queue::new(|e| eprintln!("{}  {}  {:.0}%", e.id, e.stage, e.fraction * 100.));
+    let (project, library) = render_farm::import(&input, &out, &agent, &queue)?;
+    let brief = planner::Brief {
+        versions: versions as usize,
+        ..Default::default()
+    };
+    project::save_json(&project.root.join("brief.json"), &brief)?;
+    let plans = planner::plan_versions(&library, &brief)?;
+    for plan in &plans {
+        planner::agent::write_plan(&project, &library, plan)?;
+    }
+    let previews = render_farm::previews(&project, &library, &plans, &queue)?;
+    let report = render_farm::export(&project, &library, &plans, previews, &queue)?;
+    project::save_json(&out.join("report.json"), &report)?;
+    println!(
+        "Saved {} versions in {}",
+        plans.len(),
+        project.root.display()
+    );
+    Ok(())
+}
+fn main() {
+    if let Err(e) = run(Args::parse()) {
+        eprintln!(
+            "{} could not finish the export. Check the source files, available space and installed modules.",
+            project::BRAND.name
+        );
+        if cfg!(debug_assertions) && std::env::var_os("CUTROOM_DIAGNOSTICS").is_some() {
+            eprintln!("{e:#}");
+        }
+        std::process::exit(1);
+    }
 }
 #[test]
 fn cli_enforces_version_limits() {

@@ -1,4 +1,5 @@
 mod fixtures;
+mod verify;
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 #[derive(Parser)]
@@ -27,6 +28,7 @@ fn main() -> anyhow::Result<()> {
     std::env::set_current_dir(root())?;
     match args.task {
         Task::MakeFixtures => fixtures::build(),
+        Task::VerifyOutputs { dir } => verify::verify(&dir),
         _ => anyhow::bail!("This task is still in development. Check the progress log."),
     }
 }

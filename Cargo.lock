@@ -596,7 +596,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "media-brain",
+ "planner",
  "project",
+ "render-farm",
+ "serde_json",
 ]
 
 [[package]]
@@ -2506,6 +2510,20 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 [[package]]
 name = "render-farm"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "craft-adapter",
+ "hound",
+ "media-brain",
+ "planner",
+ "project",
+ "rayon",
+ "serde",
+ "serde_json",
+ "style-lib",
+ "tempfile",
+ "tiny-skia",
+]
 
 [[package]]
 name = "reqwest"
@@ -3797,15 +3815,20 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "craft-adapter",
  "epaint_default_fonts",
  "flite-rs",
  "fontdue",
  "hex",
  "hound",
+ "media-brain",
+ "planner",
  "project",
+ "render-farm",
  "serde",
  "serde_json",
  "sha2",
+ "style-lib",
  "tempfile",
  "tiny-skia",
  "toml",

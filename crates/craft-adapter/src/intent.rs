@@ -124,6 +124,11 @@ pub enum Intent<'a> {
         color: &'a str,
     },
     Background(&'a str),
+    Rectangle {
+        center: [f64; 2],
+        size: [f64; 2],
+        color: &'a str,
+    },
     Keyframe {
         layer: u64,
         at: f64,
@@ -312,6 +317,14 @@ impl Intent<'_> {
             } => (
                 "motion.title",
                 json!({"text":text,"size":size,"fill":color,"position":[x,y],"justify":"center"}),
+            ),
+            Rectangle {
+                center,
+                size,
+                color,
+            } => (
+                "motion.rectangle",
+                json!({"kind":"rect","name":"Panel","fill":color,"size":size,"position":center,"strokeWidth":0}),
             ),
             Background(color) => ("motion.background", json!({"color":color})),
             Keyframe { layer, at, value } => {

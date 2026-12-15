@@ -483,10 +483,23 @@ impl<'a> Director<'a> {
             } else {
                 GraphicKind::LowerThird
             };
-            let text = if index == 0 && !brief.title.trim().is_empty() && !missing {
-                brief.title.as_str()
-            } else {
+            let introduced = self.library.lines.iter().find_map(|l| {
+                let mut words = l.text.split_whitespace();
+                match words.next()?.to_ascii_lowercase().as_str() {
+                    "meet" | "introducing" => words.next().map(|s| s.trim_matches([',', '.', '!'])),
+                    _ => None,
+                }
+            });
+            let text = if missing {
                 m.text()
+            } else if index == 0 && !brief.title.trim().is_empty() {
+                brief.title.as_str()
+            } else if kind == GraphicKind::LowerThird {
+                m.text()
+                    .split_once(',')
+                    .map_or(m.text(), |(_, tail)| tail.trim().trim_end_matches('.'))
+            } else {
+                introduced.unwrap_or(m.text())
             };
             if !text.trim().is_empty() {
                 b.motion_graphics.push(Graphic {

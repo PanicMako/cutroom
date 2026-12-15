@@ -51,3 +51,5 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.ebur128]
 opt-level = 2
+[profile.dev.package.xtask]
+opt-level = 2

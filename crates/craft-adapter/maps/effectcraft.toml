@@ -5,6 +5,7 @@
 "project.inspect" = "project.summary"
 "media.import" = "file.import"
 "motion.comp_from_template" = "comp.new"
+"motion.rectangle" = "layer.newShape"
 "motion.title" = "layer.newText"
 "motion.background" = "layer.newSolid"
 "motion.keyframe" = "prop.set"
