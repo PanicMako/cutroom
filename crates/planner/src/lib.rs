@@ -13,3 +13,9 @@ fn every_strategy_is_in_the_spec_schema() {
         assert!(schema.contains(&format!("\"{id}\"")));
     }
 }
+
+mod model;
+pub use model::*;
+mod rules;
+pub use rules::{Brief, MIN_DIVERSITY, MissingShot, diversity, plan_versions, script_from_footage};
+pub mod agent;

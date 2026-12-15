@@ -1,0 +1,1 @@
+Use the transcript and shots to assemble a short script from recorded speech. Keep timestamps and media IDs with each line. Avoid duplicate takes. Label any suggested unrecorded line as a missing shot. Never generate a voice.

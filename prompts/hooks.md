@@ -1,0 +1,1 @@
+Offer five to ten distinct three-second openings based on indexed shots or lines. For each give the media ID, in point, opening words, title and a short reason. Favor an early outcome, a strong question or a clear demonstration. Offer the choices before building the full edit.

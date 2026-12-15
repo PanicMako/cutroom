@@ -1,0 +1,441 @@
+{
+  "$defs": {
+    "Aspect": {
+      "enum": [
+        "16:9",
+        "9:16",
+        "1:1",
+        "4:5"
+      ],
+      "type": "string"
+    },
+    "Beat": {
+      "additionalProperties": false,
+      "properties": {
+        "captions": {
+          "type": "boolean"
+        },
+        "clips": {
+          "items": {
+            "$ref": "#/$defs/Clip"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "cues": {
+          "items": {
+            "$ref": "#/$defs/Caption"
+          },
+          "type": "array"
+        },
+        "duration_s": {
+          "format": "double",
+          "type": "number"
+        },
+        "motion_graphics": {
+          "items": {
+            "$ref": "#/$defs/Graphic"
+          },
+          "type": "array"
+        },
+        "role": {
+          "$ref": "#/$defs/Role"
+        },
+        "script_line": {
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sfx": {
+          "items": {
+            "$ref": "#/$defs/Sfx"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "role",
+        "duration_s",
+        "clips",
+        "captions",
+        "cues",
+        "motion_graphics",
+        "sfx"
+      ],
+      "type": "object"
+    },
+    "Caption": {
+      "additionalProperties": false,
+      "properties": {
+        "at_s": {
+          "format": "double",
+          "type": "number"
+        },
+        "end_s": {
+          "format": "double",
+          "type": "number"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "at_s",
+        "end_s",
+        "text"
+      ],
+      "type": "object"
+    },
+    "Clip": {
+      "additionalProperties": false,
+      "properties": {
+        "gain_db": {
+          "format": "double",
+          "type": "number"
+        },
+        "in_s": {
+          "format": "double",
+          "type": "number"
+        },
+        "media_id": {
+          "type": "string"
+        },
+        "offset_s": {
+          "format": "double",
+          "type": "number"
+        },
+        "out_s": {
+          "format": "double",
+          "type": "number"
+        },
+        "punch_in": {
+          "format": "double",
+          "type": "number"
+        },
+        "reframe": {
+          "$ref": "#/$defs/Reframe"
+        },
+        "speed": {
+          "format": "double",
+          "type": "number"
+        },
+        "track": {
+          "$ref": "#/$defs/Track"
+        },
+        "transition_in": {
+          "$ref": "#/$defs/Transition"
+        }
+      },
+      "required": [
+        "media_id",
+        "in_s",
+        "out_s",
+        "offset_s",
+        "track",
+        "speed",
+        "reframe",
+        "punch_in",
+        "transition_in",
+        "gain_db"
+      ],
+      "type": "object"
+    },
+    "Gap": {
+      "additionalProperties": false,
+      "properties": {
+        "line": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "$ref": "#/$defs/GapReason"
+        }
+      },
+      "required": [
+        "line",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "GapReason": {
+      "enum": [
+        "missing_footage",
+        "short_version",
+        "user_skipped",
+        "insufficient_time"
+      ],
+      "type": "string"
+    },
+    "Graphic": {
+      "additionalProperties": false,
+      "properties": {
+        "at_s": {
+          "format": "double",
+          "type": "number"
+        },
+        "duration_s": {
+          "format": "double",
+          "type": "number"
+        },
+        "kind": {
+          "$ref": "#/$defs/GraphicKind"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "text",
+        "at_s",
+        "duration_s"
+      ],
+      "type": "object"
+    },
+    "GraphicKind": {
+      "enum": [
+        "title",
+        "lower_third",
+        "callout",
+        "kinetic_text",
+        "logo_sting",
+        "missing_shot_card"
+      ],
+      "type": "string"
+    },
+    "Music": {
+      "additionalProperties": false,
+      "properties": {
+        "beat_sync": {
+          "type": "boolean"
+        },
+        "duck_db": {
+          "format": "double",
+          "type": "number"
+        },
+        "gain_db": {
+          "format": "double",
+          "type": "number"
+        },
+        "in_s": {
+          "format": "double",
+          "type": "number"
+        },
+        "media_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "media_id",
+        "in_s",
+        "gain_db",
+        "beat_sync",
+        "duck_db"
+      ],
+      "type": "object"
+    },
+    "Reframe": {
+      "enum": [
+        "none",
+        "center",
+        "track_subject",
+        "follow_cursor"
+      ],
+      "type": "string"
+    },
+    "Role": {
+      "enum": [
+        "hook",
+        "setup",
+        "problem",
+        "solution",
+        "demo",
+        "proof",
+        "cta",
+        "outro",
+        "other"
+      ],
+      "type": "string"
+    },
+    "Sfx": {
+      "additionalProperties": false,
+      "properties": {
+        "at_s": {
+          "format": "double",
+          "type": "number"
+        },
+        "gain_db": {
+          "format": "double",
+          "type": "number"
+        },
+        "kind": {
+          "$ref": "#/$defs/SoundKind"
+        }
+      },
+      "required": [
+        "kind",
+        "at_s",
+        "gain_db"
+      ],
+      "type": "object"
+    },
+    "SoundKind": {
+      "enum": [
+        "click",
+        "chime",
+        "whoosh"
+      ],
+      "type": "string"
+    },
+    "Strategy": {
+      "enum": [
+        "hook_first_fast",
+        "story_arc",
+        "problem_solution_demo",
+        "teaser_15s",
+        "style_match",
+        "custom"
+      ],
+      "type": "string"
+    },
+    "Target": {
+      "additionalProperties": false,
+      "properties": {
+        "aspect": {
+          "$ref": "#/$defs/Aspect"
+        },
+        "duration_s": {
+          "format": "double",
+          "maximum": 14400,
+          "minimum": 0.1,
+          "type": "number"
+        },
+        "fps": {
+          "format": "double",
+          "maximum": 120,
+          "minimum": 1,
+          "type": "number"
+        },
+        "loudness_lufs": {
+          "format": "double",
+          "maximum": -5,
+          "minimum": -36,
+          "type": "number"
+        },
+        "median_shot_s": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "style_card": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "style_strength": {
+          "format": "double",
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "aspect",
+        "duration_s",
+        "fps",
+        "loudness_lufs",
+        "style_strength"
+      ],
+      "type": "object"
+    },
+    "Track": {
+      "enum": [
+        "a_roll",
+        "b_roll",
+        "overlay",
+        "music",
+        "sfx",
+        "voice"
+      ],
+      "type": "string"
+    },
+    "Transition": {
+      "enum": [
+        "cut",
+        "dissolve",
+        "whip",
+        "zoom",
+        "none"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "beats": {
+      "items": {
+        "$ref": "#/$defs/Beat"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "flagged_lines": {
+      "items": {
+        "$ref": "#/$defs/Gap"
+      },
+      "type": "array"
+    },
+    "id": {
+      "pattern": "^v([1-9]|10)$",
+      "type": "string"
+    },
+    "music": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Music"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "rationale": {
+      "maxLength": 200,
+      "minLength": 1,
+      "type": "string"
+    },
+    "strategy": {
+      "$ref": "#/$defs/Strategy"
+    },
+    "target": {
+      "$ref": "#/$defs/Target"
+    },
+    "thumbnail_frames_s": {
+      "items": {
+        "format": "double",
+        "type": "number"
+      },
+      "maxItems": 3,
+      "type": "array"
+    }
+  },
+  "required": [
+    "id",
+    "strategy",
+    "rationale",
+    "target",
+    "beats",
+    "flagged_lines",
+    "thumbnail_frames_s"
+  ],
+  "title": "EditPlan",
+  "type": "object"
+}

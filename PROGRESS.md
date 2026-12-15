@@ -31,3 +31,8 @@ Host evidence is from macOS arm64, Rust stable 1.98.1. Times are UTC.
 
 - Added closed, version-controlled JSON Schema, metric-only local analysis (single file or folder), four starter cards, deterministic IDs, normalized weighted blending, and style-strength pacing checks. Hook, caption, SFX, B-roll and zoom categories are signal-based estimates.
 - `cargo test -p style-lib` passed (4 tests, 0 ignored). Median shot lengths were 0.75 s and 3.00 s. Tests also check caption detection, energy, all weighted numeric fields, tie ordering, schema drift, malicious extra fields, and JSON-only persistence. `cargo clippy -p style-lib --all-targets -- -D warnings` passed.
+
+### M5 — Storyboards and agent planning tools · 2026-12-15 13:26 · done
+
+- Added five deterministic story structures, scripted and inferred lines, source trims, timed speech and graphics, shot selection, beat alignment, style pacing, and project-scoped proposal, validation and save tools with versioned prompts. Corrected the generated teaser spelling to match the starter schema.
+- `cargo test -p planner` passed (5 tests, 0 ignored). Both schemas accepted all five edits at 15, 18, 21, 15 and 15 seconds. Line 4 was always flagged. Minimum distance across ten pairs was 0.536 (threshold 0.30, equal parts normalized beat edit distance and source-per-line Jaccard distance). Checked fast/slow pacing, ten unscripted versions, silent footage, subsecond briefs, caption times, reference exclusion and rejection of invalid writes. `cargo clippy -p planner --all-targets -- -D warnings` passed.

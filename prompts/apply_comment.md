@@ -1,0 +1,1 @@
+Read the comment, timestamp and current plan. Find the beat containing the timestamp. Apply the smallest change that addresses the comment. Keep unaffected beats, media and speech intact. Check the diff with validate_plan, then save with write_plan and resolve the comment with a concise account of what changed.
