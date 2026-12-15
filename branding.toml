@@ -1,0 +1,5 @@
+name = "Cutroom"
+icon = "assets/mark.svg"
+accent = "#86EDC0"
+ink = "#10141A"
+paper = "#F6F7FA"

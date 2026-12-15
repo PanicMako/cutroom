@@ -1,0 +1,38 @@
+# Verified stable release tags. A change of commit requires an adapter contract run.
+shell_api = "0.1.0"
+
+[modules.video]
+repo = "storytold/filmcraft"
+tag = "v0.21.1"
+commit = "b2853f13f27f3bafdaf96666f9c5f121bf98f7df"
+macos_cli_sha256 = "97580c16a9ec5f45ca2748fd5d59d689317f947a4776b17a7e236401db877b75"
+
+[modules.motion]
+repo = "storytold/effectcraft"
+tag = "v0.26.0"
+commit = "c9339144c4ed1c5fc58292273b1c2c81c6116b58"
+macos_cli_sha256 = "07bab56824ada3801cefee396beb901b275196fcbe9da80dc967744dc1703a90"
+
+[modules.photo]
+repo = "storytold/photocraft"
+tag = "v0.24.6"
+commit = "3d66f4ef4448acd3ff969884df052d4b8cacf2f7"
+macos_cli_sha256 = "5550efeeae6c8998746de67816a5ad5d350a0ac9db20456f6da773810fbf530a"
+
+[modules.sound]
+repo = "storytold/soundcraft"
+tag = "v0.21.0"
+commit = "8e700934fd37f74377b21d8625329ac517012e54"
+macos_cli_sha256 = "8f765ae92917254b5231d75e89acf903f7258f23d1604305385fbe93efcdb6a7"
+
+[modules.vector]
+repo = "storytold/vectorcraft"
+tag = "v0.25.3"
+commit = "c390b247d77ec5ee50ac5e2bde6acb41c7fa8b9d"
+macos_cli_sha256 = "b5ade5891b24b27aed8a4f854d8a06fe95c24c2031d334a6e579f82bd0fc3631"
+
+[modules.animation]
+repo = "storytold/anicraft"
+tag = "v0.3.0"
+commit = "e2e8a68d6791d088553fb295d6820f2eb72015b7"
+macos_cli_sha256 = "98cad0029ea455448c737bcefa0abac257dd8728fb25147d349a2af52e688607"

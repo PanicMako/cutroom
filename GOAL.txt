@@ -1,0 +1,3 @@
+Paste this into Codex after enabling goals (codex features enable goals), from inside this folder:
+
+/goal Build Cutroom exactly as specified in PROMPT.md. Read AGENTS.md (hard rules) and PLAN.md first. Complete milestones M0 to M12 in order; a milestone is done only when its "Accept" command passes on this machine and the evidence is logged in PROGRESS.md. Take documented fallbacks instead of stalling, never weaken tests, commit after each milestone, and stop only when every completion condition in PROMPT.md is met and PROGRESS.md has its honest final status section.

@@ -1,0 +1,13 @@
+id = "video"
+display_name = "Video"
+upstream = { repo = "storytold/filmcraft", tag = "REPLACE_AT_M0", commit = "REPLACE_AT_M0" }
+version = "REPLACE+cutroom.1"
+shell_api = ">=0.1, <0.2"
+embed_tiers = { macos = 1, windows = 1, linux = 1 }
+intents = ["project.*", "media.import", "timeline.*", "captions.*", "audio.*", "reframe.*", "render.frame_png", "export.mp4", "ui.screenshot"]
+icon = "icons/video.svg"
+
+[artifacts.macos-aarch64]
+url = ""
+sha256 = ""
+size = 0

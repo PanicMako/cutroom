@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "EditPlan",
+  "type": "object",
+  "required": ["id", "strategy", "rationale", "target", "beats"],
+  "properties": {
+    "id": { "type": "string" },
+    "strategy": { "enum": ["hook_first_fast", "story_arc", "problem_solution_demo", "teaser_15s", "style_match", "custom"] },
+    "rationale": { "type": "string", "maxLength": 200 },
+    "target": {
+      "type": "object",
+      "required": ["aspect", "duration_s", "fps"],
+      "properties": {
+        "aspect": { "enum": ["16:9", "9:16", "1:1", "4:5"] },
+        "duration_s": { "type": "number" },
+        "fps": { "type": "number" },
+        "loudness_lufs": { "type": "number", "default": -14 },
+        "style_card": { "type": "string" },
+        "style_strength": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "beats": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["role", "clips"],
+        "properties": {
+          "role": { "enum": ["hook", "setup", "problem", "solution", "demo", "proof", "cta", "outro", "other"] },
+          "script_line": { "type": ["integer", "null"] },
+          "clips": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["media_id", "in_s", "out_s", "track"],
+              "properties": {
+                "media_id": { "type": "string" },
+                "in_s": { "type": "number" }, "out_s": { "type": "number" },
+                "track": { "enum": ["a_roll", "b_roll", "overlay", "music", "sfx", "voice"] },
+                "speed": { "type": "number", "default": 1 },
+                "reframe": { "enum": ["none", "center", "track_subject", "follow_cursor"] },
+                "punch_in": { "type": "number", "default": 1 },
+                "transition_in": { "enum": ["cut", "dissolve", "whip", "zoom", "none"] }
+              }
+            }
+          },
+          "captions": { "type": "boolean", "default": true },
+          "motion_graphics": {
+            "type": "array",
+            "items": { "type": "object", "required": ["kind", "text"], "properties": {
+              "kind": { "enum": ["title", "lower_third", "callout", "kinetic_text", "logo_sting", "missing_shot_card"] },
+              "text": { "type": "string" }, "at_s": { "type": "number" }, "duration_s": { "type": "number" } } }
+          },
+          "sfx": { "type": "array", "items": { "type": "object", "properties": { "kind": { "type": "string" }, "at_s": { "type": "number" } } } }
+        }
+      }
+    },
+    "music": { "type": "object", "properties": { "media_id": { "type": "string" }, "beat_sync": { "type": "boolean" }, "duck_db": { "type": "number" } } },
+    "thumbnail_frames_s": { "type": "array", "items": { "type": "number" }, "maxItems": 3 }
+  }
+}
