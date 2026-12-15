@@ -35,3 +35,11 @@ debug = 0
 
 [profile.test]
 debug = 0
+
+# Offline fixture synthesis and vector drawing run in tests as well as release builds.
+[profile.dev.package.tiny-skia]
+opt-level = 3
+[profile.dev.package.tiny-skia-path]
+opt-level = 3
+[profile.dev.package.flite-rs]
+opt-level = 2

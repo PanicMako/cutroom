@@ -1,3 +1,4 @@
+mod fixtures;
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 #[derive(Parser)]
@@ -22,9 +23,12 @@ fn root() -> PathBuf {
         .expect("workspace location")
 }
 fn main() -> anyhow::Result<()> {
-    let _args = Args::parse();
+    let args = Args::parse();
     std::env::set_current_dir(root())?;
-    anyhow::bail!("This task is still in development. Check the progress log.")
+    match args.task {
+        Task::MakeFixtures => fixtures::build(),
+        _ => anyhow::bail!("This task is still in development. Check the progress log."),
+    }
 }
 #[test]
 fn justfile_uses_known_tasks() {

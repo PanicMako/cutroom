@@ -1,0 +1,47 @@
+# Independent ground truth. Neither the generator nor the analyzer reads this file.
+fps = 24
+missing_line = 4
+music = "pulse.wav"
+beats_s = [
+  0.25,0.75,1.25,1.75,2.25,2.75,3.25,3.75,4.25,4.75,5.25,5.75,
+  6.25,6.75,7.25,7.75,8.25,8.75,9.25,9.75,10.25,10.75,11.25,11.75,
+  12.25,12.75,13.25,13.75,14.25,14.75,15.25,15.75,16.25,16.75,17.25,17.75,
+  18.25,18.75,19.25,19.75,20.25,20.75,21.25,21.75,22.25,22.75,23.25,23.75
+]
+
+[transcript]
+"intro.mp4" = "Where did your morning go? Meet Daylight, your new planner."
+"intro-alt.mp4" = "Where did your morning go? Meet Daylight, your new planner."
+"demo.mp4" = "Pick one important task. Make space for deep work. Try it free today."
+
+[shot_frames]
+"intro.mp4" = []
+"intro-alt.mp4" = []
+"demo.mp4" = []
+"sunrise.mp4" = []
+"calendar.mp4" = []
+"orbit.mp4" = []
+"focus.mp4" = []
+"board.mp4" = []
+"schedule.mp4" = []
+"style-ref/fast.mp4" = [18,36,54,72,90,108,126,144,162,180,198]
+"style-ref/slow.mp4" = [72,144]
+
+[flags]
+"intro-alt.mp4" = ["shaky","near_duplicate"]
+"demo.mp4" = ["clipped_audio"]
+
+[bins]
+talking_head = ["intro.mp4","intro-alt.mp4","demo.mp4"]
+b_roll = ["sunrise.mp4","calendar.mp4","orbit.mp4","focus.mp4"]
+screen_recording = ["board.mp4","schedule.mp4"]
+music = ["pulse.wav"]
+graphic = ["daylight.png"]
+
+[clicks_s]
+"board.mp4" = [1.5,4.0]
+"schedule.mp4" = [1.5,4.0]
+
+[reference_gain]
+"style-ref/fast.mp4" = 1.2
+"style-ref/slow.mp4" = 0.18
