@@ -9,3 +9,10 @@ serde.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
 toml.workspace = true
+getrandom = "0.4"
+sha2.workspace = true
+hex.workspace = true
+hmac = "0.12"
+
+[dev-dependencies]
+tempfile.workspace = true

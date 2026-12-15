@@ -1,0 +1,485 @@
+//! External contracts run against the actual pinned release executables.
+//! There is intentionally no mock, feature gate or missing-binary skip here.
+use anyhow::{Context, Result, ensure};
+use craft_adapter::{
+    APPS, App, Delivery,
+    Intent::{self, *},
+    Placement, Session, Transform as Motion, inspect_sequence,
+};
+use serde_json::Value;
+use std::{fs, path::Path, process::Command};
+use tempfile::{TempDir, tempdir};
+
+fn ffmpeg(output: &Path, args: &[&str]) -> Result<()> {
+    let status = Command::new("ffmpeg")
+        .args(["-loglevel", "error", "-nostdin"])
+        .args(args)
+        .args(["-threads", "1"])
+        .arg(output)
+        .status()?;
+    ensure!(status.success(), "Cannot create input for adapter contract");
+    Ok(())
+}
+fn workspace() -> Result<TempDir> {
+    let dir = tempdir()?;
+    ffmpeg(
+        &dir.path().join("clip.mp4"),
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x180:rate=24:duration=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=f=420:d=2:r=48000",
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "aac",
+        ],
+    )?;
+    ffmpeg(
+        &dir.path().join("music.wav"),
+        &["-f", "lavfi", "-i", "sine=f=228:d=2:r=48000"],
+    )?;
+    ffmpeg(
+        &dir.path().join("still.png"),
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x180",
+            "-frames:v",
+            "1",
+        ],
+    )?;
+    fs::write(
+        dir.path().join("line.srt"),
+        "1\n00:00:00,250 --> 00:00:01,000\nA new day\n\n",
+    )?;
+    fs::write(
+        dir.path().join("neutral.cube"),
+        "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n",
+    )?;
+    Ok(dir)
+}
+fn run(s: &mut Session, op: Intent<'_>) -> Result<Value> {
+    let v = s.execute(op)?;
+    eprintln!(
+        "{op:?} => {}",
+        v.to_string().chars().take(210).collect::<String>()
+    );
+    Ok(v)
+}
+fn number(v: &Value) -> Result<u64> {
+    v.as_u64()
+        .with_context(|| format!("Expected numeric id, received {v}"))
+}
+fn probe(path: &Path, stream: &str) -> Result<Value> {
+    let output = Command::new("ffprobe")
+        .args([
+            "-loglevel",
+            "error",
+            "-show_streams",
+            "-of",
+            "json",
+            "-select_streams",
+            stream,
+        ])
+        .arg(path)
+        .output()?;
+    ensure!(output.status.success(), "File was not playable");
+    let json: Value = serde_json::from_slice(&output.stdout)?;
+    ensure!(json["streams"][0].is_object(), "Missing {stream}");
+    Ok(json["streams"][0].clone())
+}
+#[test]
+fn catalogs_and_capabilities() -> Result<()> {
+    for app in APPS {
+        app.check_catalog()?;
+        let intents = app.intents(false);
+        assert!(
+            intents.contains(&"project.new")
+                && intents.contains(&"project.open")
+                && intents.contains(&"project.save")
+        );
+        assert!(!intents.contains(&"ui.screenshot"));
+        assert_eq!(
+            app.intents(true).contains(&"ui.screenshot"),
+            app != App::Animation
+        );
+    }
+    Ok(())
+}
+#[test]
+fn filmcraft_edit_and_roundtrip() -> Result<()> {
+    let dir = workspace()?;
+    let r = dir.path().canonicalize()?;
+    let mut session = Session::headless(App::Video, &r)?;
+    let s = &mut session;
+    run(s, New("Contract"))?;
+    run(
+        s,
+        Sequence {
+            name: "Main",
+            width: 320,
+            height: 180,
+            fps: 24.,
+        },
+    )?;
+    run(
+        s,
+        Aspect {
+            width: 320,
+            height: 180,
+        },
+    )?;
+    let source = number(&run(s, Import(&r.join("clip.mp4")))?["items"][0])?;
+    let music = number(&run(s, Import(&r.join("music.wav")))?["items"][0])?;
+    let placement = Placement {
+        item: source,
+        at: 0.,
+        duration: 1.5,
+        source_in: 0.125,
+        track: "V1",
+        audio_track: "A1",
+        audio: true,
+    };
+    let clips = run(s, Insert(placement))?;
+    let picture = number(&clips["clips"][0])?;
+    let voice = number(&clips["clips"][1])?;
+    run(
+        s,
+        Trim {
+            clip: picture,
+            from_start: false,
+            frames: -3,
+        },
+    )?;
+    run(
+        s,
+        Move {
+            clip: picture,
+            track: "V1",
+            at: 0.125,
+        },
+    )?;
+    run(
+        s,
+        Speed {
+            clip: picture,
+            ratio: 1.05,
+        },
+    )?;
+    run(
+        s,
+        Transition {
+            clip: picture,
+            frames: 3,
+        },
+    )?;
+    run(s, Fit(picture))?;
+    run(
+        s,
+        Transform {
+            clip: picture,
+            value: Motion::Scale(104.),
+            at: Some(0.25),
+        },
+    )?;
+    run(
+        s,
+        Transform {
+            clip: picture,
+            value: Motion::Position(160., 90.),
+            at: None,
+        },
+    )?;
+    run(s, TrackSubject(picture))?;
+    run(
+        s,
+        Lut {
+            clip: picture,
+            path: &r.join("neutral.cube"),
+        },
+    )?;
+    let bed = number(
+        &run(
+            s,
+            Insert(Placement {
+                item: music,
+                track: "A2",
+                audio_track: "A2",
+                source_in: 0.,
+                ..placement
+            }),
+        )?["clips"][0],
+    )?;
+    run(
+        s,
+        Gain {
+            clip: bed,
+            db: -10.,
+        },
+    )?;
+    run(
+        s,
+        AudioRole {
+            clip: voice,
+            dialogue: true,
+        },
+    )?;
+    run(
+        s,
+        AudioRole {
+            clip: bed,
+            dialogue: false,
+        },
+    )?;
+    run(
+        s,
+        DuckSettings {
+            clip: bed,
+            db: -12.,
+        },
+    )?;
+    let duck = run(s, Duck(bed))?;
+    assert!(
+        duck["clips"][0]["keyframes"]
+            .as_array()
+            .is_some_and(|v| v.len() >= 2)
+    );
+    let normalized = run(
+        s,
+        Normalize {
+            clip: voice,
+            lufs: -16.,
+        },
+    )?;
+    assert_eq!(normalized["clips"][0]["targetLufs"], -16.);
+    run(s, Captions(&r.join("line.srt")))?;
+    run(
+        s,
+        CaptionStyle {
+            font: "Arial",
+            size: 14.,
+            color: "#FFEEAA",
+        },
+    )?;
+    assert_eq!(run(s, BurnIn(true))?["settings"]["burnCaptions"], true);
+    run(s, ExportCaptions(&r.join("saved.srt")))?;
+    assert!(fs::read_to_string(r.join("saved.srt"))?.contains("A new day"));
+    run(s, Seek(0.5))?;
+    run(
+        s,
+        Frame {
+            path: &r.join("program.png"),
+            at: 0.5,
+        },
+    )?;
+    assert_eq!(probe(&r.join("program.png"), "v:0")?["width"], 320);
+    let project = r.join("movie.fcproj");
+    run(s, Save(&project))?;
+    let movie = r.join("movie.mp4");
+    run(
+        s,
+        Export(Delivery {
+            path: &movie,
+            width: 320,
+            height: 180,
+            lufs: -14.,
+            captions: true,
+        }),
+    )?;
+    assert_eq!(probe(&movie, "v:0")?["codec_name"], "h264");
+    assert_eq!(probe(&movie, "a:0")?["codec_name"], "aac");
+    drop(session);
+    let cli = inspect_sequence(&project)?;
+    let mut s = Session::headless(App::Video, &r)?;
+    run(&mut s, Open(&project))?;
+    let seq = run(&mut s, Timeline)?;
+    assert_eq!(seq["durationFrames"], 36);
+    assert_eq!(cli["durationFrames"], seq["durationFrames"]);
+    assert_eq!(seq["video"][0]["items"][0]["startFrame"], 3);
+    assert!(
+        seq["video"][0]["items"][0]["durationFrames"]
+            .as_u64()
+            .unwrap()
+            < 36
+    );
+    assert_eq!(seq["video"][0]["transitions"].as_array().unwrap().len(), 1);
+    assert_eq!(seq["audio"][1]["items"][0]["gainDb"], -10.);
+    assert!(run(&mut s, Inspect)?["activeSequence"].is_number());
+    let media = run(&mut s, MediaStatus)?;
+    assert!(
+        media
+            .as_array()
+            .is_some_and(|a| a.len() == 2 && a.iter().all(|m| m["status"] == "online"))
+    );
+    assert!(s.execute(Screenshot(&r.join("unused.png"))).is_err());
+    assert!(s.execute(Import(&r.join("missing.mp4"))).is_err());
+    Ok(())
+}
+#[test]
+fn effectcraft_edit_and_roundtrip() -> Result<()> {
+    let dir = workspace()?;
+    let r = dir.path().canonicalize()?;
+    let mut s = Session::headless(App::Motion, &r)?;
+    run(&mut s, New("Title"))?;
+    run(&mut s, Import(&r.join("still.png")))?;
+    run(
+        &mut s,
+        Comp {
+            name: "Main",
+            width: 320,
+            height: 180,
+            fps: 24.,
+            duration: 0.5,
+        },
+    )?;
+    run(&mut s, Background("#293550"))?;
+    let layer = number(
+        &run(
+            &mut s,
+            Title {
+                text: "Launch",
+                x: 160.,
+                y: 90.,
+                size: 25.,
+                color: "#ffeedd",
+            },
+        )?["layer"],
+    )?;
+    for (at, v) in [(0., 50.), (0.25, 100.)] {
+        run(
+            &mut s,
+            Keyframe {
+                layer,
+                at,
+                value: Motion::Scale(v),
+            },
+        )?;
+    }
+    run(
+        &mut s,
+        Keyframe {
+            layer,
+            at: 0.1,
+            value: Motion::Position(160., 90.),
+        },
+    )?;
+    let project = r.join("title.ecproj");
+    run(&mut s, Save(&project))?;
+    drop(s);
+    let mut s = Session::headless(App::Motion, &r)?;
+    run(&mut s, Open(&project))?;
+    assert!(run(&mut s, Inspect)?.to_string().contains("Main"));
+    let movie = r.join("title.mov");
+    run(
+        &mut s,
+        Enqueue {
+            comp: "Main",
+            path: &movie,
+            alpha: true,
+        },
+    )?;
+    run(&mut s, Render)?;
+    let v = probe(&movie, "v:0")?;
+    assert_eq!(v["codec_name"], "prores");
+    assert_eq!(v["nb_frames"], "12");
+    Ok(())
+}
+#[test]
+fn photocraft_edit_and_roundtrip() -> Result<()> {
+    let dir = workspace()?;
+    let r = dir.path().canonicalize()?;
+    let mut s = Session::headless(App::Photo, &r)?;
+    run(&mut s, New("Proof"))?;
+    run(&mut s, Thumbnail(&r.join("still.png")))?;
+    run(
+        &mut s,
+        ResizePhoto {
+            width: 640,
+            height: 360,
+        },
+    )?;
+    run(&mut s, Logo(&r.join("still.png")))?;
+    run(
+        &mut s,
+        Brand {
+            text: "Headline",
+            x: 18.,
+            y: 48.,
+            size: 24.,
+            color: "#ffffff",
+        },
+    )?;
+    let project = r.join("image.psd");
+    run(&mut s, Save(&project))?;
+    drop(s);
+    let mut s = Session::headless(App::Photo, &r)?;
+    run(&mut s, Open(&project))?;
+    let info = run(&mut s, Inspect)?;
+    assert!(info.to_string().contains("Title") || info.to_string().contains("Headline"));
+    run(&mut s, Png(&r.join("thumb.png")))?;
+    let v = probe(&r.join("thumb.png"), "v:0")?;
+    assert_eq!(v["codec_name"], "png");
+    assert_eq!(v["width"], 640);
+    assert_eq!(v["height"], 360);
+    Ok(())
+}
+#[test]
+fn soundcraft_edit_and_roundtrip() -> Result<()> {
+    let dir = workspace()?;
+    let r = dir.path().canonicalize()?;
+    let mut s = Session::headless(App::Sound, &r)?;
+    run(&mut s, New("Mix"))?;
+    run(&mut s, Music(&r.join("music.wav")))?;
+    run(
+        &mut s,
+        Sfx {
+            path: &r.join("music.wav"),
+            at: 0.5,
+        },
+    )?;
+    let doc = run(&mut s, Inspect)?;
+    let track = number(&doc["tracks"][0]["id"])?;
+    run(&mut s, TrackGain { track, db: -5. })?;
+    let project = r.join("mix.scraft");
+    run(&mut s, Save(&project))?;
+    drop(s);
+    let mut s = Session::headless(App::Sound, &r)?;
+    run(&mut s, Open(&project))?;
+    let doc = run(&mut s, Inspect)?;
+    assert!(doc["tracks"].as_array().is_some_and(|a| a.len() >= 2));
+    let mix = r.join("mix.wav");
+    run(
+        &mut s,
+        Bounce {
+            path: &mix,
+            duration: 1.5,
+        },
+    )?;
+    let a = probe(&mix, "a:0")?;
+    assert_eq!(a["sample_rate"], "48000");
+    assert_eq!(a["duration"], "1.500000");
+    Ok(())
+}
+#[test]
+fn extras_create_save_reopen() -> Result<()> {
+    let dir = tempdir()?;
+    let r = dir.path().canonicalize()?;
+    for app in [App::Vector, App::Animation] {
+        let path = r.join(format!("contract.{}", app.slug()));
+        let mut s = Session::headless(app, &r)?;
+        run(&mut s, New("Shapes"))?;
+        run(&mut s, Save(&path))?;
+        assert!(path.metadata()?.len() > 0);
+        drop(s);
+        let mut s = Session::headless(app, &r)?;
+        run(&mut s, Open(&path))?;
+        assert!(!run(&mut s, Inspect)?.is_null());
+    }
+    Ok(())
+}

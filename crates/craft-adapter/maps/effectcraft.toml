@@ -1,0 +1,16 @@
+[engine]
+"project.new" = "file.newProject"
+"project.open" = "file.open"
+"project.save" = "file.save"
+"project.inspect" = "project.summary"
+"media.import" = "file.import"
+"motion.comp_from_template" = "comp.new"
+"motion.title" = "layer.newText"
+"motion.background" = "layer.newSolid"
+"motion.keyframe" = "prop.set"
+"motion.enqueue" = "renderQueue.add"
+"motion.render" = "renderQueue.render"
+[control]
+"ui.inspect" = "ui.inspect"
+"ui.screenshot" = "ui.screenshot"
+"ui.quit" = "app.quit"

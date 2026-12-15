@@ -1,0 +1,13 @@
+[engine]
+"project.new" = "session.new"
+"project.open" = "session.open"
+"project.save" = "session.save"
+"project.inspect" = "session.inspect"
+"sound.music_bed" = "file.import_audio"
+"sound.sfx_at" = "file.import_audio"
+"sound.gain" = "mix.volume"
+"sound.bounce" = "file.bounce_mix"
+[control]
+"ui.inspect" = "ui.inspect"
+"ui.screenshot" = "ui.screenshot"
+"ui.quit" = "app.quit"

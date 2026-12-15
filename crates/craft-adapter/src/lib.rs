@@ -1,6 +1,8 @@
 //! The only boundary from the rest of the workspace to upstream applications.
+mod transport;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+pub use transport::{Control, Endpoint, Mcp};
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -69,3 +71,8 @@ fn upstream_names_match_unique_locked_repositories() {
         assert!(repos.insert(app.slug()));
     }
 }
+
+mod intent;
+mod session;
+pub use intent::{Delivery, Intent, Placement, Transform};
+pub use session::{CommandEntry, Session, inspect_sequence};

@@ -1,0 +1,9 @@
+[engine]
+"project.new" = "file.new"
+"project.save" = "file.save"
+"project.open" = "file.open"
+"project.inspect" = "document.inspect"
+[control]
+"ui.inspect" = "ui.inspect"
+"ui.screenshot" = "ui.screenshot"
+"ui.quit" = "app.quit"

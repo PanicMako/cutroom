@@ -1,0 +1,15 @@
+[tools]
+"project.new" = "doc_new"
+"project.open" = "doc_open"
+"project.save" = "doc_save"
+"project.inspect" = "doc_inspect"
+"photo.thumbnail_from_frame" = "doc_open"
+"photo.export_png" = "doc_export"
+"photo.place" = "doc_place"
+[engine]
+"photo.resize" = "image.imageSize"
+"photo.apply_brand" = "type.create"
+[control]
+"ui.inspect" = "ui.inspect"
+"ui.screenshot" = "ui.screenshot"
+"ui.quit" = "app.quit"

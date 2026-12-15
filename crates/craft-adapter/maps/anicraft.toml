@@ -1,0 +1,8 @@
+[engine]
+"project.new" = "file.new"
+"project.open" = "file.open"
+"project.save" = "file.save"
+[tools]
+"project.inspect" = "anicraft_document"
+[control]
+"ui.inspect" = "hello"
