@@ -121,6 +121,64 @@ impl Editor<'_> {
         }
         Ok(())
     }
+    fn duck(&mut self, clip: u64, dialogue: bool, depth: f64) -> Result<()> {
+        self.exec(AudioRole {
+            clip,
+            dialogue: false,
+        })?;
+        if dialogue && depth < 0. {
+            self.exec(DuckSettings { clip, db: depth })?;
+            self.exec(Duck(clip))?;
+        }
+        Ok(())
+    }
+    /// Video can mix an editable bed directly when Sound is not installed.
+    /// Keep the effects separate so only the music ducks under dialogue.
+    fn mix_in_video(
+        &mut self,
+        project: &Project,
+        library: &Library,
+        plan: &EditPlan,
+        dialogue: bool,
+    ) -> Result<()> {
+        if let Some(track) = &plan.music {
+            let source = library
+                .by_id(&track.media_id)
+                .context("Relink the soundtrack and retry.")?;
+            let (mut at, mut offset) = (0., track.in_s);
+            while at + 0.5 / self.fps < plan.duration() {
+                let span = (source.probe.duration - offset).min(plan.duration() - at);
+                ensure!(
+                    span > 0.,
+                    "The soundtrack is empty. Choose another audio clip."
+                );
+                let clip = self.place(&source.path, "A4", at, offset, span)?;
+                self.exec(Gain {
+                    clip,
+                    db: track.gain_db,
+                })?;
+                self.duck(clip, dialogue, track.duck_db)?;
+                at += span;
+                offset = 0.;
+            }
+        }
+        let dir = project.root.join("craft/sound/tones").join(&plan.id);
+        for (n, (at, fx)) in plan
+            .timeline()
+            .flat_map(|(at, b)| b.sfx.iter().map(move |fx| (at + fx.at_s, fx)))
+            .enumerate()
+        {
+            std::fs::create_dir_all(&dir)?;
+            let path = dir.join(format!("{n}-{:?}.wav", fx.kind));
+            let duration = crate::mix::synthesize(&path, fx.kind)?.min(plan.duration() - at);
+            let clip = self.place(&path, "A3", at, 0., duration)?;
+            self.exec(Gain {
+                clip,
+                db: fx.gain_db,
+            })?;
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn build(
@@ -178,14 +236,9 @@ pub(crate) fn build(
     }
     if let Some(mix) = bed {
         let clip = s.place(&mix.path, "A4", 0., mix.offset, plan.duration())?;
-        s.exec(AudioRole {
-            clip,
-            dialogue: false,
-        })?;
-        if dialogue && mix.duck < 0. {
-            s.exec(DuckSettings { clip, db: mix.duck })?;
-            s.exec(Duck(clip))?;
-        }
+        s.duck(clip, dialogue, mix.duck)?;
+    } else {
+        s.mix_in_video(project, library, plan, dialogue)?;
     }
     let captions = !plan.cues().is_empty();
     if captions {

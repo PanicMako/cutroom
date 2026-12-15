@@ -126,7 +126,14 @@ impl Studio {
                 self.switch(n);
             }
         }
-        if glyph(ui, t, Icon::Plus, "Open the module store") {
+        let plus =
+            button(ui, t, "", Some(Icon::Plus), Kind::Ghost).on_hover_text("Open the module store");
+        self.store.plus = Some(plus.rect);
+        if plus.clicked() {
+            self.store.selected = None;
+            self.store.confirm = None;
+            self.store.agent_tab = false;
+            self.store.message.clear();
             self.dialog = Some(Dialog::Store);
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -343,6 +350,11 @@ impl Studio {
                     }
                 }
             });
+        } else if self.busy == Some(Busy::Install) {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(label("Updating modules…", 13., t.muted));
+            });
         } else if busy {
             ui.add(egui::Label::new(label(&self.progress.0, 12.5, t.muted)).wrap());
             ui.add(
@@ -394,11 +406,13 @@ impl Studio {
         let t = self.t;
         let name = match dialog {
             Dialog::Store => "Modules",
+            Dialog::Needs => "Editors needed for this project",
             Dialog::Agents => "Choose an agent",
             Dialog::About => "About",
         };
-        Window::new(name).open(&mut open).collapsible(false).resizable(false).default_width(480.).anchor(Align2::CENTER_CENTER,vec2(0.,0.)).show(ui.ctx(),|ui|{
-            ui.set_width(480.);
+        let width = if dialog == Dialog::Store { 604. } else { 480. };
+        Window::new(name).open(&mut open).collapsible(false).resizable(false).default_width(width).anchor(Align2::CENTER_CENTER,vec2(0.,0.)).show(ui.ctx(),|ui|{
+            ui.set_width(width);
             match dialog{
                 Dialog::About=>{
                     ui.label(heading(&project::BRAND.name,28.,t.text));
@@ -408,6 +422,7 @@ impl Studio {
                     if ghost(ui,t,"Switch theme"){self.toggle_theme(ui);}
                 }
                 Dialog::Agents=>self.agents_dialog(ui),
+                Dialog::Needs=>self.needs(ui),
                 Dialog::Store=>self.store(ui)
             }
         });
@@ -492,30 +507,6 @@ impl Studio {
                         });
                     });
                 }
-            });
-        }
-    }
-    fn store(&mut self, ui: &mut Ui) {
-        for (n, persona) in PERSONAS.iter().enumerate().skip(1) {
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(22., 22.), Sense::hover());
-                icon(
-                    ui.painter(),
-                    r.center(),
-                    19.,
-                    Icon::persona(n),
-                    self.t.strong,
-                );
-                ui.label(heading(*persona, 14., self.t.text));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if self.available.contains(&n) {
-                        if choice(ui, self.t, "Open", false) {
-                            self.switch(n);
-                        }
-                    } else {
-                        ui.label(label("Optional", 13., self.t.dim));
-                    }
-                });
             });
         }
     }

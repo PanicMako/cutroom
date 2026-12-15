@@ -28,3 +28,7 @@ image = {version="0.25", default-features=false, features=["png","jpeg"]}
 craft-host.workspace = true
 acp-client.workspace = true
 mcp-hub.workspace = true
+module-manager.workspace = true
+minisign = "0.9.1"
+tiny_http = "0.12"
+semver = "1"

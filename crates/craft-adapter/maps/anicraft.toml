@@ -3,6 +3,7 @@
 "project.open" = "file.open"
 "project.save" = "file.save"
 [tools]
+"module.commands" = "anicraft_commands"
 "project.inspect" = "anicraft_document"
 [control]
 "ui.inspect" = "hello"

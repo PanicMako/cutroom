@@ -32,10 +32,12 @@ pub enum Busy {
 pub enum Dialog {
     Agents,
     Store,
+    Needs,
     About,
 }
 pub struct Studio {
     pub editors: crate::editors::Editors,
+    pub store: crate::modules::Store,
     pub t: Palette,
     pub pro: bool,
     pub side: bool,
@@ -111,6 +113,10 @@ impl Studio {
         let smoke = args
             .embed_check
             .map(Smoke::embed)
+            .or_else(|| {
+                args.default_check
+                    .map(|dir| Smoke::defaults(dir, args.path.is_some()))
+            })
             .or_else(|| args.smoke.map(Smoke::new));
         let agent = if smoke.is_some() { "mock" } else { "rules" }.into();
         let mut studio = Self {
@@ -122,7 +128,8 @@ impl Studio {
             step: 0,
             dialog: None,
             live: false,
-            available: vec![0, 1, 2, 3, 4],
+            available: vec![0],
+            store: Default::default(),
             project: None,
             lib: Library::default(),
             brain: None,
@@ -165,6 +172,10 @@ impl Studio {
             started: start,
             first_frame: None,
         };
+        studio.bus.do_work(
+            "The module list could not load. Check your application data folder.",
+            |bus| bus.inventory(None, None),
+        );
         studio.bus.do_work(
             "Agent discovery is unavailable. Use the local editor or refresh the agent list.",
             |bus| {
@@ -231,6 +242,19 @@ impl Studio {
         let Some(mut p) = self.project.clone() else {
             return;
         };
+        if matches!(action, Action::Preview | Action::Export) {
+            let mut needs = vec![craft_adapter::App::Video];
+            if self
+                .plans
+                .iter()
+                .any(|p| p.beats.iter().any(|b| !b.motion_graphics.is_empty()))
+            {
+                needs.push(craft_adapter::App::Motion);
+            }
+            if !self.require(&needs) {
+                return;
+            }
+        }
         match action {
             Action::Storyboard => {
                 self.start(Busy::Plan, "Planning the storyboards");
@@ -277,6 +301,10 @@ impl Studio {
         self.paused = false;
     }
     pub fn switch(&mut self, persona: usize) {
+        if !self.available.contains(&persona) {
+            self.require(&[craft_adapter::APPS[persona - 1]]);
+            return;
+        }
         if persona > 0 {
             self.pro = true;
         }
@@ -355,6 +383,8 @@ impl Studio {
     }
     fn receive(&mut self, msg: Message) {
         match msg {
+            Message::Inventory(inv) => self.store_loaded(inv),
+            Message::Documents(required) => self.store.required = required,
             Message::Agents(agents) => self.agents = agents,
             Message::Catalog(entries) => self.catalog = entries,
             Message::Installed(agent) => {
@@ -362,6 +392,7 @@ impl Studio {
                 self.busy = None;
                 self.dialog = None;
                 self.bus.do_work("Refresh the local agent list.", |bus| {
+                    bus.inventory(None, None)?;
                     bus.send(Message::Agents(acp_client::discover()?));
                     Ok(())
                 });
@@ -371,7 +402,9 @@ impl Studio {
                 self.busy = None;
                 self.step = 0;
                 self.editors.tabs.clear();
+                self.store.required = loaded.required;
                 self.project = Some(loaded.project);
+                self.check_requirements();
                 self.lib = loaded.library;
                 self.brain = Some(loaded.brain);
                 self.brief = loaded.brief;

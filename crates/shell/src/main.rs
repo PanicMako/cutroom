@@ -3,6 +3,7 @@ mod app;
 mod chrome;
 mod editors;
 mod embed_check;
+mod modules;
 mod player;
 mod smoke;
 mod studio;
@@ -20,6 +21,8 @@ struct Options {
     light: bool,
     #[arg(long, hide = true)]
     smoke: Option<PathBuf>,
+    #[arg(long, hide = true)]
+    default_check: Option<PathBuf>,
     #[arg(long, hide = true)]
     embed_check: Option<PathBuf>,
     #[arg(long)]

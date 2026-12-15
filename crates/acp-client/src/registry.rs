@@ -77,7 +77,10 @@ pub struct Detected {
 pub fn data_dir() -> Result<PathBuf> {
     let dirs = directories::ProjectDirs::from("studio", "", &project::BRAND.name)
         .context("Choose a local data folder.")?;
-    let path = dirs.data_local_dir().join("agents");
+    let path = env::var_os("CUTROOM_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dirs.data_local_dir().into())
+        .join("agents");
     fs::create_dir_all(&path)?;
     Ok(path)
 }
@@ -102,15 +105,28 @@ fn local(path: &Path) -> bool {
             .all(|c| matches!(c, Component::CurDir | Component::Normal(_)))
 }
 fn fetch(url: &str, timeout: u64) -> Result<impl Read> {
+    let address = url::Url::parse(url)?;
+    let local = address.scheme() == "http"
+        && matches!(address.host(),Some(url::Host::Ipv4(ip)) if ip.is_loopback());
     ensure!(
-        url.starts_with("https://"),
-        "Only secure agent downloads are allowed."
+        (address.scheme() == "https" || local)
+            && address.username().is_empty()
+            && address.password().is_none(),
+        "Use HTTPS or a local registry mirror."
     );
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(timeout)))
-        .build()
-        .into();
-    Ok(agent.get(url).call()?.into_body().into_reader())
+    let mut config = ureq::Agent::config_builder()
+        .https_only(!local)
+        .timeout_global(Some(Duration::from_secs(timeout)));
+    if local {
+        config = config.max_redirects(0).proxy(None);
+    }
+    let agent: ureq::Agent = config.build().into();
+    let response = agent.get(url).call()?;
+    ensure!(
+        response.status().is_success(),
+        "The registry could not send this agent. Retry the download."
+    );
+    Ok(response.into_body().into_reader())
 }
 impl Registry {
     pub fn load(folder: &Path) -> Result<Self> {
@@ -182,7 +198,7 @@ fn locate(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
         })
         .find(|p| executable(p))
 }
-fn canonical_id(id: &str) -> &str {
+pub fn canonical_id(id: &str) -> &str {
     match id {
         "codex-acp" => "codex",
         "claude-acp" => "claude",
@@ -263,6 +279,7 @@ pub fn discover_at(dirs: &[PathBuf], folder: &Path, extra: &[Agent]) -> Vec<Dete
             });
         }
     }
+    found.retain(|a| slug(&a.id) && !disabled(folder, &a.id));
     found
 }
 pub fn discover() -> Result<Vec<Detected>> {
@@ -468,7 +485,7 @@ impl Entry {
             slug(id) && slug(&self.version),
             "Invalid agent name or release."
         );
-        fs::create_dir_all(folder)?;
+        let _lease = agent_lock(folder, id, false)?;
         let stage = tempfile::tempdir_in(folder)?;
         let dist = &self.distribution;
         let (relative, args) = if let Some(spec) = dist
@@ -507,7 +524,7 @@ impl Entry {
             let mut args = vec![name];
             args.extend(pkg.args.clone());
             let agent = Agent::new(id, &self.name, uvx, args);
-            project::save_json(&folder.join(format!("{id}.json")), &agent)?;
+            register(folder, &agent, None)?;
             return Ok(agent);
         } else {
             bail!("There is no verified adapter for this computer. Add its executable to PATH.")
@@ -526,15 +543,182 @@ impl Entry {
             "Repair the installed adapter folder and try again."
         );
         let agent = Agent::new(id, &self.name, command, args);
-        project::save_json(&folder.join(format!("{id}.json")), &agent)?;
+        register(folder, &agent, Some(format!("{id}-{}", self.version)))?;
         Ok(agent)
     }
+}
+
+#[derive(Clone, Debug)]
+pub struct InstalledAgent {
+    pub agent: Agent,
+    pub enabled: bool,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AgentAction {
+    Disable,
+    Enable,
+    Uninstall,
+}
+fn disabled(folder: &Path, id: &str) -> bool {
+    folder.join("disabled").join(id).is_file()
+}
+fn agent_lock(folder: &Path, id: &str, shared: bool) -> Result<fs::File> {
+    ensure!(
+        slug(id) && !matches!(id, "custom" | "registry"),
+        "Choose a registered agent."
+    );
+    let base = folder.join("locks");
+    fs::create_dir_all(&base)?;
+    let lock = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(base.join(id))?;
+    if shared {
+        lock.try_lock_shared()
+    } else {
+        lock.try_lock()
+    }
+    .context("This agent is in use. Finish its task first.")?;
+    Ok(lock)
+}
+pub(crate) fn session_lease(id: &str) -> Result<fs::File> {
+    let folder = data_dir()?;
+    let lease = agent_lock(&folder, id, true)?;
+    ensure!(
+        !disabled(&folder, id),
+        "Enable this agent in Modules before starting a task."
+    );
+    Ok(lease)
+}
+fn receipt(folder: &Path, id: &str) -> PathBuf {
+    folder.join("receipts").join(format!("{id}.json"))
+}
+fn owned(folder: &Path, id: &str) -> Result<Vec<String>> {
+    let path = receipt(folder, id);
+    if path.is_file() {
+        return Ok(serde_json::from_slice(&fs::read(path)?)?);
+    }
+    // Register a pre-store install only if its executable lives directly
+    // inside a matching version folder. PATH and uvx are never removed.
+    let mut dirs = vec![];
+    if let Some(agent) = installed(folder, id)
+        && let Ok(rel) = agent.command.strip_prefix(folder)
+        && let Some(Component::Normal(name)) = rel.components().next()
+        && let Some(name) = name.to_str()
+        && name.starts_with(&format!("{id}-"))
+        && slug(name)
+    {
+        dirs.push(name.to_owned());
+    }
+    Ok(dirs)
+}
+fn register(folder: &Path, agent: &Agent, installation: Option<String>) -> Result<()> {
+    let id = &agent.id;
+    let mut dirs = owned(folder, id)?;
+    if let Some(dir) = installation
+        && !dirs.contains(&dir)
+    {
+        dirs.push(dir);
+    }
+    fs::create_dir_all(folder.join("receipts"))?;
+    project::save_json(&receipt(folder, id), &dirs)?;
+    project::save_json(&folder.join(format!("{id}.json")), agent)?;
+    if disabled(folder, id) {
+        fs::remove_file(folder.join("disabled").join(id))?;
+    }
+    Ok(())
+}
+pub fn managed_agents(folder: &Path) -> Result<Vec<InstalledAgent>> {
+    let mut list = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "json")
+            && let Some(id) = path.file_stem().and_then(|s| s.to_str())
+            && !matches!(id, "registry" | "custom")
+            && let Some(agent) = installed(folder, id)
+        {
+            list.push(InstalledAgent {
+                agent,
+                enabled: !disabled(folder, id),
+            });
+        }
+    }
+    list.sort_by(|a, b| a.agent.name.cmp(&b.agent.name));
+    Ok(list)
+}
+pub fn manage_agent(folder: &Path, id: &str, action: AgentAction) -> Result<()> {
+    let _lease = agent_lock(folder, id, false)?;
+    ensure!(
+        installed(folder, id).is_some(),
+        "Install this agent through the registry first."
+    );
+    let marker = folder.join("disabled").join(id);
+    match action {
+        AgentAction::Disable => {
+            fs::create_dir_all(folder.join("disabled"))?;
+            project::atomic_write(&marker, b"disabled")?;
+        }
+        AgentAction::Enable => {
+            if marker.exists() {
+                fs::remove_file(marker)?;
+            }
+        }
+        AgentAction::Uninstall => {
+            for name in owned(folder, id)? {
+                ensure!(
+                    slug(&name) && name.starts_with(&format!("{id}-")),
+                    "Repair this agent's installation folder."
+                );
+                let path = folder.join(name);
+                if path.exists() {
+                    ensure!(
+                        !path.is_symlink()
+                            && path.canonicalize()?.starts_with(folder.canonicalize()?),
+                        "Repair this agent's installation folder."
+                    );
+                    fs::remove_dir_all(path)?;
+                }
+            }
+            fs::remove_file(folder.join(format!("{id}.json")))?;
+            let file = receipt(folder, id);
+            if file.exists() {
+                fs::remove_file(file)?;
+            }
+            if marker.exists() {
+                fs::remove_file(marker)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Write;
+    #[test]
+    fn registered_external_tools_are_leased_but_never_deleted() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let home = tmp.path().join("agents");
+        let command = tmp.path().join(format!("uvx{}", env::consts::EXE_SUFFIX));
+        fs::copy(std::env::current_exe()?, &command)?;
+        let agent = Agent::new("example", "Example", command.clone(), vec![]);
+        register(&home, &agent, None)?;
+        let lease = agent_lock(&home, &agent.id, true)?;
+        for op in [AgentAction::Disable, AgentAction::Uninstall] {
+            assert!(manage_agent(&home, &agent.id, op).is_err());
+        }
+        drop(lease);
+        assert!(manage_agent(&home, "../uvx", AgentAction::Uninstall).is_err());
+        manage_agent(&home, &agent.id, AgentAction::Disable)?;
+        assert!(!managed_agents(&home)?[0].enabled);
+        manage_agent(&home, &agent.id, AgentAction::Uninstall)?;
+        assert!(managed_agents(&home)?.is_empty());
+        assert!(command.is_file());
+        Ok(())
+    }
     #[test]
     fn registry_is_cached_and_resolution_uses_its_package_names() -> Result<()> {
         let dir = tempfile::tempdir()?;

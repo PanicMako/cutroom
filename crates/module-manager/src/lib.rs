@@ -29,3 +29,62 @@ fn all_modules_have_full_immutable_pins() {
         }
     }
 }
+
+mod archive;
+mod catalog;
+mod install;
+pub use archive::{Inputs, package};
+pub use catalog::{
+    Artifact, Catalog, Manifest, Origin, Repository, TARGETS, build_version, platform,
+};
+pub use craft_adapter::App;
+pub use craft_adapter::installation::{ModuleHome, Record, Source};
+pub use install::{Action, Installed, Manager, required};
+
+#[derive(thiserror::Error, Debug, PartialEq, Eq)]
+pub enum Error {
+    #[error("The catalog signature is invalid. Check the module source and retry.")]
+    Signature,
+    #[error("The module catalog is invalid. Refresh it from a trusted source.")]
+    Catalog,
+    #[error("This catalog is older than the trusted copy. Refresh it from the publisher.")]
+    Stale,
+    #[error(
+        "The module needs a different shell version. Update the app or select a compatible release."
+    )]
+    Incompatible,
+    #[error(
+        "There is no build for this computer. Choose a release for its processor and operating system."
+    )]
+    Target,
+    #[error("The module download is incomplete or corrupt. Download it again.")]
+    Integrity,
+    #[error("The package contains invalid or missing files. Choose another release.")]
+    Archive,
+    #[error("The module download failed. Check the source address and your connection.")]
+    Network,
+    #[error("This module is in use. Close its tab and finish any exports, then retry.")]
+    InUse,
+    #[error(
+        "The new module failed its health check. The previous installation was restored. Try another version."
+    )]
+    Health,
+    #[error("The module could not be installed. Check its folder permissions and free disk space.")]
+    Storage,
+    #[error("This version is unavailable. Refresh the module catalog.")]
+    Missing,
+    #[error("There is no newer compatible version. Check for updates later.")]
+    UpToDate,
+    #[error("There is no earlier installation to restore. Install a compatible version first.")]
+    NoRollback,
+    #[error("This module is not installed. Choose Install to add it.")]
+    NotInstalled,
+    #[error("The module needs repair. Choose Reinstall to restore its files.")]
+    Repair,
+}
+impl From<std::io::Error> for Error {
+    fn from(_: std::io::Error) -> Self {
+        Self::Storage
+    }
+}
+pub type Result<T> = std::result::Result<T, Error>;

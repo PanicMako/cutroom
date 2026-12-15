@@ -1,0 +1,257 @@
+{
+  "schema": 1,
+  "revision": 1797347666,
+  "modules": [
+    {
+      "id": "video",
+      "display_name": "Video",
+      "upstream": {
+        "repo": "storytold/filmcraft",
+        "tag": "v0.21.1",
+        "commit": "b2853f13f27f3bafdaf96666f9c5f121bf98f7df"
+      },
+      "version": "0.21.1+cutroom.1",
+      "shell_api": ">=0.1, <0.2",
+      "icon": "icons/video.svg",
+      "embed_tiers": {
+        "linux": 1,
+        "macos": 1,
+        "windows": 1
+      },
+      "intents": [
+        "audio.duck_settings",
+        "audio.duck_under_dialogue",
+        "audio.normalize_loudness",
+        "audio.role",
+        "audio.set_gain",
+        "captions.burn_in",
+        "captions.export",
+        "captions.import_srt",
+        "captions.style",
+        "color.apply_lut",
+        "export.mp4",
+        "media.import",
+        "media.status",
+        "project.autosave",
+        "project.inspect",
+        "project.new",
+        "project.open",
+        "project.save",
+        "reframe.fit",
+        "reframe.set_aspect",
+        "reframe.track_subject",
+        "reframe.transform",
+        "render.frame_png",
+        "timeline.add_transition",
+        "timeline.create",
+        "timeline.insert_clip",
+        "timeline.inspect",
+        "timeline.move",
+        "timeline.open",
+        "timeline.seek",
+        "timeline.speed",
+        "timeline.trim",
+        "module.commands",
+        "ui.click",
+        "ui.elements",
+        "ui.inspect",
+        "ui.key",
+        "ui.quit",
+        "ui.resize",
+        "ui.screenshot"
+      ],
+      "artifacts": {
+        "macos-aarch64": {
+          "url": "video-0.21.1+cutroom.1-macos-aarch64.tar.zst",
+          "size": 132791848,
+          "sha256": "406dcdf6415558f9bd6306673fe10b2746e05e9008b7a89af8f23271904f5e0f"
+        }
+      }
+    },
+    {
+      "id": "motion",
+      "display_name": "Motion",
+      "upstream": {
+        "repo": "storytold/effectcraft",
+        "tag": "v0.26.0",
+        "commit": "c9339144c4ed1c5fc58292273b1c2c81c6116b58"
+      },
+      "version": "0.26.0+cutroom.1",
+      "shell_api": ">=0.1, <0.2",
+      "icon": "icons/motion.svg",
+      "embed_tiers": {
+        "linux": 1,
+        "macos": 1,
+        "windows": 1
+      },
+      "intents": [
+        "media.import",
+        "motion.background",
+        "motion.comp_from_template",
+        "motion.enqueue",
+        "motion.keyframe",
+        "motion.rectangle",
+        "motion.render",
+        "motion.title",
+        "project.inspect",
+        "project.new",
+        "project.open",
+        "project.save",
+        "module.commands",
+        "ui.inspect",
+        "ui.quit",
+        "ui.screenshot"
+      ],
+      "artifacts": {
+        "macos-aarch64": {
+          "url": "motion-0.26.0+cutroom.1-macos-aarch64.tar.zst",
+          "size": 138900407,
+          "sha256": "dce88ebec810e5db5801d4f8bb8f2cf9f935e2622a428b544dbc817d0d9516b3"
+        }
+      }
+    },
+    {
+      "id": "photo",
+      "display_name": "Photo",
+      "upstream": {
+        "repo": "storytold/photocraft",
+        "tag": "v0.24.6",
+        "commit": "3d66f4ef4448acd3ff969884df052d4b8cacf2f7"
+      },
+      "version": "0.24.6+cutroom.1",
+      "shell_api": ">=0.1, <0.2",
+      "icon": "icons/photo.svg",
+      "embed_tiers": {
+        "linux": 1,
+        "macos": 1,
+        "windows": 1
+      },
+      "intents": [
+        "photo.apply_brand",
+        "photo.resize",
+        "module.commands",
+        "photo.export_png",
+        "photo.place",
+        "photo.thumbnail_from_frame",
+        "project.inspect",
+        "project.new",
+        "project.open",
+        "project.save",
+        "ui.inspect",
+        "ui.quit",
+        "ui.screenshot"
+      ],
+      "artifacts": {
+        "macos-aarch64": {
+          "url": "photo-0.24.6+cutroom.1-macos-aarch64.tar.zst",
+          "size": 234166741,
+          "sha256": "c0ba8f5208476b4bf4a92bacea7af76c4dd9e5af2834e4fea21f2dc40624cad5"
+        }
+      }
+    },
+    {
+      "id": "sound",
+      "display_name": "Sound",
+      "upstream": {
+        "repo": "storytold/soundcraft",
+        "tag": "v0.21.0",
+        "commit": "8e700934fd37f74377b21d8625329ac517012e54"
+      },
+      "version": "0.21.0+cutroom.1",
+      "shell_api": ">=0.1, <0.2",
+      "icon": "icons/sound.svg",
+      "embed_tiers": {
+        "linux": 1,
+        "macos": 1,
+        "windows": 1
+      },
+      "intents": [
+        "project.inspect",
+        "project.new",
+        "project.open",
+        "project.save",
+        "sound.bounce",
+        "sound.gain",
+        "sound.music_bed",
+        "sound.sfx_at",
+        "module.commands",
+        "ui.inspect",
+        "ui.quit",
+        "ui.screenshot"
+      ],
+      "artifacts": {
+        "macos-aarch64": {
+          "url": "sound-0.21.0+cutroom.1-macos-aarch64.tar.zst",
+          "size": 28930042,
+          "sha256": "1abf9bef200ec3944d6e5a1cc9559dacd5f805ca346e55abb262218236345663"
+        }
+      }
+    },
+    {
+      "id": "vector",
+      "display_name": "Vector",
+      "upstream": {
+        "repo": "storytold/vectorcraft",
+        "tag": "v0.25.3",
+        "commit": "c390b247d77ec5ee50ac5e2bde6acb41c7fa8b9d"
+      },
+      "version": "0.25.3+cutroom.1",
+      "shell_api": ">=0.1, <0.2",
+      "icon": "icons/vector.svg",
+      "embed_tiers": {
+        "linux": 1,
+        "macos": 1,
+        "windows": 1
+      },
+      "intents": [
+        "project.inspect",
+        "project.new",
+        "project.open",
+        "project.save",
+        "module.commands",
+        "ui.inspect",
+        "ui.quit",
+        "ui.screenshot"
+      ],
+      "artifacts": {
+        "macos-aarch64": {
+          "url": "vector-0.25.3+cutroom.1-macos-aarch64.tar.zst",
+          "size": 290366732,
+          "sha256": "1948f8faef7611e3902f6f0503030afa71a23b500ab85977689f466007b95971"
+        }
+      }
+    },
+    {
+      "id": "animation",
+      "display_name": "Animation",
+      "upstream": {
+        "repo": "storytold/anicraft",
+        "tag": "v0.3.0",
+        "commit": "e2e8a68d6791d088553fb295d6820f2eb72015b7"
+      },
+      "version": "0.3.0+cutroom.1",
+      "shell_api": ">=0.1, <0.2",
+      "icon": "icons/animation.svg",
+      "embed_tiers": {
+        "linux": 1,
+        "macos": 1,
+        "windows": 1
+      },
+      "intents": [
+        "project.new",
+        "project.open",
+        "project.save",
+        "module.commands",
+        "project.inspect",
+        "ui.inspect"
+      ],
+      "artifacts": {
+        "macos-aarch64": {
+          "url": "animation-0.3.0+cutroom.1-macos-aarch64.tar.zst",
+          "size": 43882216,
+          "sha256": "355e294893842b2cf34665d8dad8a9fbd65666ef262aebd9c43ea6d51bc6385c"
+        }
+      }
+    }
+  ]
+}

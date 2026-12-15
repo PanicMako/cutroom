@@ -32,9 +32,7 @@ pub struct Editors {
 }
 impl Editors {
     pub fn new(check: bool) -> Self {
-        let profiles = directories::ProjectDirs::from("", "", &project::BRAND.name)
-            .map(|d| d.data_local_dir().join("editors"))
-            .unwrap_or_else(|| std::env::temp_dir().join(&project::BRAND.name));
+        let profiles = craft_adapter::ModuleHome::standard().root.join("editors");
         Self {
             check,
             tabs: HashMap::new(),
@@ -173,7 +171,7 @@ impl Studio {
     fn document(&self, app: App) -> Option<PathBuf> {
         let root = &self.project.as_ref()?.root;
         let plan = self.plans.get(self.selected)?;
-        if !self.approved {
+        if !self.approved || !self.store.required.contains(&app) {
             return None;
         }
         let preview = self.report.is_none();

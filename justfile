@@ -20,7 +20,8 @@ ui-smoke: fixtures
     cargo run -p xtask -- ui-smoke
 embed-check: fixtures
     cargo run -p xtask -- embed-check
-module-e2e:
+module-e2e: fixtures
+    cargo build --release -p mock-agent
     cargo run -p xtask -- module-e2e
 ci-local:
     cargo run -p xtask -- ci-local

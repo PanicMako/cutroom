@@ -320,6 +320,7 @@ impl Manager {
                     .all(|s| s.command.is_absolute() && s.env.is_empty()),
             "Configure the project's local tool servers."
         );
+        let _lease = crate::registry::session_lease(&task.agent.id)?;
         let cwd = task.project.canonicalize()?;
         let mut agent = Process::launch(task.agent, &cwd)?;
         let version = self.version.number();

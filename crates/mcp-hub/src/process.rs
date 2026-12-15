@@ -18,7 +18,17 @@ pub fn sibling(stem: &str) -> Result<PathBuf> {
 pub fn servers(root: &Path, bin: &Path) -> Vec<Server> {
     crate::CORE_SERVERS
         .into_iter()
-        .chain(["video", "motion", "photo", "sound"])
+        .chain(
+            [
+                craft_adapter::App::Video,
+                craft_adapter::App::Motion,
+                craft_adapter::App::Photo,
+                craft_adapter::App::Sound,
+            ]
+            .into_iter()
+            .filter(|app| app.cli().is_file())
+            .map(crate::craft_name),
+        )
         .map(|name| {
             Server::stdio(
                 name,

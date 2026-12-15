@@ -1,5 +1,7 @@
+mod bundle;
 mod embed;
 mod fixtures;
+mod module_e2e;
 mod ui;
 mod verify;
 use clap::{Parser, Subcommand};
@@ -12,10 +14,26 @@ struct Args {
 #[derive(Subcommand)]
 enum Task {
     MakeFixtures,
-    VerifyOutputs { dir: PathBuf },
+    VerifyOutputs {
+        dir: PathBuf,
+    },
     UiSmoke,
     EmbedCheck,
     ModuleE2e,
+    #[command(hide = true)]
+    ModuleProbe {
+        #[arg(long)]
+        enabled: bool,
+        #[arg(long)]
+        defaults: Option<PathBuf>,
+    },
+    ModuleFeed {
+        #[arg(long, default_value = "dist/modules")]
+        out: PathBuf,
+        /// Create the initial checkout-only catalog using a throwaway keypair.
+        #[arg(long)]
+        initialize: bool,
+    },
     E2eFull,
     CiLocal,
 }
@@ -29,6 +47,13 @@ fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     std::env::set_current_dir(root())?;
     match args.task {
+        Task::ModuleFeed { out, initialize } => bundle::local_feed(out, initialize),
+        Task::ModuleE2e => module_e2e::check(),
+        Task::ModuleProbe {
+            enabled,
+            defaults: Some(out),
+        } if !enabled => module_e2e::defaults(&out),
+        Task::ModuleProbe { enabled, .. } => module_e2e::probe(enabled),
         Task::MakeFixtures => fixtures::build(),
         Task::UiSmoke => ui::smoke(),
         Task::EmbedCheck => embed::check(),

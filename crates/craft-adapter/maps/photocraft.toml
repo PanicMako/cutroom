@@ -1,4 +1,5 @@
 [tools]
+"module.commands" = "command_list"
 "project.new" = "doc_new"
 "project.open" = "doc_open"
 "project.save" = "doc_save"

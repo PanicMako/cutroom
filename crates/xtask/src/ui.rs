@@ -64,19 +64,145 @@ pub fn fresh(name: &str) -> Result<PathBuf> {
         .tempdir_in(&parent)?
         .keep())
 }
+pub fn default_bundle(dir: &Path, desktop: bool) -> Result<()> {
+    for app in [craft_adapter::App::Video, craft_adapter::App::Motion] {
+        let bin = dir.join(app.id()).join("bin");
+        fs::create_dir_all(&bin)?;
+        for cli in [true, false] {
+            if !cli && !desktop {
+                continue;
+            }
+            let file = app.executable(cli);
+            let src = root().join("third_party/bin").join(&file);
+            if fs::hard_link(&src, bin.join(&file)).is_err() {
+                fs::copy(src, bin.join(file))?;
+            }
+        }
+    }
+    Ok(())
+}
 pub fn smoke() -> Result<()> {
     build_shell()?;
     let dir = fresh("ui-smoke")?;
     println!("Native screenshots in {}", dir.display());
+    let first = dir.join("defaults");
+    fs::create_dir_all(&first)?;
+    let modules = tempfile::tempdir_in(&first)?;
+    default_bundle(modules.path(), true)?;
     run(
         Command::new(executable("shell"))
+            .env("CUTROOM_DATA_DIR", first.join("profile"))
+            .env("CUTROOM_MODULE_DIR", modules.path())
+            .env_remove("CUTROOM_CLI_DIR")
+            .arg("--default-check")
+            .arg(&first),
+        60,
+    )?;
+    let data: Value = serde_json::from_slice(&fs::read(first.join("smoke.json"))?)?;
+    ensure!(
+        data["error"].is_null(),
+        "First run failed: {}",
+        data["error"]
+    );
+    for (name, expected) in [
+        (
+            "first-run",
+            &[
+                "Photo",
+                "Sound",
+                "Install",
+                "Recommended",
+                "Optional",
+                "Done",
+            ][..],
+        ),
+        (
+            "bundled",
+            &["Studio", "Video", "Motion", "Start an edit"][..],
+        ),
+        ("bundled-motion", &["Motion graphics", "Compositions"][..]),
+    ] {
+        let image = image::open(first.join(format!("{name}.png")))?.to_rgb8();
+        let shot = &data["shots"][name];
+        ensure!(
+            shot["available"] == serde_json::json!([0, 1, 2]),
+            "Wrong first-run modules."
+        );
+        for label in expected {
+            ensure!(has_label(shot, &image, label), "Missing {label} in {name}.");
+        }
+        if name != "first-run" {
+            for label in ["Photo", "Sound", "Vector", "Animation"] {
+                ensure!(
+                    !has_label(shot, &image, label),
+                    "Unavailable editor tab shown in {name}."
+                );
+            }
+        }
+    }
+    ensure!(
+        first.join("profile/modules-offered").is_file(),
+        "First-run offer was not saved."
+    );
+    println!("First run · Photo and Sound offered, only Video and Motion added to the tab bar");
+    run(
+        Command::new(executable("shell"))
+            .env("CUTROOM_DATA_DIR", dir.join("profile"))
             .arg("--smoke")
             .arg(&dir)
             .arg("--output")
             .arg(dir.join("projects")),
         450,
     )?;
-    check(&dir)
+    check(&dir)?;
+    let report: Value = serde_json::from_slice(&fs::read(dir.join("smoke.json"))?)?;
+    let project = PathBuf::from(
+        report["project"]
+            .as_str()
+            .context("The project was not saved.")?,
+    );
+    let movie = project.join("renders/final/v1.mp4");
+    let original = media_brain::hash(&movie)?;
+    let reopen = first.join("reopen");
+    fs::create_dir_all(&reopen)?;
+    run(
+        Command::new(executable("shell"))
+            .env("CUTROOM_DATA_DIR", first.join("profile"))
+            .env("CUTROOM_MODULE_DIR", modules.path())
+            .env_remove("CUTROOM_CLI_DIR")
+            .arg("--default-check")
+            .arg(&reopen)
+            .arg(&project),
+        90,
+    )?;
+    let data: Value = serde_json::from_slice(&fs::read(reopen.join("smoke.json"))?)?;
+    ensure!(
+        data["error"].is_null(),
+        "Opening the project failed: {}",
+        data["error"]
+    );
+    let image = image::open(reopen.join("reopen.png"))?.to_rgb8();
+    for label in [
+        "Install Photo to edit these covers",
+        "Install Sound to edit this mix",
+        "Keep viewing",
+    ] {
+        ensure!(
+            has_label(&data["shots"]["reopen"], &image, label),
+            "Missing {label} on reopen."
+        );
+    }
+    let playback = image::open(reopen.join("playback.png"))?.to_rgb8();
+    ensure!(
+        has_label(&data["shots"]["playback"], &playback, "Review cuts")
+            && contrast(&playback, [250, 550, 730, 895]) > 300
+            && original == media_brain::hash(&movie)?,
+        "The delivered project did not stay playable."
+    );
+    println!(
+        "Reopened with only the default editors · prompted to add Photo and Sound, kept both previews visible and the movie unchanged"
+    );
+    Ok(())
 }
 pub fn contrast(image: &RgbImage, [x0, y0, x1, y1]: [u32; 4]) -> u16 {
     let (mut min, mut max) = (765u16, 0u16);
@@ -141,6 +267,32 @@ const SHOTS: &[(&str, u8, u8, &[&str])] = &[
         &["Photo covers", "Apply brand kit", "Thumbnails (3)"],
     ),
     ("sound", 4, 0, &["Sound mix", "Check levels", "Duck music"]),
+    ("vector", 5, 0, &["Vector artwork", "Artwork", "Logo"]),
+    (
+        "animation",
+        6,
+        0,
+        &["Animation scenes", "Scenes", "Keyframes"],
+    ),
+    (
+        "modules",
+        0,
+        0,
+        &["Modules", "Editors", "Agents", "Manage", "Done"],
+    ),
+    (
+        "manage",
+        0,
+        0,
+        &["Modules", "Update", "Disable", "Reinstall", "Uninstall"],
+    ),
+    (
+        "agent-store",
+        0,
+        0,
+        &["Modules", "Editors", "Agents", "Add agent"],
+    ),
+    ("enabled", 0, 3, &["Review cuts", "Open in Video"]),
     ("light", 0, 0, &["Start an edit", "Drop your footage here"]),
     (
         "footage",
@@ -220,7 +372,20 @@ fn check(dir: &Path) -> Result<()> {
             shot["tab"] == tab && shot["step"] == step && shot["light"] == (name == "light"),
             "Failed to navigate to {name}."
         );
-        let pro = matches!(name, "studio" | "video" | "motion" | "photo" | "sound");
+        let pro = matches!(
+            name,
+            "studio"
+                | "video"
+                | "motion"
+                | "photo"
+                | "sound"
+                | "vector"
+                | "animation"
+                | "modules"
+                | "manage"
+                | "agent-store"
+                | "enabled"
+        );
         ensure!(shot["pro"] == pro, "Mode switch failed at {name}.");
         let mut labels = vec![
             "Studio",
@@ -231,7 +396,15 @@ fn check(dir: &Path) -> Result<()> {
             "Pro",
         ];
         if pro {
-            labels.extend(["Video", "Motion", "Photo", "Sound", "Live"]);
+            labels.extend([
+                "Video",
+                "Motion",
+                "Photo",
+                "Sound",
+                "Vector",
+                "Animation",
+                "Live",
+            ]);
         } else {
             ensure!(
                 !has_label(shot, &image, "Video"),
@@ -252,6 +425,33 @@ fn check(dir: &Path) -> Result<()> {
         );
     }
     let shots = &report["shots"];
+    for name in ["disabled", "needs"] {
+        let shot = &shots[name];
+        let image = image::open(dir.join(format!("{name}.png")))?.to_rgb8();
+        ensure!(
+            shot["available"] == serde_json::json!([0, 2, 3, 4, 5, 6])
+                && !has_label(shot, &image, "Video")
+                && has_label(shot, &image, "Review cuts")
+                && has_label(shot, &image, "Open in Video"),
+            "Disabled editor still shown or review inaccessible."
+        );
+        if name == "needs" {
+            for text in [
+                "Editors needed for this project",
+                "Enable Video to edit the timeline",
+                "Keep viewing",
+            ] {
+                ensure!(
+                    has_label(shot, &image, text),
+                    "Missing project prompt {text}"
+                );
+            }
+        }
+    }
+    ensure!(
+        shots["enabled"]["available"] == serde_json::json!([0, 1, 2, 3, 4, 5, 6]),
+        "Editor did not return."
+    );
     ensure!(
         shots["footage"]["media"] == 11
             && shots["footage"]["missing"] == serde_json::json!([4])

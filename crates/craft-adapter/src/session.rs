@@ -41,6 +41,7 @@ impl App {
         names
     }
     pub fn catalog(self) -> Result<Vec<CommandEntry>> {
+        let _lease = self.lease()?;
         let mut command = Command::new(self.cli());
         command.arg("commands");
         if self != App::Animation {
@@ -52,6 +53,35 @@ impl App {
             "Could not read the module catalog. Check the CLI installation."
         );
         Ok(serde_json::from_slice(&output.stdout)?)
+    }
+    /// The installer owns the exclusive module lease and needs to test
+    /// the newly linked executable before enabling normal launches.
+    pub fn health_check(self, cli: &Path, root: &Path) -> Result<usize> {
+        let mcp = Mcp::probe(self, cli, &root.canonicalize()?)?;
+        let mut session = Session {
+            app: self,
+            backend: Backend::Stdio(mcp),
+        };
+        let start = std::time::Instant::now();
+        let response = session.execute_with(Intent::Commands, &mut |_| {
+            ensure!(
+                start.elapsed() < std::time::Duration::from_secs(15),
+                "Module health check timed out."
+            );
+            Ok(())
+        })?;
+        let payload = response.to_string();
+        let known = self
+            .map()
+            .engine
+            .values()
+            .filter(|id| payload.contains(id.as_str()))
+            .count();
+        ensure!(
+            known > 0 && known == self.map().engine.len(),
+            "No compatible editor commands were returned."
+        );
+        Ok(known)
     }
     pub fn check_catalog(self) -> Result<()> {
         let catalog = self.catalog()?;
@@ -166,6 +196,7 @@ impl Session {
 }
 /// Read a video project in a new CLI process. This also catches bad paths and corrupt files.
 pub fn inspect_sequence(path: &Path) -> Result<Value> {
+    let _lease = App::Video.lease()?;
     let out = Command::new(App::Video.cli())
         .arg("--project")
         .arg(path)

@@ -210,7 +210,10 @@ impl Agent {
                                 })
                             });
                         for editor in ["video", "motion", "photo", "sound"] {
-                            if (editor == "motion" && !graphics) || (editor == "sound" && !sound) {
+                            if !self.servers.contains_key(editor)
+                                || (editor == "motion" && !graphics)
+                                || (editor == "sound" && !sound)
+                            {
                                 continue;
                             }
                             // The live bridge is already bound to the user's document.

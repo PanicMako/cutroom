@@ -36,6 +36,7 @@ impl Drop for Brain {
 }
 pub struct Loaded {
     pub project: Project,
+    pub required: Vec<craft_adapter::App>,
     pub library: Library,
     pub brain: Brain,
     pub brief: Brief,
@@ -53,6 +54,7 @@ pub enum Picker {
     Script,
 }
 pub enum Message {
+    Inventory(crate::modules::Inventory),
     Picked(Picker, Vec<PathBuf>),
     Agents(Vec<Detected>),
     Catalog(Vec<Entry>),
@@ -64,6 +66,7 @@ pub enum Message {
     Agent(Event),
     Approve(String, Sender<bool>),
     Storyboards(Vec<EditPlan>),
+    Documents(Vec<craft_adapter::App>),
     Previews,
     Exported(Report),
     Progress(render_farm::Event),
@@ -168,6 +171,7 @@ impl Bus {
                     .ok()
                     .and_then(|bytes| serde_json::from_slice(&bytes).ok());
                 bus.send(Message::Loaded(Box::new(Loaded {
+                    required: module_manager::required(&project.root),
                     project,
                     library,
                     brain,
@@ -372,6 +376,9 @@ impl EditTask {
                     false
                 },
             )?;
+        }
+        if matches!(self.action, Action::Preview | Action::Export) {
+            bus.send(Message::Documents(module_manager::required(&p.root)));
         }
         bus.send(match self.action {
             Action::Storyboard => Message::Storyboards(

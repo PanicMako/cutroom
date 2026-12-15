@@ -31,6 +31,7 @@ pub enum Transform {
 
 #[derive(Clone, Copy, Debug)]
 pub enum Intent<'a> {
+    Commands,
     New(&'a str),
     Open(&'a Path),
     Save(&'a Path),
@@ -195,6 +196,7 @@ impl Intent<'_> {
     pub(crate) fn encode(self, app: App) -> Result<(&'static str, Value)> {
         use Intent::*;
         let op = match self {
+            Commands => ("module.commands", json!({})),
             New(name) => (
                 "project.new",
                 match app {

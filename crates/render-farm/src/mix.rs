@@ -12,7 +12,7 @@ use std::{
 
 /// Procedural one-shots. The finite envelope is zero at both ends, so there
 /// is no seam when these are placed on a beat or mixed into a quiet passage.
-fn synthesize(path: &Path, kind: SoundKind) -> Result<()> {
+pub(crate) fn synthesize(path: &Path, kind: SoundKind) -> Result<f64> {
     let mut writer = hound::WavWriter::create(
         path,
         hound::WavSpec {
@@ -48,7 +48,7 @@ fn synthesize(path: &Path, kind: SoundKind) -> Result<()> {
         writer.write_sample((sample * fade * 25000.) as i16)?;
     }
     writer.finalize()?;
-    Ok(())
+    Ok(duration)
 }
 pub(crate) struct Bed {
     pub path: PathBuf,
@@ -61,6 +61,9 @@ pub(crate) fn build(
     plan: &EditPlan,
     queue: &Queue,
 ) -> Result<Option<Bed>> {
+    if !App::Sound.cli().is_file() {
+        return Ok(None);
+    }
     let dir = project.root.join("craft/sound").join(&plan.id);
     fs::create_dir_all(&dir)?;
     let track = plan.music.as_ref();

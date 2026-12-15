@@ -28,6 +28,7 @@ fn receive(reader: &mut impl BufRead) -> Result<Value> {
 
 pub struct Mcp {
     child: Child,
+    _lease: Option<std::fs::File>,
     input: ChildStdin,
     output: Receiver<Result<Value>>,
     next_id: u64,
@@ -60,7 +61,20 @@ impl Mcp {
         Self::start(app, args, Some(endpoint))
     }
     fn start(app: App, args: Vec<OsString>, endpoint: Option<&Endpoint>) -> Result<Self> {
-        let mut cmd = Command::new(app.cli());
+        let lease = app.lease()?;
+        Self::launch(&app.cli(), args, endpoint, app, Some(lease))
+    }
+    pub(crate) fn probe(app: App, cli: &Path, root: &Path) -> Result<Self> {
+        Self::launch(cli, app.headless_args(root), None, app, None)
+    }
+    fn launch(
+        cli: &Path,
+        args: Vec<OsString>,
+        endpoint: Option<&Endpoint>,
+        app: App,
+        lease: Option<std::fs::File>,
+    ) -> Result<Self> {
+        let mut cmd = Command::new(cli);
         cmd.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -85,6 +99,7 @@ impl Mcp {
         });
         let mut m = Self {
             child,
+            _lease: lease,
             input,
             output,
             next_id: 1,

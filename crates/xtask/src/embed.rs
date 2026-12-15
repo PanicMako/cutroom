@@ -50,6 +50,7 @@ pub fn check() -> Result<()> {
     println!("Checking a new local Video edit in {}", dir.display());
     ui::run(
         Command::new(ui::executable("shell"))
+            .env("CUTROOM_DATA_DIR", dir.join("profile"))
             .arg("--pro")
             .arg("--embed-check")
             .arg(&dir)

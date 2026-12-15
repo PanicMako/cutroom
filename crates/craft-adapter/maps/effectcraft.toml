@@ -15,3 +15,5 @@
 "ui.inspect" = "ui.inspect"
 "ui.screenshot" = "ui.screenshot"
 "ui.quit" = "app.quit"
+[tools]
+"module.commands" = "command_list"

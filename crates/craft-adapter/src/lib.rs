@@ -1,7 +1,8 @@
 //! The only boundary from the rest of the workspace to upstream applications.
 mod transport;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+pub mod installation;
+pub use installation::ModuleHome;
 pub use transport::{Control, Endpoint, Mcp};
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Deserialize, Serialize)]
@@ -32,23 +33,6 @@ impl App {
             Self::Vector => "vectorcraft",
             Self::Animation => "anicraft",
         }
-    }
-    pub fn desktop(self) -> PathBuf {
-        let exe = format!("{}{}", self.slug(), std::env::consts::EXE_SUFFIX);
-        if let Some(dir) = std::env::var_os("CUTROOM_MODULE_DIR") {
-            return PathBuf::from(dir).join(exe);
-        }
-        self.cli().with_file_name(exe)
-    }
-    pub fn cli(self) -> PathBuf {
-        let exe = format!("{}-cli{}", self.slug(), std::env::consts::EXE_SUFFIX);
-        if let Some(path) = std::env::var_os("CUTROOM_CLI_DIR") {
-            return PathBuf::from(path).join(exe);
-        }
-        let local = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../third_party/bin")
-            .join(&exe);
-        if local.is_file() { local } else { exe.into() }
     }
     pub fn headless_args(self, root: &std::path::Path) -> Vec<std::ffi::OsString> {
         let flags = match self {

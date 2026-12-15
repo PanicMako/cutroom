@@ -747,8 +747,15 @@ impl Studio {
                     self.player.compare = !compare;
                 }
                 if self.pro && ghost(ui, t, "Open in Video") {
-                    self.editors.seek = Some(self.player.time);
-                    self.persona = 1;
+                    if self.available.contains(&1) {
+                        self.editors.seek = Some(self.player.time);
+                        self.persona = 1;
+                        ui.ctx()
+                            .send_viewport_cmd(egui::ViewportCommand::Title(crate::title("Video")));
+                    } else {
+                        self.store.missing = vec![craft_adapter::App::Video];
+                        self.dialog = Some(crate::app::Dialog::Needs);
+                    }
                 }
             });
         });
@@ -925,6 +932,25 @@ impl Studio {
                 13.,
                 t.muted,
             ));
+            if !self.available.contains(&3) {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(label(
+                        "Video will save stills for the covers.",
+                        13.,
+                        t.muted,
+                    ));
+                    if ghost(ui, t, "Add Photo for editable covers") {
+                        self.require(&[craft_adapter::App::Photo]);
+                    }
+                });
+            }
+            if !self.available.contains(&4) {
+                ui.label(label(
+                    "Video will mix music and sound effects on the timeline.",
+                    13.,
+                    t.muted,
+                ));
+            }
         });
         if let Some(p) = &self.project {
             ui.add_space(10.);

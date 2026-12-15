@@ -195,7 +195,11 @@ fn reopen(project: &Project, o: &Output, plan: &EditPlan) -> Result<()> {
     );
     Ok(())
 }
-fn check_movie(project: &Project, lib: &Library, output: &Output) -> Result<(EditPlan, String)> {
+pub(crate) fn check_movie(
+    project: &Project,
+    lib: &Library,
+    output: &Output,
+) -> Result<(EditPlan, String)> {
     let plan: EditPlan = serde_json::from_slice(&fs::read(safe(&project.root, &output.plan)?)?)?;
     plan.validate(lib)?;
     ensure!(

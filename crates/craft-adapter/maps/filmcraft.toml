@@ -39,3 +39,5 @@
 "ui.key" = "ui.key"
 "ui.resize" = "ui.resize"
 "ui.quit" = "app.quit"
+[tools]
+"module.commands" = "command_list"

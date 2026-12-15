@@ -496,3 +496,16 @@ fn extras_create_save_reopen() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn health_checks_the_real_mcp_command_catalog_of_each_candidate() -> Result<()> {
+    let dir = tempdir()?;
+    for app in APPS {
+        let count = app
+            .health_check(&app.cli(), dir.path())
+            .with_context(|| format!("Probe {app:?}"))?;
+        eprintln!("{app:?} health verified {count} known commands");
+        assert!(count > 0);
+    }
+    Ok(())
+}

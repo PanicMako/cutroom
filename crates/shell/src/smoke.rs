@@ -28,6 +28,7 @@ impl egui::DroppedFile for DropPath {
 enum Step {
     Capture(&'static str),
     Click(&'static str),
+    Plus,
     Shortcut(Key),
     Probe(Check),
     Resize,
@@ -72,7 +73,18 @@ impl Smoke {
             Capture("photo"),
             Shortcut(Key::Num5),
             Capture("sound"),
+            Shortcut(Key::Num6),
+            Capture("vector"),
+            Shortcut(Key::Num7),
+            Capture("animation"),
             Shortcut(Key::Num1),
+            Plus,
+            Capture("modules"),
+            Click("Manage"),
+            Capture("manage"),
+            Click("Agents"),
+            Capture("agent-store"),
+            Click("Done"),
             Click("Simple"),
             Shortcut(Key::L),
             Capture("light"),
@@ -89,6 +101,18 @@ impl Smoke {
             Capture("export"),
             Click("Export movies"),
             Capture("finished"),
+            Click("Pro"),
+            Click("Review"),
+            Plus,
+            Click("Manage"),
+            Click("Disable"),
+            Click("Done"),
+            Capture("disabled"),
+            Click("Open in Video"),
+            Capture("needs"),
+            Click("Enable Video to edit the timeline"),
+            Click("Done"),
+            Capture("enabled"),
         ]);
         Self {
             dir,
@@ -106,6 +130,28 @@ impl Smoke {
             minimizing: None,
             minimized: false,
         }
+    }
+    pub fn defaults(dir: PathBuf, reopen: bool) -> Self {
+        use Step::*;
+        let mut test = Self::new(dir);
+        test.actions = if reopen {
+            VecDeque::from([
+                Capture("reopen"),
+                Click("Keep viewing"),
+                Click("Review"),
+                Capture("playback"),
+            ])
+        } else {
+            VecDeque::from([
+                Capture("first-run"),
+                Click("Done"),
+                Click("Pro"),
+                Capture("bundled"),
+                Shortcut(Key::Num3),
+                Capture("bundled-motion"),
+            ])
+        };
+        test
     }
     pub fn embed(dir: PathBuf) -> Self {
         use Check::*;
@@ -228,7 +274,7 @@ impl Smoke {
                 _ => return self.finish(ui.ctx(), studio, Some("Window capture failed".into())),
             }
         }
-        if !self.input.is_empty() || studio.busy.is_some() {
+        if !self.input.is_empty() || studio.busy.is_some() || !studio.store.ready {
             return;
         }
         if self.settling > 0 {
@@ -332,6 +378,14 @@ impl Smoke {
                         pos + egui::vec2(30., 17.),
                     ));
             }
+            Step::Plus => {
+                let Some(rect) = studio.store.plus else {
+                    return self.finish(ui.ctx(), studio, Some("Missing module button".into()));
+                };
+                for pressed in [true, false] {
+                    self.input.push_back(Input::Pointer(rect.center(), pressed));
+                }
+            }
             Step::Click(name) => {
                 let Some((_, bounds)) = labels(ui).into_iter().find(|(text, _)| text == name)
                 else {
@@ -352,7 +406,14 @@ impl Smoke {
             }
             Step::Drop => self.input.push_back(Input::Drop),
             Step::Capture(name) => {
-                if name == "review" && studio.player.frames.iter().any(Option::is_none) {
+                // A high refresh rate can fit several repaints inside egui's
+                // fade-in. Wait for the actual painted window to settle.
+                if self.changed.elapsed().as_secs_f32() < ui.style().animation_time + 0.08 {
+                    return;
+                }
+                if matches!(name, "review" | "playback")
+                    && studio.player.frames.iter().any(Option::is_none)
+                {
                     return;
                 }
                 let labels = labels(ui)
@@ -360,7 +421,7 @@ impl Smoke {
                     .map(|(text, r)| json!({"text":text,"rect":[r.min.x,r.min.y,r.max.x,r.max.y]}))
                     .collect::<Vec<_>>();
                 self.shots.insert(name.into(),json!({
-                    "labels":labels,"tab":studio.persona,"pro":studio.pro,"step":studio.step,"light":studio.t.light,
+                    "labels":labels,"available":studio.available,"tab":studio.persona,"pro":studio.pro,"step":studio.step,"light":studio.t.light,
                     "media":studio.lib.media.len(),"missing":studio.lib.missing().map(|l|l.number).collect::<Vec<_>>(),
                     "plans":studio.plans.len(),"approved":studio.approved,"exported":studio.report.is_some(),
                     "scale":ui.ctx().pixels_per_point()

@@ -76,6 +76,30 @@ pub(crate) fn cover(
         .join(format!("craft/photo/cover-{}.psd", i + 1));
     let still = doc.with_extension("png");
     frame(project, &output.film, at, &still, queue)?;
+    if !App::Photo.cli().is_file() {
+        // A default installation can still deliver a clean still from Video.
+        // Keep the original frame so adding Photo later can produce a PSD.
+        let source = Pixmap::load_png(&still)?;
+        let mut image = Pixmap::new(1280, 720).context("Close an unused project and retry.")?;
+        let scale = (1280. / source.width() as f32).max(720. / source.height() as f32);
+        let transform = Matrix::from_scale(scale, scale).post_translate(
+            (1280. - source.width() as f32 * scale) * 0.5,
+            (720. - source.height() as f32 * scale) * 0.5,
+        );
+        image.draw_pixmap(
+            0,
+            0,
+            source.as_ref(),
+            &tiny_skia::PixmapPaint {
+                quality: tiny_skia::FilterQuality::Bicubic,
+                ..Default::default()
+            },
+            transform,
+            None,
+        );
+        image.save_png(project.root.join(&path))?;
+        return Ok(path);
+    }
     let design = doc.with_extension("overlay.png");
     background(&design, i)?;
     let mut photo = Session::headless(App::Photo, &project.root)?;

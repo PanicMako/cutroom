@@ -202,6 +202,7 @@ fn supervise(
     minimized: &AtomicBool,
     wake: &(impl Fn() + Sync),
 ) -> Result<()> {
+    let _lease = request.app.lease()?;
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
         .local_addr()?
         .port();

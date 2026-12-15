@@ -53,3 +53,9 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.xtask]
 opt-level = 2
+
+# Verify large local release archives at interactive speed in xtask.
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.zstd-sys]
+opt-level = 2
