@@ -12,3 +12,5 @@ render-farm.workspace = true
 planner.workspace = true
 media-brain.workspace = true
 serde_json.workspace = true
+acp-client.workspace = true
+mcp-hub.workspace = true

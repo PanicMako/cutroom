@@ -1,0 +1,417 @@
+use crate::{ACP_VERSION, Agent};
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Server {
+    pub name: String,
+    pub command: PathBuf,
+    pub args: Vec<String>,
+    pub env: Vec<Variable>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Variable {
+    pub name: String,
+    pub value: String,
+}
+impl Server {
+    pub fn stdio(name: &str, command: PathBuf, args: Vec<String>) -> Self {
+        Self {
+            name: name.into(),
+            command,
+            args,
+            env: vec![],
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    Connected(String),
+    Message(String),
+    Tool { title: String, status: String },
+    Permission { title: String, kind: String },
+    Finished(String),
+}
+#[derive(Default, Clone)]
+pub struct Stop {
+    cancel: Arc<AtomicBool>,
+    pause: Arc<AtomicBool>,
+}
+impl Stop {
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+    pub fn pause(&self, paused: bool) {
+        self.pause.store(paused, Ordering::Release);
+    }
+    pub fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Acquire)
+    }
+    pub fn paused(&self) -> bool {
+        self.pause.load(Ordering::Acquire)
+    }
+}
+#[derive(Debug, Default, Copy, Clone)]
+pub enum Version {
+    #[default]
+    V1,
+    #[cfg(feature = "draft-v2")]
+    DraftV2,
+}
+impl Version {
+    fn number(self) -> u32 {
+        match self {
+            Self::V1 => ACP_VERSION,
+            #[cfg(feature = "draft-v2")]
+            Self::DraftV2 => 2,
+        }
+    }
+}
+
+pub struct Task<'a> {
+    pub project: &'a Path,
+    pub agent: &'a Agent,
+    pub servers: &'a [Server],
+    pub prompt: &'a str,
+}
+#[derive(Clone, Default)]
+pub struct Manager {
+    pub stop: Stop,
+    pub version: Version,
+}
+#[derive(Debug, PartialEq, Eq)]
+pub struct Completed {
+    pub stop_reason: String,
+    pub calls: usize,
+}
+struct Process {
+    child: Child,
+    input: ChildStdin,
+    output: Receiver<Result<Value>>,
+    calls: usize,
+}
+impl Drop for Process {
+    fn drop(&mut self) {
+        // Each agent has a private process group containing its stdio servers.
+        // Never signal a shared terminal or an unrelated session.
+        #[cfg(unix)]
+        {
+            let id = self.child.id();
+            if id > 1 && id < i32::MAX as u32 {
+                // SAFETY: this is our unreaped child, started as its own process group.
+                unsafe {
+                    libc::kill(-(id as i32), libc::SIGTERM);
+                }
+            }
+        }
+        #[cfg(windows)]
+        {
+            let _ = Command::new("taskkill")
+                .args(["/T", "/F", "/PID", &self.child.id().to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+pub fn read_message(reader: &mut impl BufRead) -> Result<Value> {
+    let mut bytes = Vec::new();
+    reader
+        .take(16 * 1024 * 1024)
+        .read_until(b'\n', &mut bytes)?;
+    ensure!(
+        bytes.last() == Some(&b'\n'),
+        "Agent disconnected or sent a message too large to read."
+    );
+    Ok(serde_json::from_slice(&bytes)?)
+}
+pub fn write_message(writer: &mut impl Write, msg: &Value) -> Result<()> {
+    serde_json::to_writer(&mut *writer, msg)?;
+    writer.write_all(b"\n")?;
+    writer.flush()?;
+    Ok(())
+}
+impl Process {
+    fn launch(agent: &Agent, cwd: &Path) -> Result<Self> {
+        let mut cmd = Command::new(&agent.command);
+        cmd.current_dir(cwd)
+            .args(&agent.args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+        let mut child = cmd
+            .spawn()
+            .context("Could not launch the agent. Install its ACP adapter and sign in.")?;
+        let input = child.stdin.take().unwrap();
+        let mut reader = BufReader::new(child.stdout.take().unwrap());
+        let (tx, output) = mpsc::sync_channel(32);
+        thread::spawn(move || {
+            loop {
+                let msg = read_message(&mut reader);
+                let invalid = msg.is_err();
+                if tx.send(msg).is_err() || invalid {
+                    break;
+                }
+            }
+        });
+        Ok(Self {
+            child,
+            input,
+            output,
+            calls: 0,
+        })
+    }
+    fn exchange(
+        &mut self,
+        request: Value,
+        stop: &Stop,
+        notify: &mut impl FnMut(Event) -> bool,
+        allowed: &[Server],
+    ) -> Result<Value> {
+        let id = &request["id"];
+        let session = &request["params"]["sessionId"];
+        write_message(&mut self.input, &request)?;
+        let mut last = Instant::now();
+        let limit = if request["method"] == "session/prompt" {
+            Duration::from_secs(60 * 60)
+        } else {
+            Duration::from_secs(120)
+        };
+        loop {
+            if stop.cancelled() {
+                if !session.is_null() {
+                    let _ = write_message(
+                        &mut self.input,
+                        &json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session}}),
+                    );
+                }
+                bail!("Agent task stopped. Your saved edits are still available.")
+            }
+            if stop.paused() {
+                thread::park_timeout(Duration::from_millis(80));
+                last = Instant::now();
+                continue;
+            }
+            ensure!(
+                last.elapsed() < limit,
+                "The agent stopped responding. Restart the session and retry."
+            );
+            let message = match self.output.recv_timeout(Duration::from_millis(100)) {
+                Ok(v) => v?,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(_) => bail!("Agent disconnected. Restart the session."),
+            };
+            last = Instant::now();
+            if &message["id"] == id && message.get("method").is_none() {
+                if let Some(err) = message.get("error") {
+                    let code = err["code"].as_i64().unwrap_or_default();
+                    if code == -32000 || code == -32001 {
+                        bail!("The agent needs attention. Sign in with its CLI and retry.");
+                    }
+                    bail!(
+                        "The agent declined this request (ACP {code}). Check its configuration and retry."
+                    );
+                }
+                return message
+                    .get("result")
+                    .cloned()
+                    .context("The agent returned no result. Retry the task.");
+            }
+            let params = &message["params"];
+            let same = session.is_null() || session == &params["sessionId"];
+            match message["method"].as_str() {
+                Some("session/update") if same => {
+                    let u = &params["update"];
+                    let event = match u["sessionUpdate"].as_str() {
+                        Some("agent_message_chunk") if u["content"]["type"] == "text" => {
+                            Some(Event::Message(
+                                u["content"]["text"].as_str().unwrap_or_default().into(),
+                            ))
+                        }
+                        Some("tool_call" | "tool_call_update") => {
+                            if u["sessionUpdate"] == "tool_call" {
+                                self.calls += 1;
+                            }
+                            Some(Event::Tool {
+                                title: u["title"].as_str().unwrap_or("Working").into(),
+                                status: u["status"].as_str().unwrap_or("in_progress").into(),
+                            })
+                        }
+                        _ => None,
+                    };
+                    if let Some(event) = event {
+                        notify(event);
+                    }
+                }
+                Some("session/request_permission") if !session.is_null() && same => {
+                    let decision = permission(params, allowed, notify);
+                    write_message(
+                        &mut self.input,
+                        &json!({"jsonrpc":"2.0","id":message["id"],"result":{"outcome":decision}}),
+                    )?;
+                }
+                _ if message.get("id").is_some() => {
+                    write_message(
+                        &mut self.input,
+                        &json!({"jsonrpc":"2.0","id":message["id"],"error":{"code":-32601,"message":"Use the project MCP tools."}}),
+                    )?;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+fn permission(params: &Value, servers: &[Server], notify: &mut impl FnMut(Event) -> bool) -> Value {
+    let call = &params["toolCall"];
+    let title = call["title"].as_str().unwrap_or("Agent action");
+    let kind = call["kind"].as_str().unwrap_or("other");
+    let tool = call["_meta"]["toolName"].as_str().unwrap_or(title);
+    let scoped = servers.iter().any(|s| {
+        tool.strip_prefix(&format!("mcp__{}__", s.name))
+            .is_some_and(|v| {
+                !v.is_empty()
+                    && v.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+            })
+    });
+    let allowed = scoped && !matches!(kind, "delete" | "execute" | "move")
+        || notify(Event::Permission {
+            title: title.into(),
+            kind: kind.into(),
+        });
+    let wanted = if allowed { "allow_once" } else { "reject_once" };
+    if let Some(choice) = params["options"]
+        .as_array()
+        .and_then(|o| o.iter().find(|o| o["kind"] == wanted))
+    {
+        json!({"outcome":"selected","optionId":choice["optionId"]})
+    } else {
+        json!({"outcome":"cancelled"})
+    }
+}
+impl Manager {
+    pub fn run(&self, task: Task<'_>, mut notify: impl FnMut(Event) -> bool) -> Result<Completed> {
+        ensure!(
+            !task.servers.is_empty()
+                && task
+                    .servers
+                    .iter()
+                    .all(|s| s.command.is_absolute() && s.env.is_empty()),
+            "Configure the project's local tool servers."
+        );
+        let cwd = task.project.canonicalize()?;
+        let mut agent = Process::launch(task.agent, &cwd)?;
+        let version = self.version.number();
+        let init=agent.exchange(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":version,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":project::BRAND.name,"version":env!("CARGO_PKG_VERSION")}}}),&self.stop,&mut notify,task.servers)?;
+        ensure!(
+            init["protocolVersion"] == version,
+            "Install an agent that supports this ACP version."
+        );
+        notify(Event::Connected(task.agent.name.clone()));
+        let new=agent.exchange(json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":cwd,"mcpServers":task.servers}}),&self.stop,&mut notify,task.servers)?;
+        let id = new["sessionId"]
+            .as_str()
+            .context("The agent could not start a session. Check its login.")?;
+        let response=agent.exchange(json!({"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":id,"prompt":[{"type":"text","text":task.prompt}]}}),&self.stop,&mut notify,task.servers)?;
+        let reason = response["stopReason"]
+            .as_str()
+            .context("Agent session ended unexpectedly.")?
+            .to_owned();
+        notify(Event::Finished(reason.clone()));
+        ensure!(
+            reason == "end_turn",
+            "The agent stopped early. Review the storyboard and resume."
+        );
+        Ok(Completed {
+            stop_reason: reason,
+            calls: agent.calls,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn permissions_are_session_scoped_and_never_allow_permanently() {
+        let servers = vec![Server::stdio(
+            "cutroom-project",
+            "/local/mcp".into(),
+            vec![],
+        )];
+        let check = |name: &str, kind: &str, allow: bool| {
+            let params = json!({"toolCall":{"title":name,"kind":kind},"options":[{"kind":"allow_always","optionId":"permanent"},{"kind":"reject_once","optionId":"deny"},{"kind":"allow_once","optionId":"once"}]});
+            permission(&params, &servers, &mut |_| allow)
+        };
+        assert_eq!(
+            check("mcp__cutroom-project__write_plan", "edit", false)["optionId"],
+            "once"
+        );
+        for name in [
+            "file.replace",
+            "mcp__another__write_plan",
+            "Terminal",
+            "mcp__cutroom-project__file/delete",
+        ] {
+            assert_eq!(check(name, "edit", false)["optionId"], "deny");
+        }
+        assert_eq!(
+            check("mcp__cutroom-project__write_plan", "delete", false)["optionId"],
+            "deny"
+        );
+        assert_eq!(
+            check("Review external action", "move", true)["optionId"],
+            "once"
+        );
+        assert_eq!(
+            permission(&json!({"options":[]}), &servers, &mut |_| true)["outcome"],
+            "cancelled"
+        );
+    }
+    #[test]
+    fn transport_preserves_message_boundaries_and_rejects_truncation() -> Result<()> {
+        let mut data = vec![];
+        for s in ["first\nnext", "Δ"] {
+            write_message(&mut data, &json!({"value":s}))?;
+        }
+        let mut input = &data[..];
+        assert_eq!(read_message(&mut input)?["value"], "first\nnext");
+        assert_eq!(read_message(&mut input)?["value"], "Δ");
+        assert!(read_message(&mut &b"{\"a\":1}"[..]).is_err());
+        Ok(())
+    }
+    #[test]
+    fn stopping_one_task_leaves_the_next_usable() {
+        let manager = Manager::default();
+        let stop = manager.stop.clone();
+        stop.pause(true);
+        assert!(manager.stop.paused());
+        stop.cancel();
+        assert!(manager.stop.cancelled());
+        assert!(!Manager::default().stop.cancelled());
+        assert_eq!(manager.version.number(), 1);
+        #[cfg(feature = "draft-v2")]
+        assert_eq!(Version::DraftV2.number(), 2);
+    }
+}

@@ -41,3 +41,38 @@ agent the user already has.
 ## mock-agent
 A deterministic ACP agent (Rust) that answers the prompts above by calling the rule-based
 planner and the same MCP tools. It's used by `just e2e` and in CI.
+
+## Running the client
+
+Build the workspace first so the chosen client can find its sibling `cutroom-mcp`
+and `mock-agent` executables. The shell and CLI launch a new ACP process for each task.
+The CLI defaults to the offline rule planner. Pass `--agent mock` for the offline ACP peer,
+`--agent auto` to select a real detected agent, or a specific CLI ID. Auto selection
+prefers a signed-in Codex CLI, then a signed-in Claude CLI, then a detected adapter
+without a separate login probe. External agents are an explicit choice. Their providers
+can receive text returned by the tools. No source media is attached to the prompt.
+
+Run `cargo run -p acp-client --example discovery` to check availability without a prompt.
+The platform's application data directory contains `agents/registry.json`, which can
+be used offline and is refreshed daily. The signed-in CLI remains responsible for
+authentication. The adapter installer prefers a checksummed platform package. It also
+supports versioned registry npm distributions and uvx launch commands. Executables
+on PATH or in the application data folder's `agents/custom.json` can be used directly.
+The latter accepts an array of `id`, `name`, `command`, `args` objects. Only provide
+public launch options. Keep credentials in the agent's own login system.
+
+Seven stdio server specifications are passed to the session. Each is an invocation
+of the hub restricted to one tool namespace and the canonical project directory.
+The editor servers proxy a subset of the adapter intents, with version IDs in place
+of arbitrary local paths. They expose no raw command dispatcher. Direct ACP file and
+terminal capabilities are disabled. Permission requests outside the scoped operations
+default to rejection in batch mode. The desktop can approve a request once. These
+restrictions govern requests through the client. An independently installed agent
+is a local executable and requires the same trust as running that CLI directly.
+
+The default protocol version is 1. The optional `draft-v2` feature adds experimental
+version negotiation. Only v1 has been exercised end to end. The scriptable acceptance
+workflow checks the history written by the MCP servers as well as the artifacts.
+The real agent authors the rationales, directs the planning and render calls, and uses
+the same validated deterministic candidate generator as the offline planner. More
+detailed edits use `get_plan`, `validate_plan` and `write_plan`.

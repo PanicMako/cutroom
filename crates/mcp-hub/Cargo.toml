@@ -5,3 +5,19 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+acp-client.workspace = true
+project.workspace = true
+media-brain.workspace = true
+planner.workspace = true
+style-lib.workspace = true
+render-farm.workspace = true
+craft-adapter.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+tempfile.workspace = true
+
+[[bin]]
+name = "cutroom-mcp"
+path = "src/main.rs"

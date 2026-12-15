@@ -16,3 +16,10 @@ fn rejects_ambiguous_tool_names() {
         assert_eq!(server_for(name), None)
     }
 }
+
+mod hub;
+mod process;
+mod tools;
+pub use hub::Hub;
+pub use process::{Action, SessionRequest, run_task, servers, sibling};
+pub use tools::{capabilities, craft_name};

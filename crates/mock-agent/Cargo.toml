@@ -5,3 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+serde_json.workspace = true
+serde.workspace = true
+anyhow.workspace = true
+acp-client.workspace = true

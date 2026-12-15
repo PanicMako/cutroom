@@ -7,9 +7,11 @@ lint:
 fixtures:
     cargo run -p xtask -- make-fixtures
 e2e: fixtures
+    cargo build --release -p mcp-hub -p mock-agent
     cargo run --release -p cutroom-cli -- run --in fixtures/launch-demo --versions 5 --agent mock --out out/e2e
     cargo run -p xtask -- verify-outputs out/e2e
 e2e-real-agent: fixtures
+    cargo build --release -p mcp-hub
     cargo run --release -p cutroom-cli -- run --in fixtures/launch-demo --versions 5 --agent auto --out out/e2e-real
     cargo run -p xtask -- verify-outputs out/e2e-real
 e2e-full: fixtures

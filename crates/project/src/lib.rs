@@ -93,6 +93,55 @@ impl Project {
     }
 }
 
+/// Reject path traversal and existing symlinks before any agent-controlled IO.
+/// Every caller supplies a path relative to this project's canonical root.
+impl Project {
+    pub fn scoped(&self, relative: &Path) -> Result<PathBuf> {
+        let mut path = self.root.clone();
+        ensure!(
+            !relative.as_os_str().is_empty(),
+            "Specify a file inside the project."
+        );
+        for part in relative.components() {
+            let std::path::Component::Normal(name) = part else {
+                anyhow::bail!("Choose a file inside this project.")
+            };
+            path.push(name);
+            if let Ok(info) = fs::symlink_metadata(&path) {
+                ensure!(
+                    !info.is_symlink() && path.canonicalize()?.starts_with(&self.root),
+                    "This link leaves the project. Choose a local file."
+                );
+            }
+        }
+        Ok(path)
+    }
+    pub fn record(&self, actor: &str, action: &str, detail: serde_json::Value) -> Result<()> {
+        use std::{
+            io::Write,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+        let mut file = fs::OpenOptions::new()
+            .read(true)
+            .append(true)
+            .open(self.scoped(Path::new("history.jsonl"))?)?;
+        file.lock()?;
+        let entry = serde_json::json!({"time_ms":SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),"actor":actor,"action":action,"detail":detail});
+        writeln!(file, "{entry}")?;
+        file.sync_data()?;
+        Ok(())
+    }
+    pub fn history(&self) -> Result<Vec<serde_json::Value>> {
+        let path = self.scoped(Path::new("history.jsonl"))?;
+        let file = fs::File::open(&path)?;
+        file.lock_shared()?;
+        std::io::read_to_string(&file)?
+            .lines()
+            .map(|l| Ok(serde_json::from_str(l)?))
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
