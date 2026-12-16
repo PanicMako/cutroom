@@ -112,6 +112,7 @@ impl Command {
             Toggle => "Cmd+Shift+A",
             Keys => "Cmd+/",
             Modules => "Cmd+Shift+M",
+            Minimize => "Cmd+M",
             _ => "",
         }
     }

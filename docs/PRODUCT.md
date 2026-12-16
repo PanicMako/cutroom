@@ -15,6 +15,8 @@ editor workspaces share the same rail, with the add control at its end. The
 active segment uses a solid accent. Cmd/Ctrl+1…9 follows the workspace order.
 The document name, version tabs and unsaved indicator sit beside the switcher.
 The agent picker, Appearance, panel control and Export stay at the right.
+Use the yellow window button on macOS, Cmd/Ctrl+M or **Menu → Window → Minimize**
+to put the whole studio away. Rendering and indexing continue in the background.
 
 ### Context row
 

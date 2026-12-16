@@ -47,7 +47,9 @@ enum Step {
     Retired,
     Resize,
     Size(u16, u16),
-    Minimize,
+    Minimize {
+        shortcut: bool,
+    },
     Move,
     QuitRequest,
     Drop,
@@ -654,7 +656,8 @@ impl Smoke {
             Resize,
             Probe(Resized),
             Capture("resized"),
-            Minimize,
+            Minimize { shortcut: false },
+            Minimize { shortcut: true },
             Capture("unminimized"),
             Shortcut(Key::Num1),
             Probe(Hidden),
@@ -1034,7 +1037,7 @@ impl Smoke {
                     Ok(true) => eprintln!("Video check {step:?} passed."),
                 }
             }
-            Step::Minimize => {
+            Step::Minimize { shortcut } => {
                 if let Some(rx) = &self.minimizing {
                     match rx.try_recv() {
                         Ok(true) => {
@@ -1058,8 +1061,15 @@ impl Smoke {
                     let (tx, rx) = mpsc::channel();
                     self.minimizing = Some(rx);
                     let ctx = ui.ctx().clone();
+                    if shortcut {
+                        for pressed in [true, false] {
+                            self.input.push_back(Input::Key(Key::M, pressed));
+                        }
+                    }
                     std::thread::spawn(move || {
-                        host.set_minimized(true);
+                        if !shortcut {
+                            host.set_minimized(true);
+                        }
                         let start = Instant::now();
                         let hidden = loop {
                             if host.is_minimized() == Some(true)
@@ -1093,7 +1103,9 @@ impl Smoke {
                     }
                     return;
                 }
-                eprintln!("Video minimized and restored with the shell.");
+                eprintln!("Video minimized and restored with the shell (shortcut: {shortcut}).");
+                // Run both the native title-bar action and the keyboard route.
+                self.minimized = shortcut;
             }
             Step::Size(w, h) => {
                 ui.ctx()

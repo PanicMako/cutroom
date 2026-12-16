@@ -51,6 +51,7 @@ fn quick_shortcuts_remember_the_modifiers_at_key_down() {
         let mut input = RawInput::default();
         for (key, shift) in [
             (Key::O, false),
+            (Key::M, false),
             (Key::Num2, false),
             (Key::Z, true),
             (Key::Comma, false),
@@ -81,7 +82,7 @@ fn quick_shortcuts_remember_the_modifiers_at_key_down() {
         let mut frame = context.run_ui(input, |ui| {
             let ctx = ui.ctx();
             assert_eq!(ctx.input(|i| i.modifiers), Modifiers::NONE);
-            for key in [Key::O, Key::Num2, Key::Comma] {
+            for key in [Key::O, Key::M, Key::Num2, Key::Comma] {
                 assert!(shortcut(ctx, key, false));
             }
             for key in [Key::Z, Key::L] {
@@ -958,6 +959,11 @@ impl Studio {
         }
     }
     fn input(&mut self, ctx: &Context) {
+        // A running job or an in-app modal must never trap the host window.
+        if shortcut(ctx, Key::M, false) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            return;
+        }
         if (ctx.input(|i| i.viewport().close_requested()) || shortcut(ctx, Key::Q, false))
             && !self.editors.exit_confirmed
         {

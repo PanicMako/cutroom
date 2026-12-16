@@ -120,9 +120,13 @@ impl Editors {
                 self.origin = [p.x, p.y];
             }
             self.focused = window.has_focus();
-            self.minimized = window.is_minimized() == Some(true)
-                || window.is_visible() == Some(false)
-                || ctx.input(|i| i.viewport().minimized == Some(true));
+            // On macOS egui-winit updates its cached minimized field for a
+            // viewport command, but not for a restore from the Dock. Prefer
+            // the native answer so a restored editor resumes painting.
+            self.minimized = window.is_visible() == Some(false)
+                || window
+                    .is_minimized()
+                    .unwrap_or_else(|| ctx.input(|i| i.viewport().minimized == Some(true)));
             if self.minimized {
                 self.hide_except(0);
             }

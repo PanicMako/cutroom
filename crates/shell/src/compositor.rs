@@ -88,7 +88,8 @@ fn reserved(key: Key, modifiers: egui::Modifiers) -> bool {
                 | Key::Slash
                 | Key::Comma
                 | Key::Q
-        ) || (modifiers.shift && matches!(key, Key::L | Key::O | Key::A | Key::E | Key::M)))
+                | Key::M
+        ) || (modifiers.shift && matches!(key, Key::L | Key::O | Key::A | Key::E)))
 }
 
 impl Routing {
@@ -457,6 +458,15 @@ mod tests {
             pressed,
             modifiers: Modifiers::NONE,
         }
+    }
+    #[test]
+    fn minimize_is_always_routed_to_the_shell() {
+        for modifiers in [Modifiers::COMMAND, Modifiers::CTRL] {
+            assert!(reserved(Key::M, modifiers));
+            assert!(reserved(Key::M, modifiers | Modifiers::SHIFT));
+            assert!(!reserved(Key::M, modifiers | Modifiers::ALT));
+        }
+        assert!(!reserved(Key::M, Modifiers::NONE));
     }
     #[test]
     fn pointer_capture_and_shortcut_scope() {
