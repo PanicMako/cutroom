@@ -1,6 +1,7 @@
 """Exercise release layouts and integrity checks without certificates or a remote repository."""
 import importlib
 import io
+import json
 import os
 from pathlib import Path
 import stat
@@ -18,7 +19,7 @@ import package_offline
 import publish
 from releases import APP, ARCHIVES, MATRIX, TARGETS, VERSION, desktop_matrix, filename, pins, sha256
 import signing
-from verify_package import clean_env
+from verify_package import clean_env, verify_fallback_covers
 import windows_llvm
 
 fetch_cli = importlib.import_module("fetch-cli")
@@ -30,6 +31,50 @@ class DistributionTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(prefix="studio build ")
         self.addCleanup(tmp.cleanup)
         self.stage = Path(tmp.name)
+
+    def test_base_package_requires_distinct_decodable_covers_and_registered_originals(self):
+        covers = [f"renders/final/thumbnail-{i}.png" for i in range(1, 4)]
+        originals = [f"craft/photo/cover-{i}.png" for i in range(1, 4)]
+        assets = self.stage / "assets.json"
+        rows = [dict(path=name, source="Demo", license="CC0") for name in covers + originals]
+        for row in rows:
+            path = self.stage / row["path"]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"\x89PNG\r\n\x1a\n" + path.name.encode())
+
+        def probe(tool, *args, capture):
+            self.assertEqual(tool, "ffprobe")
+            self.assertTrue(capture)
+            self.assertIn("-count_frames", args)
+            size = (1920, 1080) if args[-1].parent.name == "photo" else (1280, 720)
+            track = dict(codec_name="png", width=size[0], height=size[1], nb_read_frames="1")
+            return json.dumps({"streams": [dict(track, **override)]})
+
+        override = {}
+        assets.write_text(json.dumps(rows))
+        verify_fallback_covers(self.stage, covers, probe)
+        with self.assertRaisesRegex(ValueError, "numbered"):
+            verify_fallback_covers(self.stage, covers[:2] + [covers[0]], probe)
+        for key in ("source", "license"):
+            for row in rows:
+                assets.write_text(json.dumps([dict(item, **{key: " "}) if item == row else item for item in rows]))
+                with self.assertRaisesRegex(ValueError, "source or license"):
+                    verify_fallback_covers(self.stage, covers, probe)
+        assets.write_text(json.dumps(rows))
+        for override in [{"width": 720}, {"height": 1280}, {"nb_read_frames": "0"}, {"codec_name": "mjpeg"}]:
+            with self.assertRaisesRegex(ValueError, "Invalid demo"):
+                verify_fallback_covers(self.stage, covers, probe)
+        override = {}
+        for paths in [covers, originals]:
+            last = self.stage / paths[-1]
+            before = last.read_bytes()
+            last.write_bytes((self.stage / paths[0]).read_bytes())
+            with self.assertRaisesRegex(ValueError, "Duplicate"):
+                verify_fallback_covers(self.stage, covers, probe)
+            last.write_bytes(b"truncated")
+            with self.assertRaisesRegex(ValueError, "not a PNG"):
+                verify_fallback_covers(self.stage, covers, probe)
+            last.write_bytes(before)
 
     def test_manual_desktop_build_always_has_all_editors_and_never_requires_a_publisher(self):
         for requested in [*TARGETS, "all"]:

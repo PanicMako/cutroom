@@ -26,6 +26,35 @@ def clean_env(folder):
     return env
 
 
+def verify_fallback_covers(project, thumbnails, run):
+    """The two-editor demo delivers three stills and preserves each original frame."""
+    assets = json.loads((project / "assets.json").read_text(encoding="utf-8"))
+    registered = {Path(row["path"]) for row in assets
+                  if all(isinstance(row.get(k), str) and row[k].strip() for k in ("source", "license"))}
+    expected = [Path(f"renders/final/thumbnail-{i}.png") for i in range(1, 4)]
+    if [Path(name) for name in thumbnails] != expected:
+        raise ValueError("Expected three numbered PNG covers")
+    digests = set()
+    for i, image in enumerate(expected, 1):
+        original = Path(f"craft/photo/cover-{i}.png")
+        for relative, size in [(image, (1280, 720)), (original, (1920, 1080))]:
+            if relative not in registered:
+                raise ValueError(f"Missing cover source or license for {relative}")
+            path = project / relative
+            if not path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"):
+                raise ValueError("The fallback cover is not a PNG")
+            stream, = json.loads(run("ffprobe", "-v", "error", "-of", "json", "-count_frames",
+                                     "-show_entries", "stream=codec_name,width,height,nb_read_frames",
+                                     path, capture=True))["streams"]
+            if (stream["codec_name"] != "png" or stream.get("nb_read_frames") != "1"
+                    or (stream["width"], stream["height"]) != size):
+                raise ValueError(f"Invalid demo cover or original frame at {relative}")
+            digest = sha256(path)
+            if digest in digests:
+                raise ValueError(f"Duplicate demo cover or original frame at {relative}")
+            digests.add(digest)
+
+
 def verify(content, native=False):
     content = content.resolve()
     resource = content / "Resources"
@@ -174,9 +203,7 @@ def verify(content, native=False):
         raise ValueError("The installed CLI did not complete every stage through ACP")
     if report["agent"] != "acceptance-peer" or report["versions"] != 1 or len(pack["thumbnails"]) != 3:
         raise ValueError("Incomplete demo export")
-    for image in pack["thumbnails"]:
-        if not (project / image).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"):
-            raise ValueError("The fallback cover is not a PNG")
+    verify_fallback_covers(project, pack["thumbnails"], run)
     for name, expected in [("masters", (1920, 1080)), ("previews", (640, 360))]:
         output, = pack[name]
         tracks = json.loads(run("ffprobe", "-v", "error", "-of", "json", "-count_frames",
@@ -188,7 +215,8 @@ def verify(content, native=False):
                 or int(audio["nb_read_frames"]) < 1 or not (project / output["film"]).is_file()
                 or "-->" not in (project / output["srt"]).read_text(encoding="utf-8")):
             raise ValueError("Invalid timeline, captions or media in the packaged export")
-    print("Installed demo · 360 frames in both renders, H.264, AAC, captions, three PNGs and editor projects.")
+    print("Installed demo · 360 frames in both renders, H.264, AAC, captions, three distinct PNGs, "
+          "registered source frames and editor projects.")
     return project
 
 

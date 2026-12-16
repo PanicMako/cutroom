@@ -26,10 +26,12 @@ an original effect has its own license.
   Video applies dialogue-driven ducking and delivery loudness normalization.
 - `craft/film/` contains distinct preview and master timelines with separate voice, music,
   picture, graphic, logo and caption tracks. Preview jobs finish before the master pass.
-- `craft/photo/` holds the selected timeline frames, overlay art and layered PSD covers.
+- `craft/photo/` keeps the selected timeline frames. Video and Motion alone deliver flat
+  PNG covers. Install Photo from **+ → Editors** before exporting for overlay art,
+  editable text and layered PSDs. After adding Photo, export again to create those documents.
 - `renders/final/` contains H.264/AAC movies, SRT, WebVTT and 1280 × 720 PNG covers.
 - `cargo xtask verify-outputs out/e2e` is an acceptance check for the prescribed five-story
-  launch shoot. It expects a complete set of five strategies and three covers. It opens
+  launch shoot. It requires Photo, five strategies and three editable covers. It opens
   each editor timeline in a new process, checks media status and caption round trips,
   measures decoded frames, pacing and integrated loudness, and correlates the dialogue
   waveform with the source cuts to measure caption drift. Its 2 kHz comparison grid
