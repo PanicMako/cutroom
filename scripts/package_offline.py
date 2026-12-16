@@ -6,7 +6,8 @@ import subprocess
 import sys
 import tempfile
 
-from releases import CARGO, DIST, ROOT
+from releases import APP, CARGO, DIST, ROOT
+from verify_package import verify
 
 PUBLISHER_ENV = frozenset({
     "INDEX_SIGNING_KEY", "CUTROOM_INDEX_URL", "CUTROOM_INDEX_PUBLIC_KEY",
@@ -16,7 +17,7 @@ PUBLISHER_ENV = frozenset({
 })
 
 
-def build(snapshot, native, stage=None):
+def build(snapshot, native, stage=None, separate=False):
     # This channel belongs only to this copy. Never replace the checked-in
     # catalog or copy a release signing key into a local build.
     env = {k: v for k, v in os.environ.items() if k.upper() not in PUBLISHER_ENV}
@@ -32,10 +33,28 @@ def build(snapshot, native, stage=None):
         # No compiler, editor build or snapshot receives platform credentials.
         args = [xtask, "stage-shell", stage, "--offline-catalog", snapshot]
     else:
-        args = [sys.executable, "scripts/package.py", "--offline-catalog", snapshot]
+        args = [sys.executable, "scripts/package.py"]
+        if not separate:
+            args.extend(["--offline-catalog", snapshot])
         if native:
             args.append("--native")
     subprocess.run(args, cwd=ROOT, env=release_env, check=True)
+
+
+def separate_build(work, native):
+    output = DIST / f"{APP} Editors"
+    if output.exists() or output.is_symlink():
+        raise ValueError(f"Move the previous signed editor folder aside first: {output}")
+    build(work, native, separate=True)
+    work.rename(output)
+    if native and sys.platform == "darwin":
+        # The mounted DMG only exercises the two bundled editors. Now check
+        # the actual pair the user will open, with no source-path override.
+        content = DIST / f"{APP}.app/Contents"
+        if (content / "Resources/catalog/index.json").exists() or not (output / "index.json").is_file():
+            raise ValueError("Expected a slim app and a separate signed editor catalog.")
+        verify(content, native=True)
+    print(f"Keep {output} beside the app, or choose this folder in Updates.")
 
 
 if __name__ == "__main__":
@@ -43,7 +62,14 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--native", action="store_true", help="verify the first-run UI and all four installs")
     mode.add_argument("--stage", type=Path, help="prepare a separate installer signing step")
+    parser.add_argument("--separate", action="store_true", help="keep the signed editor folder beside the app")
     options = parser.parse_args()
+    if options.stage and options.separate:
+        parser.error("Use --separate with an installer, or use --stage for a full offline package.")
     DIST.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="offline-", dir=DIST) as directory:
-        build(Path(directory), options.native, options.stage)
+        work = Path(directory)
+        if options.separate:
+            separate_build(work, options.native)
+        else:
+            build(work, options.native, options.stage)

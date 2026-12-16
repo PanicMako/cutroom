@@ -129,8 +129,18 @@ pub fn receive(
     stage: &Path,
     manifest: &Manifest,
 ) -> Result<()> {
+    receive_with_progress(input, descriptor, stage, manifest, |_, _| true)
+}
+
+pub(crate) fn receive_with_progress(
+    input: impl Read,
+    descriptor: &Artifact,
+    stage: &Path,
+    manifest: &Manifest,
+    progress: impl FnMut(u64, u64) -> bool,
+) -> Result<()> {
     let mut file = tempfile::tempfile_in(stage)?;
-    copy_verified(input, descriptor, &mut file, |_, _| true)?;
+    copy_verified(input, descriptor, &mut file, progress)?;
     use io::Seek;
     file.rewind()?;
     extract(file, stage, manifest).map_err(|_| Error::Archive)

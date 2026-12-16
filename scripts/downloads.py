@@ -36,7 +36,7 @@ def guidance(target):
             "or allow the AppImage to run as a program. The JSON file is for rebuilding the Flatpak.")
 
 
-def manual_build(directory, target, commit):
+def manual_build(directory, target, commit, online=False):
     if not re.fullmatch("[0-9a-f]{40}", commit):
         raise ValueError("The build needs a full source commit.")
     files = [directory / name for name in filenames(target)]
@@ -51,15 +51,17 @@ def manual_build(directory, target, commit):
         f"Quit {APP} before updating. {guidance(target)}\n\n"
         "Keep your project folders and preferences when replacing the app. "
         "Choose Try demo to start. Pro shows the editing tools. "
-        "Use + in the toolbar to install the four optional editors offline.\n",
+        + ("Use + in the toolbar to download optional editors from the signed feed.\n" if online
+           else "Use + in the toolbar to install the four optional editors offline.\n"),
         encoding="utf-8")
 
 
-def summary(target, commit, url):
+def summary(target, commit, url, online=False):
     if not re.fullmatch(r"https://[^\s()<>\"']+", url) or not re.fullmatch("[0-9a-f]{40}", commit):
         raise ValueError("Check the uploaded artifact URL and source commit.")
+    edition = "Video and Motion included, four editors on demand" if online else "six editors available offline"
     return (f"## [Download {APP} for {LABELS[target]}]({url})\n\n"
-            f"Version {VERSION} · commit `{commit[:12]}` · six editors available offline\n\n"
+            f"Version {VERSION} · commit `{commit[:12]}` · {edition}\n\n"
             f"Extract the archive. {guidance(target)}\n\n"
             "The archive includes the full commit and SHA-256 checksums.\n")
 
@@ -89,9 +91,10 @@ if __name__ == "__main__":
     parser.add_argument("target", choices=TARGETS)
     options = parser.parse_args()
     commit = os.environ["GITHUB_SHA"]
+    online = bool(os.getenv("CUTROOM_INDEX_PUBLIC_KEY"))
     if options.action == "prepare":
-        manual_build(DIST / "artifacts", options.target, commit)
+        manual_build(DIST / "artifacts", options.target, commit, online)
     else:
-        text = summary(options.target, commit, os.environ["ARTIFACT_URL"])
+        text = summary(options.target, commit, os.environ["ARTIFACT_URL"], online)
         with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as output:
             output.write(text)

@@ -31,6 +31,19 @@ impl Record {
     }
 }
 
+/// A desktop, CLI session or installer owns the lock for the guard's lifetime.
+/// On Unix a concurrent spawn can briefly hold a duplicate of the descriptor.
+/// Unlock explicitly on drop so that the next operation needn't wait for exec.
+#[derive(Debug)]
+#[must_use = "the module is protected only while the lease is held"]
+pub struct ModuleLease(File);
+
+impl Drop for ModuleLease {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ModuleHome {
     pub root: PathBuf,
@@ -103,7 +116,7 @@ impl ModuleHome {
             Err(e) => Err(e.into()),
         }
     }
-    pub fn lock_file(&self, app: App) -> Result<File> {
+    fn lock_file(&self, app: App) -> Result<File> {
         let path = self.metadata(app).with_extension("lock");
         fs::create_dir_all(path.parent().unwrap())?;
         Ok(File::options()
@@ -113,10 +126,19 @@ impl ModuleHome {
             .write(true)
             .open(path)?)
     }
-    pub fn lease(&self, app: App) -> Result<File> {
+    pub fn try_exclusive(&self, app: App) -> Result<Option<ModuleLease>> {
+        let lock = self.lock_file(app)?;
+        match lock.try_lock() {
+            Ok(()) => Ok(Some(ModuleLease(lock))),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+    pub fn lease(&self, app: App) -> Result<ModuleLease> {
         let lock = self.lock_file(app)?;
         lock.try_lock_shared()
             .context("The module is being updated. Retry in a moment.")?;
+        let lease = ModuleLease(lock);
         let record = self.record(app)?;
         ensure!(
             record.permits_start(),
@@ -128,7 +150,7 @@ impl ModuleHome {
                 "Repair {app:?} in Modules before opening it."
             );
         }
-        Ok(lock)
+        Ok(lease)
     }
     pub fn current(&self, app: App) -> Result<Option<String>> {
         let path = self.folder(app).join("current");
@@ -212,7 +234,7 @@ impl App {
             if windows { ".exe" } else { "" }
         )
     }
-    pub fn lease(self) -> Result<File> {
+    pub fn lease(self) -> Result<ModuleLease> {
         ModuleHome::standard().lease(self)
     }
     pub fn desktop(self) -> PathBuf {
@@ -225,4 +247,25 @@ impl App {
             .resolve(self, true)
             .unwrap_or_default()
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn duplicates_cannot_extend_ended_module_leases() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = ModuleHome::isolated(tmp.path());
+    let app = App::Motion;
+    let first = home.lease(app)?;
+    let duplicate = first.0.try_clone()?;
+    let second = home.lease(app)?;
+    drop(first);
+    assert!(home.try_exclusive(app)?.is_none());
+    drop(second);
+    let writer = home.try_exclusive(app)?.expect("both readers are gone");
+    let another = writer.0.try_clone()?;
+    assert!(home.lease(app).is_err());
+    drop(writer);
+    let reader = home.lease(app)?;
+    drop((reader, another, duplicate));
+    Ok(())
 }

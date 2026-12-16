@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 
-from releases import APP, CARGO, ROOT, sha256
+from releases import APP, CARGO, ROOT, VERSION, sha256
 
 
 def clean_env(folder):
@@ -36,12 +36,14 @@ def verify(content, native=False):
                  "media-tools/COPYING-x264", "media-tools/build-media-tools.sh"]:
         if (resource / "licenses" / name).stat().st_size == 0:
             raise ValueError(f"Missing package notice or recipe {name}")
+    if {p.name for p in (resource / "modules").iterdir()} != {"video", "motion"}:
+        raise ValueError("Only Video and Motion may be preinstalled")
     for app in ["video", "motion"]:
         base = resource / "modules" / app
         for name in ["module.toml", "LICENSE-APACHE", "LICENSE-MIT", "NOTICE", "ATTRIBUTION.md"]:
             if (base / name).stat().st_size == 0:
                 raise ValueError(f"Missing {app} notice {name}")
-    peer = CARGO / "release" / ("mock-agent" + ext)
+    peer = Path(os.environ.get("CUTROOM_ACCEPTANCE_PEER", CARGO / "release" / ("mock-agent" + ext)))
     peer_hash = sha256(peer)
     if any(p.stem.lower() == "mock-agent" or
            (p.is_file() and p.stat().st_size == peer.stat().st_size and sha256(p) == peer_hash)
@@ -50,7 +52,7 @@ def verify(content, native=False):
     for name in [APP, "cutroom-cli"]:
         if b"Scripted agent" in (tools / (name + ext)).read_bytes():
             raise ValueError("Build the shipping shell and CLI without diagnostic features")
-    for name in [APP, "cutroom-cli", "cutroom-brain", "cutroom-index", "cutroom-mcp",
+    for name in [APP, "cutroom-cli", "cutroom-brain", "cutroom-index", "cutroom-mcp", "cutroom-updater",
                  "ffmpeg", "ffprobe"]:
         if not os.access(tools / (name + ext), os.X_OK):
             raise ValueError(f"Missing package executable {name}")
@@ -66,12 +68,17 @@ def verify(content, native=False):
                                 timeout=300, stdout=subprocess.PIPE if capture else None)
         return result.stdout
 
+    run(APP, "--update-health", VERSION)
+    print("Installed health probe passed with both default editors and the updater.", flush=True)
     if native:
         # Keep the CLI smoke on a separate, unused profile to exercise the
         # standard two-editor package even after testing optional installs.
         with tempfile.TemporaryDirectory(dir=data) as tmp:
             native_env = clean_env(Path(tmp))
-            catalog = (resource / "catalog/index.json").is_file()
+            index = resource / "catalog/index.json"
+            if not index.is_file() and sys.platform == "darwin":
+                index = content.parent.parent / f"{APP} Editors" / "index.json"
+            catalog = index.is_file()
             if catalog:
                 native_env["CUTROOM_VERIFY_OFFLINE_STORE"] = "1"
             run(APP, "--default-check", data, "--output", data / "projects", environment=native_env)
@@ -106,7 +113,7 @@ def verify(content, native=False):
                 raise ValueError("The installed app did not remember the project it just opened")
             print("Native Studio opened the sample, indexed the footage and saved Appearance.")
             if catalog:
-                catalog_data = json.loads((resource / "catalog/index.json").read_text(encoding="utf-8"))
+                catalog_data = json.loads(index.read_text(encoding="utf-8"))
                 if shots["offline-updates"]["catalog_revision"] != catalog_data["revision"]:
                     raise ValueError("The installed shell did not verify its bundled update catalog")
                 for i, editor in enumerate(["photo", "sound", "vector", "animation"], start=4):

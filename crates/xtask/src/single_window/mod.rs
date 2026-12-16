@@ -126,18 +126,25 @@ pub fn check() -> Result<()> {
         "mock",
         &render_farm::Queue::default(),
     )?;
+    let mut shell = Command::new(ui::executable("shell"));
+    shell.env("CUTROOM_DATA_DIR", dir.join("profile"));
+    audit(shell, &dir, &project.root)
+}
+
+/// Share the exact OS observations, input, rendering and timing assertions
+/// between the development shell and an installed production application.
+pub fn audit(mut shell: Command, dir: &Path, project: &Path) -> Result<()> {
     println!("Checking {} in {}", craft_host::BACKEND, dir.display());
-    let mut process = Command::new(ui::executable("shell"))
+    let mut process = shell
         .args(ui::review_args())
-        .env("CUTROOM_DATA_DIR", dir.join("profile"))
         .env_remove("CUTROOM_PANE_PICKER")
         .env_remove("CUTROOM_IDLE_MINUTES")
         .arg("--pro")
         .arg("--single-window-check")
-        .arg(&dir)
-        .arg(&project.root)
+        .arg(dir)
+        .arg(project)
         .spawn()?;
-    let observed = observe(&dir, &mut process);
+    let observed = observe(dir, &mut process);
     if observed.is_err() {
         let _ = process.kill();
         let _ = process.wait();

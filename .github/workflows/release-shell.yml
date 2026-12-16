@@ -4,8 +4,14 @@ on:
     tags: ['shell-v*']
   workflow_dispatch:
     inputs:
+      distribution:
+        description: Automatic uses Video and Motion with a configured publisher. Offline includes all downloads.
+        required: true
+        type: choice
+        default: automatic
+        options: [automatic, online, offline]
       target:
-        description: Build a standalone offline installer, without publishing
+        description: Build a standalone installer without publishing
         required: true
         type: choice
         default: macos-aarch64
@@ -33,6 +39,7 @@ jobs:
       - id: read
         env:
           DESKTOP_TARGET: ${{ inputs.target }}
+          DISTRIBUTION: ${{ inputs.distribution }}
           PUBLIC_KEY: ${{ vars.CUTROOM_INDEX_PUBLIC_KEY }}
         run: python3 scripts/releases.py
   extras:
@@ -93,10 +100,8 @@ jobs:
         shell: bash
         env:
           PUBLIC_KEY: ${{ vars.CUTROOM_INDEX_PUBLIC_KEY }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: |
-          echo "CUTROOM_INDEX_PUBLIC_KEY=$PUBLIC_KEY" >> "$GITHUB_ENV"
-          echo "CUTROOM_INDEX_URL=https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$DEFAULT_BRANCH/modules/public/index.json" >> "$GITHUB_ENV"
+          FEED_URL: ${{ vars.CUTROOM_INDEX_URL }}
+        run: python scripts/channel.py
       - name: Build and test the shell and pinned CLIs
         shell: bash
         env:
@@ -105,6 +110,8 @@ jobs:
       - name: Build the default editors
         shell: bash
         run: |
+          # The scripted acceptance CLI is a separate feature. Always stage production binaries.
+          cargo build --locked --release --workspace
           cargo clean --profile dev
           python scripts/fetch-sources.py video motion
           python scripts/build-desktop.py video motion
@@ -137,6 +144,9 @@ jobs:
         run: |
           # The complete staged payload no longer uses the compiler output.
           # Keep the Flatpak SDK off disk during the six editor builds.
+          mkdir -p dist/test-tools
+          cp target/release/mock-agent dist/test-tools/
+          echo "CUTROOM_ACCEPTANCE_PEER=$PWD/dist/test-tools/mock-agent" >> "$GITHUB_ENV"
           cargo clean --profile release
           sudo apt-get install -y desktop-file-utils flatpak flatpak-builder librsvg2-common squashfs-tools zsync
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo

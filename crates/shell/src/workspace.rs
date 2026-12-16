@@ -577,6 +577,19 @@ impl Studio {
             .root
             .join(format!("renders/previews/{}.mp4", plan.id))
     }
+    pub(crate) fn show_version(&mut self, n: usize) {
+        if n == self.selected || n >= self.plans.len() || self.busy.is_some() {
+            return;
+        }
+        if self.full_editor() {
+            self.switch_document(self.persona, Some(n));
+        } else {
+            self.selected = n;
+            self.player.reset();
+            self.editors.graphic = 0;
+            self.workspace.covers.show_saved = false;
+        }
+    }
     pub fn cuts_dialog(&mut self, ui: &mut Ui) {
         let t = self.t;
         for (n, plan) in self.plans.iter().enumerate() {
@@ -587,13 +600,9 @@ impl Studio {
                 duration(plan.duration())
             );
             if choice(ui, t, &title, n == self.selected) {
-                if n != self.selected {
-                    self.selected = n;
-                    self.player.reset();
-                    self.editors.graphic = 0;
-                    self.workspace.covers.show_saved = false;
-                }
                 self.dialog = None;
+                self.show_version(n);
+                return;
             }
         }
     }

@@ -20,6 +20,47 @@ use std::{
 };
 use ui_kit::{PERSONAS, Palette};
 
+/// Only direct the user back to missing footage before a storyboard exists.
+/// The loader has already checked both the preview and export against the cut.
+fn project_hint(versions: usize, approved: bool, exported: bool, missing: bool) -> Option<String> {
+    if versions == 0 {
+        return missing.then(|| "Some lines need a shot. Choose what to do in the brief.".into());
+    }
+    let noun = if versions == 1 { "version" } else { "versions" };
+    let next = if exported {
+        "Open Export to see your movies."
+    } else if approved {
+        "Open Review to play your previews."
+    } else {
+        "Check the storyboards in Versions before rendering."
+    };
+    Some(format!("Restored {versions} {noun}. {next}"))
+}
+
+#[test]
+fn reopened_edits_follow_the_latest_valid_render() {
+    assert_eq!(project_hint(0, false, false, false), None);
+    assert!(
+        project_hint(0, false, false, true)
+            .unwrap()
+            .contains("brief")
+    );
+    assert!(
+        project_hint(1, false, false, true)
+            .unwrap()
+            .contains("1 version. Check")
+    );
+    assert!(
+        project_hint(2, true, false, true)
+            .unwrap()
+            .contains("Open Review")
+    );
+    assert_eq!(
+        project_hint(5, true, true, true).unwrap(),
+        "Restored 5 versions. Open Export to see your movies."
+    );
+}
+
 // A fast press and release can arrive in the same frame. Read the modifier
 // snapshot on the press, including Shift for redo, even if all keys are up now.
 pub(crate) fn shortcut(ctx: &Context, key: Key, shift: bool) -> bool {
@@ -396,7 +437,16 @@ impl Studio {
         self.step = 0;
         self.notes.clear();
         self.chat = Default::default();
-        self.start(Busy::Index, "Organizing footage");
+        let opening = matches!(request, Import::Saved(_))
+            || matches!(request.paths(), [p] if p.extension().is_some_and(|s| s == "cutroom"));
+        self.start(
+            Busy::Index,
+            if opening {
+                "Opening project"
+            } else {
+                "Organizing footage"
+            },
+        );
         self.bus.import(
             request,
             self.preferences.destination.clone(),
@@ -587,6 +637,11 @@ impl Studio {
             return;
         }
         match picker {
+            Picker::Catalog => {
+                self.dialog = Some(Dialog::Store);
+                self.store.page = crate::modules::Page::Updates;
+                self.store.updates.locate(&self.bus, paths[0].clone());
+            }
             Picker::Destination => {
                 self.preferences.set_destination(Some(paths[0].clone()));
                 self.dialog = Some(Dialog::Projects);
@@ -630,7 +685,10 @@ impl Studio {
     }
     fn receive(&mut self, msg: Message) {
         match msg {
-            Message::Updates(result) => self.store.updates.receive(result),
+            Message::Updates(result) => {
+                self.store.updates.receive(result);
+                self.store.updates.refresh_inventory(&self.store.rows);
+            }
             Message::EditorClosed { tab, replace } => {
                 self.busy = None;
                 if replace && self.persona == tab {
@@ -796,8 +854,14 @@ impl Studio {
                     self.lib.media.len(),
                     self.lib.lines.len()
                 ));
-                if self.lib.missing().count() > 0 {
-                    self.note("Some lines need a shot. Choose what to do in the brief.");
+                let missing = self.lib.missing().next().is_some();
+                if let Some(hint) = project_hint(
+                    self.plans.len(),
+                    self.approved,
+                    self.report.is_some(),
+                    missing,
+                ) {
+                    self.note(hint);
                 }
                 if let Some(tab) = self.landing.take()
                     && self.persona == 0

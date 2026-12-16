@@ -61,11 +61,17 @@ The plates mask the Motion product mark and the Video session status text which 
 | [Compact appearance](pairs/studio-compact-appearance.webp) | Affinity Switcher | Video |
 | [Detect speech language](pairs/studio-compact-detect.webp) | Affinity Switcher | Video |
 | [Choose Hindi](pairs/studio-compact-hindi.webp) | Affinity Switcher | Video |
+| [Compact manage](pairs/studio-compact-manage.webp) | Affinity Switcher | Video |
 | [Compact versions](pairs/studio-compact-versions.webp) | Affinity Switcher | Video |
 | [Consent](pairs/studio-consent.webp) | Affinity Switcher | Sound |
+| [Delete editor](pairs/studio-delete-editor.webp) | Affinity Switcher | Video |
 | [Disabled](pairs/studio-disabled.webp) | Affinity Switcher | Video |
 | [Draft](pairs/studio-draft.webp) | Affinity Export | Video |
 | [Edition](pairs/studio-edition.webp) | Affinity Export | Sound |
+| [Editor off](pairs/studio-editor-off.webp) | Affinity Switcher | Video |
+| [Editor on](pairs/studio-editor-on.webp) | Affinity Switcher | Video |
+| [Editor reinstalled](pairs/studio-editor-reinstalled.webp) | Affinity Switcher | Video |
+| [Editor removed](pairs/studio-editor-removed.webp) | Affinity Switcher | Video |
 | [Enabled](pairs/studio-enabled.webp) | Affinity Switcher | Video |
 | [Export](pairs/studio-export.webp) | Affinity Export | Video |
 | [Exporting](pairs/studio-exporting.webp) | Affinity Export | Video |
@@ -229,3 +235,17 @@ The plates mask the Motion product mark and the Video session status text which 
 | [Studio](pairs/editors-studio.webp) | Affinity Designer | Video |
 | [Vector](pairs/editors-vector.webp) | Affinity Designer | Vector |
 | [Video](pairs/editors-video.webp) | Affinity Designer | Video |
+
+## Signed editor updates and recovery
+
+| Screen | Reference | Native tool |
+|---|---|---|
+| [Available](pairs/store-available.webp) | Affinity Publisher | Sound |
+| [Cancelled](pairs/store-cancelled.webp) | Affinity Publisher | Sound |
+| [Delete sound](pairs/store-delete-sound.webp) | Affinity Publisher | Sound |
+| [Progress](pairs/store-progress.webp) | Affinity Publisher | Sound |
+| [Reinstalled](pairs/store-reinstalled.webp) | Affinity Publisher | Sound |
+| [Release offer](pairs/store-release-offer.webp) | Affinity Publisher | Sound |
+| [Removed](pairs/store-removed.webp) | Affinity Publisher | Sound |
+| [Rolled back](pairs/store-rolled-back.webp) | Affinity Publisher | Sound |
+| [Updated](pairs/store-updated.webp) | Affinity Publisher | Sound |

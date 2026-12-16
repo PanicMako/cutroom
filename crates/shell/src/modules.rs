@@ -10,6 +10,9 @@ use egui::{Align, Layout, Rect, ScrollArea, Ui, vec2};
 use module_manager::{Action, Installed, Manager};
 use ui_kit::{Icon, PERSONAS, Palette, action, choice, ghost, heading, icon, label, line};
 
+use std::sync::Arc;
+mod editors;
+mod transfer;
 pub(crate) mod updates;
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Page {
@@ -30,6 +33,7 @@ pub struct Store {
     pub page: Page,
     pub updates: updates::State,
     pub selected: Option<App>,
+    transfer: Option<Arc<transfer::Transfer>>,
     pub confirm: Option<(App, Action)>,
     pub remove_agent: Option<String>,
     pub message: String,
@@ -40,8 +44,12 @@ pub struct Inventory {
     pub agents: Vec<InstalledAgent>,
     pub first_run: bool,
     offline: bool,
+    availability: module_manager::self_update::Availability,
     pub notice: Option<String>,
     pub reopen: Option<App>,
+}
+pub(crate) fn power_id(app: App) -> egui::Id {
+    egui::Id::unique(("module-power", app.id()))
 }
 fn tab(app: App) -> usize {
     APPS.iter().position(|a| *a == app).unwrap() + 1
@@ -85,6 +93,7 @@ impl Bus {
             agents,
             notice,
             first_run,
+            availability: module_manager::self_update::availability(&manager),
             offline: manager
                 .repository
                 .as_ref()
@@ -96,6 +105,7 @@ impl Bus {
 }
 impl Studio {
     pub fn store_loaded(&mut self, inv: Inventory) {
+        self.store.updates.availability = inv.availability;
         self.store.updates.offline = inv.offline;
         self.store.updates.refresh_inventory(&inv.rows);
         self.store.ready = true;
@@ -117,6 +127,7 @@ impl Studio {
             self.live = false;
         }
         if let Some(notice) = inv.notice {
+            self.store.transfer = None;
             self.busy = None;
             self.store.message = notice;
             if let Some(app) = inv.reopen
@@ -177,9 +188,7 @@ impl Studio {
         if self.busy.is_some() {
             return;
         }
-        if matches!(action, Action::Disable | Action::Uninstall)
-            && !self.check_editor_draft(tab(app))
-        {
+        if !self.check_editor_draft(tab(app)) {
             return;
         }
         self.store.message.clear();
@@ -214,6 +223,13 @@ impl Studio {
         self.busy = Some(Busy::Install);
         self.progress = (format!("{} {app:?}", op.label()), 0.);
         self.store.message = format!("{} {app:?}…", op.label());
+        let transfer = Arc::new(transfer::Transfer::default());
+        if matches!(
+            op,
+            Action::Install | Action::Reinstall | Action::InstallVersion(_) | Action::Update
+        ) {
+            self.store.transfer = Some(transfer.clone());
+        }
         self.bus.do_work(
             "The module store could not refresh. Check disk space and retry.",
             move |bus| {
@@ -221,7 +237,8 @@ impl Studio {
                     editor.shutdown();
                 }
                 let manager = Manager::standard();
-                let result = manager.apply(app, op);
+                let result =
+                    manager.apply_with_progress(app, op, |n, total| transfer.progress(n, total));
                 let text = match &result {
                     Ok(m) if m.version.is_none() => {
                         format!("{app:?} was removed. Project files are unchanged.")
@@ -230,6 +247,9 @@ impl Studio {
                         format!("{app:?} is disabled. Enable it here to edit again.")
                     }
                     Ok(m) => format!("{app:?} {} is ready.", m.version.as_ref().unwrap()),
+                    Err(module_manager::Error::Cancelled) => {
+                        format!("{app:?} download stopped. Your installation is unchanged.")
+                    }
                     Err(error) => error.to_string(),
                 };
                 bus.inventory(Some(text), if result.is_ok() { reopen } else { None })
@@ -282,6 +302,7 @@ impl Studio {
                 App::Animation => "these scenes",
             };
             let op = match self.store.rows.iter().find(|m| m.app == app) {
+                Some(m) if m.repair => Action::Reinstall,
                 Some(m) if m.version.is_some() => Action::Enable,
                 Some(m) if m.last_used.is_some() => Action::Reinstall,
                 _ => Action::Install,
@@ -398,18 +419,49 @@ impl Studio {
             });
             ui.add_space(6.);
         }
+        if let Some(transfer) = &self.store.transfer {
+            transfer.paint(ui, t);
+            ui.add_space(6.);
+        }
         if let Some((app, op)) = self.store.confirm.clone() {
-            ui.label(heading(format!("{} {app:?}?", op.label()), 14., t.text));
-            let text = "This removes the installed files. Your projects and settings stay on this computer.";
-            ui.label(label(text, 14., t.muted));
+            ui.add_space(8.);
+            ui.label(heading(format!("{} {app:?}?", op.label()), 16., t.text));
+            ui.add_space(4.);
+            if let Some(row) = self.store.rows.iter().find(|r| r.app == app) {
+                let freed = row.managed_bytes;
+                if freed > 0 {
+                    ui.label(label(
+                        format!(
+                            "Delete {} of downloaded files, including any rollback copy.",
+                            transfer::size(freed)
+                        ),
+                        13.,
+                        t.muted,
+                    ));
+                }
+                if row.bundled {
+                    ui.label(label("The included copy stays inside the signed app. Reinstall it anytime, even offline.", 13., t.muted));
+                }
+            }
+            ui.label(label(
+                "Your projects, media and settings stay on this computer.",
+                13.,
+                t.muted,
+            ));
+            ui.add_space(12.);
             ui.horizontal(|ui| {
-                if action(ui, t, &format!("Confirm {}", op.label().to_lowercase())) {
-                    self.store.confirm = None;
-                    self.protect_documents(crate::documents::Transition::Module(app, op));
-                }
-                if ghost(ui, t, "Cancel") {
-                    self.store.confirm = None;
-                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let confirm = format!("Confirm {}", op.label().to_lowercase());
+                    if ui_kit::button(ui, t, &confirm, None, ui_kit::Kind::Warning).clicked() {
+                        self.store.confirm = None;
+                        if self.check_editor_draft(tab(app)) {
+                            self.protect_documents(crate::documents::Transition::Module(app, op));
+                        }
+                    }
+                    if ghost(ui, t, "Cancel") {
+                        self.store.confirm = None;
+                    }
+                });
             });
             return;
         }
@@ -419,93 +471,7 @@ impl Studio {
             Page::Updates => return self.updates_page(ui),
             Page::Editors => {}
         }
-        let height = (ui.ctx().content_rect().height() - 240.).clamp(290., 520.);
-        ScrollArea::vertical()
-            .max_height(height)
-            .auto_shrink([false, true])
-            .id_salt("editor-list")
-            .show(ui, |ui| {
-                for row in self.store.rows.clone() {
-                    let n = tab(row.app);
-                    let expanded = self.store.selected == Some(row.app);
-                    ui.horizontal(|ui| {
-                        ui.set_min_height(54.);
-                        editor_icon(ui, t, n, 38.);
-                        ui.vertical(|ui| {
-                            ui.set_max_width(340.);
-                            ui.spacing_mut().item_spacing.y = 2.;
-                            ui.horizontal(|ui| {
-                                ui.label(heading(PERSONAS[n], 14., t.text));
-                            });
-                            let note = match row.version.as_ref() {
-                                Some(version) => format!(
-                                    "{}  ·  {version}",
-                                    if !row.enabled {
-                                        "Disabled"
-                                    } else if row.bundled {
-                                        "Included"
-                                    } else {
-                                        "Installed"
-                                    }
-                                ),
-                                None if row.last_used.is_some() => {
-                                    "Removed  ·  project files kept".into()
-                                }
-                                None if n <= 2 => "Default editor".into(),
-                                None if n <= 4 => "Recommended".into(),
-                                None => "Optional".into(),
-                            };
-                            ui.horizontal(|ui| {
-                                ui.label(label(note, 12., t.muted));
-                                if row.version.is_none() && row.last_used.is_none() {
-                                    ui.label(label(format!("·  {}", purpose(n)), 12., t.dim));
-                                }
-                            });
-                        });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if row.version.is_none() {
-                                let op = row.actions()[0].clone();
-                                if choice(ui, t, op.label(), false) {
-                                    self.request_change(row.app, op);
-                                }
-                            } else {
-                                if choice(ui, t, if expanded { "Less" } else { "Manage" }, expanded)
-                                {
-                                    self.store.selected = (!expanded).then_some(row.app);
-                                    self.store.message.clear();
-                                }
-                                if row.enabled {
-                                    if ghost(ui, t, "Open") {
-                                        self.switch(n);
-                                    }
-                                } else if ghost(ui, t, "Enable") {
-                                    self.request_change(row.app, Action::Enable);
-                                }
-                            }
-                        });
-                    });
-                    if expanded && row.version.is_some() {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.add_space(34.);
-                            for op in row.actions() {
-                                if choice(ui, t, op.label(), false) {
-                                    self.request_change(row.app, op);
-                                }
-                            }
-                        });
-                        if let Some(version) = &row.previous {
-                            ui.label(label(
-                                format!("Rollback version  ·  {version}"),
-                                12.,
-                                t.muted,
-                            ));
-                        }
-                        ui.add_space(5.);
-                    }
-                    line(ui, t);
-                }
-            });
-        ui.label(label("Updates are verified before activation. The previous version stays available for rollback.",12.,t.muted));
+        self.editors_page(ui);
     }
     fn performance_page(&mut self, ui: &mut Ui) {
         use crate::appearance::SessionDelay;

@@ -52,6 +52,12 @@ enum Task {
     /// Test a local offline installation using this build's trusted publisher.
     InstalledCheck {
         content: PathBuf,
+        /// Verify Codex and Claude in the packaged CLI without sending a prompt.
+        #[arg(long)]
+        agents: bool,
+        /// Run the native window audit in the packaged app on the completed edit.
+        #[arg(long)]
+        window: bool,
     },
     /// Exercise a timed chat revision in an isolated synthetic project.
     ChatCheck {
@@ -71,6 +77,10 @@ enum Task {
         #[arg(long)]
         native: bool,
     },
+    /// Install both real ACP adapters in a temporary profile and check a packaged CLI.
+    AcpRegistryCheck {
+        cli: PathBuf,
+    },
     UiSmoke,
     /// Re-read screenshots and metadata from a completed UI run.
     CheckUiCaptures {
@@ -81,6 +91,8 @@ enum Task {
     /// Audit the OS window list, input path and recovery across all six workspaces.
     SingleWindowCheck,
     ModuleE2e,
+    /// Test signed updates, cancellation, rollback and removal in a real window.
+    StoreCheck,
     /// Sign all six installed modules for one self-contained offline build.
     OfflineSnapshot {
         out: PathBuf,
@@ -129,6 +141,7 @@ fn main() -> anyhow::Result<()> {
         Task::ModuleFeed { out, initialize } => bundle::local_feed(out, initialize),
         Task::OfflineSnapshot { out } => bundle::offline_snapshot(&out),
         Task::ModuleE2e => module_e2e::check(),
+        Task::StoreCheck => module_e2e::ui_check::check(),
         Task::ModuleProbe {
             enabled,
             defaults: Some(out),
@@ -139,6 +152,7 @@ fn main() -> anyhow::Result<()> {
         Task::EditCheck => edits::check(),
         Task::ChatCheck { real, agent } => chat::check(real, agent.as_deref()),
         Task::AcpCheck { native, tools } => chat::connections(native, tools),
+        Task::AcpRegistryCheck { cli } => installed::registry_check(&cli),
         Task::UiSmoke => ui::smoke(),
         Task::CheckUiCaptures { dir } => ui::check(&dir.canonicalize()?),
         Task::WorkspaceCheck => ui::workspace_check(),
@@ -146,7 +160,11 @@ fn main() -> anyhow::Result<()> {
         Task::SingleWindowCheck => single_window::check(),
         Task::VerifyOutputs { dir } => verify::verify(&dir),
         Task::VerifyAuthorship { dir } => verify::authorship(&dir),
-        Task::InstalledCheck { content } => installed::check(&content),
+        Task::InstalledCheck {
+            content,
+            agents,
+            window,
+        } => installed::check(&content, agents, window),
         Task::CiLocal => {
             let python = std::env::var_os("CUTROOM_PYTHON").unwrap_or_else(|| "python3".into());
             let result = std::process::Command::new(python)

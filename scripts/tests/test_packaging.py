@@ -47,6 +47,25 @@ class DistributionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             desktop_matrix("workflow_dispatch", "refs/heads/main", "unknown", "")
 
+    def test_configured_publication_can_ship_two_editors_and_offer_the_others(self):
+        def package_mode(key, choice):
+            return desktop_matrix("workflow_dispatch", "refs/heads/main", "all", key, choice)["offline"]
+        self.assertFalse(package_mode("configured", "automatic"))
+        self.assertFalse(package_mode("configured", "online"))
+        self.assertTrue(package_mode("", "automatic"))
+        self.assertTrue(package_mode("configured", "offline"))
+        with self.assertRaises(ValueError):
+            package_mode("", "online")
+        with self.assertRaises(ValueError):
+            package_mode("configured", "unsupported")
+        target = "macos-aarch64"
+        (self.stage / downloads.filenames(target)[0]).write_bytes(b"installer")
+        downloads.manual_build(self.stage, target, "1"*40, online=True)
+        self.assertIn("signed feed", (self.stage / "Read me.txt").read_text(encoding="utf-8"))
+        summary = downloads.summary(target, "1"*40, "https://example.org/installer", online=True)
+        self.assertIn("Video and Motion", summary)
+        self.assertNotIn("six editors available offline", summary)
+
     def test_tagged_release_requires_every_target_and_exact_version(self):
         tag = f"refs/tags/shell-v{VERSION}"
         for key in ("", "configured"):
@@ -212,6 +231,48 @@ class DistributionTests(unittest.TestCase):
         staging = run.call_args_list[-1]
         self.assertEqual(staging.args[0][1:], ["stage-shell", output, "--offline-catalog", self.stage])
         self.assertEqual(staging.kwargs["env"]["CUTROOM_INDEX_PUBLIC_KEY"], "ephemeral-public-key")
+
+    def test_local_two_editor_package_keeps_matched_signed_archives_separate(self):
+        def simulate(command, cwd, env, check):
+            self.assertTrue(check)
+            self.assertEqual(cwd, package_offline.ROOT)
+            if "offline-snapshot" in command:
+                (self.stage / "index.pub").write_text("per-build-public-key")
+        with patch.object(package_offline.subprocess, "run", side_effect=simulate) as run:
+            package_offline.build(self.stage, True, separate=True)
+        _, create, compile_app, verify = run.call_args_list
+        self.assertIn("offline-snapshot", create.args[0])
+        self.assertEqual(compile_app.kwargs["env"]["CUTROOM_INDEX_PUBLIC_KEY"], "per-build-public-key")
+        self.assertEqual(verify.args[0][1:], ["scripts/package.py", "--native"])
+        self.assertNotIn("CUTROOM_INDEX_URL", compile_app.kwargs["env"])
+
+    def test_mac_local_build_verifies_final_pair_and_preserves_previous_archives(self):
+        output = self.stage / f"{APP} Editors"
+        content = self.stage / f"{APP}.app/Contents"
+        work = self.stage / "temporary snapshot"
+        work.mkdir()
+        (work / "index.json").write_bytes(b"signed catalog")
+
+        def check_pair(location, native):
+            self.assertEqual(location, content)
+            self.assertTrue(native)
+            self.assertFalse(work.exists())
+            self.assertEqual((output / "index.json").read_bytes(), b"signed catalog")
+
+        with patch.object(package_offline, "DIST", self.stage), \
+                patch.object(package_offline.sys, "platform", "darwin"), \
+                patch.object(package_offline, "build") as build, \
+                patch.object(package_offline, "verify", side_effect=check_pair) as verify:
+            package_offline.separate_build(work, True)
+            with self.assertRaisesRegex(ValueError, "previous signed editor folder"):
+                package_offline.separate_build(work, True)
+            build.assert_called_once_with(work, True, separate=True)
+            verify.assert_called_once_with(content, native=True)
+            output.rename(work)
+            (work / "index.json").unlink()
+            with self.assertRaisesRegex(ValueError, "separate signed editor catalog"):
+                package_offline.separate_build(work, True)
+            verify.assert_called_once()
 
     def test_matrix_matches_the_release_inventory_and_locks(self):
         expected = {f"{osname}-{arch}" for osname in ("macos", "windows", "linux")

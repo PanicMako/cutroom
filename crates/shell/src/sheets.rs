@@ -97,6 +97,7 @@ impl Sheets {
 
 fn request(mode: Picker) -> Request {
     let (kind, title, extensions): (_, _, &[&str]) = match mode {
+        Picker::Catalog => (Kind::Folder, "Choose the signed editor folder", &[]),
         Picker::Destination => (Kind::Folder, "Save new projects to", &[]),
         Picker::Folder => (Kind::Folder, "Add a folder", &[]),
         Picker::Open => (Kind::Folder, "Open a Cutroom project", &[]),

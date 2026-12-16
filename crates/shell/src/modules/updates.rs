@@ -1,47 +1,54 @@
 //! Update checks and transfers have their own worker and cancellation state.
 //! A slow repository must never stop an edit or change its progress.
+use super::transfer::{Transfer, size};
 use super::*;
-use module_manager::{Error, Installer, Updates};
-use std::{
-    path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
-    },
-    time::Duration,
+use module_manager::{
+    Error, Installer, Updates,
+    self_update::{self, Availability, Operation, Permit},
 };
+use std::sync::Mutex;
+use std::{path::PathBuf, sync::Arc};
 use ui_kit::{Kind, button, card, mark, pill};
+
+// The only commit token is sent after eframe has actually shut down.
+// Quitting early, a veto, a crash or a dropped worker aborts the handoff.
+static RESTART: Mutex<Option<Permit>> = Mutex::new(None);
+
+pub(crate) fn commit_on_exit() {
+    if let Some(permit) = RESTART.lock().unwrap().take() {
+        let _ = permit.commit();
+    }
+}
 
 pub enum ResultMessage {
     Catalog(module_manager::Result<Updates>),
-    Download(module_manager::Result<PathBuf>),
-}
-#[derive(Default)]
-struct Transfer {
-    received: AtomicU64,
-    cancel: AtomicBool,
-    size: u64,
+    Download(module_manager::Result<(PathBuf, Installer)>),
+    Staged(Operation, module_manager::Result<Permit>),
 }
 #[derive(Default)]
 pub struct State {
     pub offline: bool,
     pub verified: Option<Updates>,
     checking: bool,
+    requested_check: bool,
     transfer: Option<Arc<Transfer>>,
-    saved: Option<PathBuf>,
+    saved: Option<(PathBuf, Installer)>,
+    pub(super) availability: Availability,
+    staging: bool,
+    ready: Option<(Operation, Permit)>,
     error: Option<Error>,
 }
 
 impl Drop for State {
     fn drop(&mut self) {
         if let Some(active) = &self.transfer {
-            active.cancel.store(true, Ordering::Relaxed);
+            active.cancel();
         }
     }
 }
 impl State {
     pub fn busy(&self) -> bool {
-        self.checking || self.transfer.is_some()
+        self.checking || self.transfer.is_some() || self.staging
     }
     pub fn receive(&mut self, event: ResultMessage) {
         match event {
@@ -52,6 +59,13 @@ impl State {
                         self.offline = updates.offline;
                         self.verified = Some(updates);
                     }
+                    Err(error) => self.error = Some(error),
+                }
+            }
+            ResultMessage::Staged(op, result) => {
+                self.staging = false;
+                match result {
+                    Ok(permit) => self.ready = Some((op, permit)),
                     Err(error) => self.error = Some(error),
                 }
             }
@@ -66,14 +80,49 @@ impl State {
     }
     pub fn refresh_inventory(&mut self, inventory: &[Installed]) {
         if let Some(updates) = &mut self.verified {
-            updates.editors.retain(|e| {
-                inventory
-                    .iter()
-                    .any(|item| item.app == e.app && item.version.as_ref() == Some(&e.installed))
-            });
+            updates.editors = inventory
+                .iter()
+                .filter_map(|item| {
+                    let installed = item.version.as_ref()?;
+                    let offer = updates
+                        .offers
+                        .iter()
+                        .find(|o| o.app == item.app && o.version > *installed)?;
+                    Some(module_manager::EditorUpdate {
+                        app: item.app,
+                        installed: installed.clone(),
+                        offered: offer.version.clone(),
+                    })
+                })
+                .collect();
         }
     }
-    fn check(&mut self, bus: &Bus) {
+    pub(super) fn ensure_catalog(&mut self, bus: &Bus) {
+        if !self.busy() && self.verified.is_none() && self.error.is_none() {
+            self.check(bus);
+        }
+    }
+    pub(super) fn checking(&self) -> bool {
+        self.checking
+    }
+    pub(crate) fn locate(&mut self, bus: &Bus, folder: PathBuf) {
+        if self.busy() || !self.offline {
+            return;
+        }
+        self.checking = true;
+        self.requested_check = true;
+        self.error = None;
+        self.verified = None;
+        bus.do_work(
+            "Choose the folder containing the signed editor catalog.",
+            move |bus| {
+                let result = Manager::standard().locate_offline(&folder);
+                bus.send(Message::Updates(ResultMessage::Catalog(result)));
+                Ok(())
+            },
+        );
+    }
+    pub(super) fn check(&mut self, bus: &Bus) {
         if self.busy() {
             return;
         }
@@ -89,36 +138,60 @@ impl State {
             },
         );
     }
+    fn stage(&mut self, op: Operation, bus: &Bus) {
+        if self.busy() || self.ready.is_some() {
+            return;
+        }
+        self.staging = true;
+        self.error = None;
+        bus.do_work(
+            "The update could not be prepared. Check the app folder and retry.",
+            move |bus| {
+                let staged = self_update::prepare(op.clone());
+                bus.send(Message::Updates(ResultMessage::Staged(op, staged)));
+                Ok(())
+            },
+        );
+    }
     fn download(&mut self, installer: Installer, bus: &Bus) {
         if self.busy() {
             return;
         }
         self.error = None;
         self.saved = None;
-        let active = Arc::new(Transfer {
-            size: installer.size(),
-            ..Default::default()
-        });
+        let active = Arc::new(Transfer::default());
         self.transfer = Some(active.clone());
         bus.do_work(
             "The download stopped. Check your connection and retry.",
             move |bus| {
-                let received = Manager::standard().download_installer(&installer, |n, _| {
-                    active.received.store(n, Ordering::Relaxed);
-                    !active.cancel.load(Ordering::Relaxed)
-                });
-                bus.send(Message::Updates(ResultMessage::Download(received)));
+                let received = Manager::standard()
+                    .download_installer(&installer, |n, total| active.progress(n, total));
+                bus.send(Message::Updates(ResultMessage::Download(
+                    received.map(|file| (file, installer)),
+                )));
                 Ok(())
             },
         );
     }
 }
 
-fn size(bytes: u64) -> String {
-    if bytes >= 1_000_000_000 {
-        format!("{:.2} GB", bytes as f64 / 1e9)
-    } else {
-        format!("{:.1} MB", bytes as f64 / 1e6)
+fn system_name() -> &'static str {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => "macOS · Apple silicon",
+        ("macos", _) => "macOS · Intel",
+        ("windows", "aarch64") => "Windows · ARM64",
+        ("windows", _) => "Windows · x64",
+        ("linux", "aarch64") => "Linux · ARM64",
+        _ => "Linux · x64",
+    }
+}
+
+fn format_name(name: &str) -> &str {
+    match name {
+        "dmg" => "DMG",
+        "msi" => "MSI",
+        "flatpak" => "Flatpak",
+        _ => name,
     }
 }
 
@@ -136,12 +209,55 @@ fn directions(format: &str) -> &'static str {
 }
 
 impl Studio {
+    pub(crate) fn restart_after_update(&mut self) {
+        if let Some((_, permit)) = self.store.updates.ready.take() {
+            *RESTART.lock().unwrap() = Some(permit);
+            self.editors.exit_confirmed = true;
+            self.bus.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
     pub(super) fn updates_page(&mut self, ui: &mut Ui) {
         let t = self.t;
         let state = &mut self.store.updates;
         let mut reveal = None;
         let mut download = None;
         let mut update = None;
+        let mut stage = None;
+        if state.staging {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(heading("Preparing the signed app…", 14., t.text));
+            });
+            ui.label(label(
+                "You can keep working. Return here to restart when you’re ready.",
+                13.,
+                t.muted,
+            ));
+            return;
+        }
+        if let Some((op, _)) = &state.ready {
+            let verb = if op.rollback() { "Restore" } else { "Install" };
+            ui.label(heading(
+                format!("{verb} {} {}?", project::BRAND.name, op.version()),
+                16.,
+                t.text,
+            ));
+            ui.label(label("The replacement is verified. Save any open documents before restarting. Your projects and settings stay in place.", 13., t.muted));
+            let mut restart = false;
+            ui.horizontal(|ui| {
+                restart = ui
+                    .add_enabled_ui(self.busy.is_none(), |ui| action(ui, t, "Restart now"))
+                    .inner;
+                if ghost(ui, t, "Cancel") {
+                    state.ready = None;
+                }
+            });
+            if restart && self.check_drafts(true) {
+                self.protect_documents(crate::documents::Transition::Restart);
+            }
+            return;
+        }
         card(t, 15).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -150,7 +266,7 @@ impl Studio {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 3.;
                     ui.label(heading(&project::BRAND.name, 16., t.text));
-                    ui.label(label(format!("Version {}  ·  {}", env!("CARGO_PKG_VERSION"), module_manager::platform()), 12., t.muted));
+                    ui.label(label(format!("Version {}  ·  {}", env!("CARGO_PKG_VERSION"), system_name()), 12., t.muted));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if state.checking {
@@ -159,6 +275,7 @@ impl Studio {
                     } else if ui.add_enabled_ui(!state.busy(), |ui| {
                         button(ui, t, "Check for updates", Some(Icon::Restart), Kind::Primary).clicked()
                     }).inner {
+                        state.requested_check = true;
                         state.check(&self.bus);
                     }
                 });
@@ -166,16 +283,39 @@ impl Studio {
             ui.add_space(7.);
             if state.offline {
                 ui.label(heading("Offline catalog", 13., t.strong));
-                ui.label(label("This build checks the editors included with the app. To get a newer app, install a new build from its publisher.", 13., t.muted));
+                ui.label(label("This build checks a local set of editors. For a newer app, install a new build from its publisher.", 13., t.muted));
+                if state.error.is_some() && !state.busy() && ghost(ui, t, "Choose editor folder…") {
+                    self.bus.pick(crate::worker::Picker::Catalog);
+                }
             } else {
                 ui.label(heading("Signed releases", 13., t.strong));
-                ui.label(label("Check the publisher’s catalog on demand. App installers are verified before you open them. Your media stays on this computer.", 13., t.muted));
+                ui.label(label("Cutroom checks the publisher’s signature before installing updates. Your media stays on this computer.", 13., t.muted));
             }
         });
+        if let Some(notice) = state.availability.notice {
+            ui.label(label(notice, 13., t.strong));
+        }
+        if let Some(op) = &state.availability.rollback {
+            ui.horizontal(|ui| {
+                ui.label(label(
+                    format!("Previous app version  ·  {}", op.version()),
+                    13.,
+                    t.text,
+                ));
+                if ui
+                    .add_enabled_ui(!state.busy() && self.busy.is_none(), |ui| {
+                        choice(ui, t, "Roll back", false)
+                    })
+                    .inner
+                {
+                    stage = Some(op.clone());
+                }
+            });
+        }
         if let Some(error) = &state.error {
             let cause = match error {
                 Error::Storage => "The update folder is unavailable. Check disk space and folder permissions.".to_owned(),
-                Error::Network if state.offline => "The offline catalog is missing. Reinstall the app with the bundled editor catalog.".to_owned(),
+                Error::Network if state.offline => "The offline catalog is missing. Choose the signed editor folder for this build.".to_owned(),
                 Error::Network => "The update service didn’t respond. Check your connection and try again.".to_owned(),
                 _ => error.to_string(),
             };
@@ -184,7 +324,11 @@ impl Studio {
         if let Some(result) = &state.verified {
             ui.add_space(5.);
             ui.horizontal_wrapped(|ui| {
-                pill(ui, "Signature verified", t.strong);
+                if state.requested_check {
+                    pill(ui, "Signature verified", t.strong);
+                } else {
+                    ui.label(label("Last verified catalog", 12., t.muted));
+                }
                 ui.label(label(
                     format!("Catalog revision {}", result.revision),
                     12.,
@@ -201,7 +345,7 @@ impl Studio {
                     for installer in &result.installers {
                         let title = format!(
                             "Download {}  ·  {}",
-                            installer.format,
+                            format_name(installer.format),
                             size(installer.size())
                         );
                         if ui
@@ -253,40 +397,29 @@ impl Studio {
             }
         }
         if let Some(active) = &state.transfer {
-            let bytes = active.received.load(Ordering::Relaxed);
-            let fraction = bytes as f32 / active.size as f32;
-            ui.add(
-                egui::ProgressBar::new(fraction)
-                    .desired_height(6.)
-                    .fill(t.accent),
-            );
-            ui.horizontal(|ui| {
+            active.paint(ui, t);
+        }
+        if let Some((saved, installer)) = &state.saved {
+            line(ui, t);
+            ui.label(heading("Installer verified and ready", 15., t.text));
+            if state.availability.format == Some(installer.format) {
                 ui.label(label(
-                    format!("{} of {}", size(bytes), size(active.size)),
+                    "Prepare the new version in place. You decide when to restart.",
                     13.,
                     t.muted,
                 ));
-                if active.cancel.load(Ordering::Relaxed) {
-                    ui.label(label("Stopping…", 12., t.dim));
-                } else if ghost(ui, t, "Stop download") {
-                    active.cancel.store(true, Ordering::Relaxed);
+                if ui
+                    .add_enabled_ui(!state.busy() && self.busy.is_none(), |ui| {
+                        button(ui, t, "Prepare update", Some(Icon::Restart), Kind::Primary)
+                            .clicked()
+                    })
+                    .inner
+                {
+                    stage = Some(Operation::install(installer));
                 }
-            });
-            ui.ctx().request_repaint_after(Duration::from_millis(100));
-        }
-        if let Some(saved) = &state.saved {
-            line(ui, t);
-            ui.label(heading("Installer verified and ready", 15., t.text));
-            ui.label(label(
-                directions(
-                    saved
-                        .extension()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or_default(),
-                ),
-                13.,
-                t.muted,
-            ));
+            } else {
+                ui.label(label(directions(installer.format), 13., t.muted));
+            }
             if button(
                 ui,
                 t,
@@ -302,6 +435,9 @@ impl Studio {
             {
                 reveal = saved.parent().map(std::path::Path::to_owned);
             }
+        }
+        if let Some(op) = stage {
+            state.stage(op, &self.bus);
         }
         if let Some(installer) = download {
             state.download(installer, &self.bus);

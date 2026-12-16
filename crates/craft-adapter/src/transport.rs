@@ -28,7 +28,7 @@ fn receive(reader: &mut impl BufRead) -> Result<Value> {
 
 pub struct Mcp {
     child: Child,
-    _lease: Option<std::fs::File>,
+    _lease: Option<crate::installation::ModuleLease>,
     input: ChildStdin,
     output: Receiver<Result<Value>>,
     next_id: u64,
@@ -72,7 +72,7 @@ impl Mcp {
         args: Vec<OsString>,
         endpoint: Option<&Endpoint>,
         app: App,
-        lease: Option<std::fs::File>,
+        lease: Option<crate::installation::ModuleLease>,
     ) -> Result<Self> {
         let mut cmd = project::worker_command(cli);
         cmd.args(args)

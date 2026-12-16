@@ -51,6 +51,7 @@ pub struct Loaded {
 }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Picker {
+    Catalog,
     Voice,
     StyleFolder,
     Logo,

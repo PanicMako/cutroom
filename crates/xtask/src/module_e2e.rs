@@ -22,6 +22,7 @@ use std::{
     thread,
     time::Duration,
 };
+pub mod ui_check;
 const APP: App = App::Sound;
 struct Mirror {
     base: String,
@@ -31,6 +32,9 @@ struct Mirror {
 }
 impl Mirror {
     fn start(folder: PathBuf) -> Result<Self> {
+        Self::with_delay(folder, false)
+    }
+    fn with_delay(folder: PathBuf, delay: bool) -> Result<Self> {
         let server = tiny_http::Server::http("127.0.0.1:0").map_err(|e| anyhow::anyhow!("{e}"))?;
         let base = format!(
             "http://{}",
@@ -49,10 +53,23 @@ impl Mirror {
                 if !name.contains(['/', ':', '\\'])
                     && let Ok(file) = File::open(path)
                 {
-                    if name.ends_with(".tar.zst") {
-                        count.fetch_add(1, Ordering::SeqCst);
+                    if name.ends_with(".tar.zst")
+                        && count.fetch_add(1, Ordering::SeqCst) == 0
+                        && delay
+                    {
+                        let length = file
+                            .metadata()
+                            .ok()
+                            .and_then(|m| usize::try_from(m.len()).ok());
+                        let reader = ui_check::SlowFirstDownload {
+                            file,
+                            remaining: Some(4 * 1024 * 1024),
+                        };
+                        let _ = request
+                            .respond(tiny_http::Response::empty(200).with_data(reader, length));
+                    } else {
+                        let _ = request.respond(tiny_http::Response::from_file(file));
                     }
-                    let _ = request.respond(tiny_http::Response::from_file(file));
                 } else {
                     let _ = request.respond(tiny_http::Response::empty(404));
                 }
@@ -360,11 +377,59 @@ pub fn check() -> Result<()> {
     );
     flip(&archive)?;
     println!("Rejected a byte-altered archive using SHA-256");
-    manager.apply(APP, Install)?;
+    let offers = manager.check_updates()?;
+    let download = &manifests[0].artifacts[&platform()];
+    ensure!(
+        offers.editors.is_empty()
+            && offers.offers
+                == [module_manager::Offer {
+                    app: APP,
+                    version: version(1),
+                    bytes: download.size
+                }],
+        "The catalog did not advertise the compatible uninstalled editor and its download size."
+    );
+    let mut partial = Vec::new();
+    let stopped = manager.apply_with_progress(APP, Install, |n, total| {
+        partial.push((n, total));
+        n < total / 5
+    });
+    ensure!(
+        stopped == Err(Error::Cancelled)
+            && partial.first() == Some(&(0, download.size))
+            && partial
+                .last()
+                .is_some_and(|(n, total)| *n > 0 && *n < *total)
+            && !home.metadata(APP).exists()
+            && fs::read_dir(home.folder(APP))?.next().is_none(),
+        "Stopping the download left an installation or temporary files behind."
+    );
+    let mut progress = Vec::new();
+    let installed = manager.apply_with_progress(APP, Install, |n, total| {
+        progress.push((n, total));
+        true
+    })?;
+    ensure!(
+        progress.len() > 3
+            && progress.first() == Some(&(0, download.size))
+            && progress.last() == Some(&(download.size, download.size))
+            && progress
+                .windows(2)
+                .all(|pair| pair[0].0 <= pair[1].0 && pair[0].1 == pair[1].1)
+            && installed.installed_bytes > 0
+            && installed.managed_bytes > installed.installed_bytes
+            && !installed.repair,
+        "Installation size or transfer progress was inaccurate."
+    );
+    println!(
+        "Verified {} byte reports, stopped before activation, retried and installed {} bytes.",
+        progress.len(),
+        installed.installed_bytes
+    );
     current(1)?;
     verify_launch(&profile, true)?;
     let lease = home.lease(APP)?;
-    for action in [Update, Disable, Uninstall] {
+    for action in [Update, Disable, Uninstall, Enable, Reinstall, Rollback] {
         ensure!(
             manager.apply(APP, action) == Err(Error::InUse),
             "Active editor was modified."
@@ -399,6 +464,14 @@ pub fn check() -> Result<()> {
             && manager.status(APP)?.version == Some(version(1)),
         "The read-only update check selected an incompatible target or changed the installation."
     );
+    let before = fs::read(home.metadata(APP))?;
+    ensure!(
+        manager.apply_with_progress(APP, Update, |n, total| n < total) == Err(Error::Cancelled)
+            && before == fs::read(home.metadata(APP))?
+            && !home.folder(APP).join(version(2).to_string()).exists(),
+        "Stopping on the final chunk changed the installed version."
+    );
+    current(1)?;
     manager.apply(APP, Update)?;
     current(2)?;
     ensure!(
@@ -407,6 +480,28 @@ pub fn check() -> Result<()> {
     );
     manager.apply(APP, Rollback)?;
     current(1)?;
+    let active = home
+        .folder(APP)
+        .join(version(1).to_string())
+        .join("module.toml");
+    let mut legacy = manifests[0].metadata();
+    for tier in legacy.embed_tiers.values_mut() {
+        *tier = 1;
+    }
+    fs::write(&active, toml::to_string_pretty(&legacy)?)?;
+    let old = manager.status(APP)?;
+    ensure!(
+        old.repair
+            && !old.enabled
+            && !old.actions().contains(&Enable)
+            && manager.apply(APP, Enable) == Err(Error::Repair),
+        "A legacy floating editor was marked runnable."
+    );
+    manager.apply(APP, Reinstall)?;
+    current(1)?;
+    println!(
+        "A legacy floating editor was blocked, repaired from a verified package and re-enabled."
+    );
     manager.apply(APP, Uninstall)?;
     ensure!(
         !home.folder(APP).exists() && !manager.status(APP)?.enabled,
@@ -477,6 +572,14 @@ pub fn check() -> Result<()> {
     ensure!(
         !offline.status(APP)?.enabled && offline.home.resolve(APP, true).is_none(),
         "Uninstalled Sound was still usable."
+    );
+    let removed = offline.status(APP)?;
+    ensure!(
+        removed.version.is_none()
+            && !removed.bundled
+            && removed.included_version == original.version
+            && removed.last_used == original.version,
+        "The editor list lost the version available for an offline restore."
     );
     let restored = offline.apply(APP, Reinstall)?;
     ensure!(

@@ -17,7 +17,9 @@
    │ EffectCraft process │  │ (Codex / Claude /   │  └────────────────────┘
    │ PhotoCraft process  │  │  Gemini / any ACP)  │
    │ SoundCraft process  │  └──────────┬──────────┘
-   └───────────┬─────────┘             │ MCP tools
+   │ VectorCraft process │             │ MCP tools
+   │ AniCraft process    │             │
+   └───────────┬─────────┘             │
                │ CLI / MCP / --control  │
    ┌───────────▼───────────────────────▼──────────────┐
    │ media-brain daemon (index, proxies, transcripts)  │
@@ -48,7 +50,7 @@ helper compiles separately in the shell and each pinned desktop build.
 | `craft-adapter` | Stable intents → per-app commands over CLI, MCP and the control channel |
 | `craft-host` | Supervises editors, health checks, file sheets, input and frame exchange |
 | `cutroom-pane` | Windowless eframe backend, IOSurface, D3D12 and Vulkan GPU exchange |
-| `module-manager` | Manifests, index, download/verify/install, compatibility, rollback |
+| `module-manager` | Signed catalogs, editor activation and rollback, app downloads and a private updater executable |
 | `acp-client` | ACP discovery, registry installs, handshake, CLI status, scoped sessions and permission responses |
 | `mcp-hub` | Per-task MCP relays, validation and approval, project edits and typed editor operations through craft-adapter |
 | `media-brain` | Daemon: proxies, transcripts, shots, audio analysis, quality flags, index |
@@ -109,6 +111,29 @@ binds the proposed cut and previous state to one session. A write consumes that
 identifier and checks for intervening edits. History records the author, source
 of the decisions and the before and after states. The host requests user approval
 for each chat write. A read-only chat question leaves pending settings untouched.
+
+## Release and installation boundaries
+
+An installed app owns its private binaries and read-only resources. Video and
+Motion ship in the signed payload. Optional editor archives come from a signed
+HTTPS catalog, an embedded offline catalog or a separately selected local
+folder. The compiled key determines trust. A changed URL or folder never
+selects a new publisher. A per-key revision counter prevents replay.
+
+Desktop and CLI sessions hold shared leases. The installer needs an exclusive
+lease and a clean document decision. A worker verifies the staged archive,
+switches the active version, probes the public adapter and saves an activation
+record. It keeps one previous working editor. Removal records a tombstone so
+an absent editor cannot silently fall back to a local developer binary.
+
+For app upgrades, the private updater checks the parent process and repeats
+the signed offer and package checks. It signals readiness over a pipe. The
+shell requests a clean shutdown only after the user asks to restart. Closing
+the pipe without a commit vetoes installation. After parent exit, macOS and
+AppImage installations use atomic exchange. Windows Installer uses signed MSI
+packages. A headless health check validates the installed version, resources
+and executables before the previous copy can be retired. See [updates](MODULES.md)
+and the [release process](CI.md#weekly-editor-channel).
 
 ## Threading
 The UI thread draws and submits requests. Worker threads and Tokio tasks

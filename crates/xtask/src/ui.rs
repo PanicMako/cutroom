@@ -462,13 +462,29 @@ const SHOTS: &[(&str, u8, u8, &[&str])] = &[
         "modules",
         0,
         0,
-        &["Modules", "Editors", "Agents", "Manage", "Done"],
+        &[
+            "Modules",
+            "Editors",
+            "Agents",
+            "Manage",
+            "Done",
+            "Installed",
+            "Latest",
+            "Refresh",
+        ],
     ),
     (
         "manage",
         0,
         0,
-        &["Modules", "Update", "Disable", "Reinstall", "Uninstall"],
+        &[
+            "Modules",
+            "Update",
+            "Disable",
+            "Reinstall",
+            "Uninstall",
+            "Delete",
+        ],
     ),
     (
         "session-settings",
@@ -657,6 +673,44 @@ pub fn check(dir: &Path) -> Result<()> {
         );
     }
     let shots = &report["shots"];
+    for (name, enabled, labels) in [
+        (
+            "delete-editor",
+            true,
+            &["Uninstall Video?", "Confirm uninstall", "Cancel"][..],
+        ),
+        (
+            "editor-removed",
+            false,
+            &["Removed", "Reinstall", "Included build"][..],
+        ),
+        (
+            "editor-reinstalled",
+            true,
+            &["Included", "Disable", "Delete"][..],
+        ),
+        ("editor-off", false, &["Disabled", "Enable"][..]),
+        ("editor-on", true, &["Included", "Disable"][..]),
+    ] {
+        let shot = &shots[name];
+        let image = image::open(dir.join(format!("{name}.png")))?.to_rgb8();
+        let expected = if enabled {
+            serde_json::json!([0, 1, 2, 3, 4, 5, 6])
+        } else {
+            serde_json::json!([0, 2, 3, 4, 5, 6])
+        };
+        ensure!(
+            shot["available"] == expected && shot["light"] == light_review(),
+            "Wrong editor availability or appearance in {name}."
+        );
+        for text in labels {
+            ensure!(
+                has_label(shot, &image, text),
+                "Missing editor status {text} in {name}."
+            );
+        }
+    }
+    check_inventory(dir, shots)?;
     check_interaction(dir, shots)?;
     check_chat(dir, shots)?;
     check_appearance(dir, shots)?;
@@ -728,6 +782,89 @@ pub fn check(dir: &Path) -> Result<()> {
     );
     verify::verify(&project)
 }
+fn check_inventory(dir: &Path, shots: &Value) -> Result<()> {
+    for name in ["modules", "manage", "compact-manage"] {
+        let shot = &shots[name];
+        let image = image::open(dir.join(format!("{name}.png")))?.to_rgb8();
+        let labels = shot["labels"].as_array().context("Missing editor labels")?;
+        let header = |title: &str| -> Result<[f32; 4]> {
+            ensure!(
+                has_label(shot, &image, title),
+                "Invisible {title} in {name}."
+            );
+            let v = labels
+                .iter()
+                .find(|v| v["text"] == title)
+                .context("Missing heading")?;
+            Ok(serde_json::from_value(v["rect"].clone())?)
+        };
+        let editor = header("Editor")?;
+        let installed = header("Installed")?;
+        let latest = header("Latest")?;
+        ensure!(
+            editor[2] + 50. < installed[0] && installed[2] + 50. < latest[0],
+            "Editor column headings are crowded in {name}."
+        );
+        if name == "compact-manage" {
+            let width = image.width() as f64 / shot["scale"].as_f64().context("Missing scale")?;
+            ensure!(
+                (width - 980.).abs() < 2.
+                    && shot["light"] == light_review()
+                    && has_label(shot, &image, "Delete")
+                    && has_label(shot, &image, "Reinstall"),
+                "Missing narrow editor management controls."
+            );
+        }
+        for app in craft_adapter::APPS {
+            let title = format!("{app:?}");
+            let row = labels
+                .iter()
+                .find(|l| {
+                    l["text"] == title
+                        && l["rect"][1].as_f64().is_some_and(|y| y > editor[3] as f64)
+                })
+                .with_context(|| format!("No visible {app:?} in {name}"))?;
+            let rect: [f32; 4] = serde_json::from_value(row["rect"].clone())?;
+            ensure!(
+                (rect[0] - editor[0]).abs() <= 3.,
+                "Misaligned {app:?} in {name}"
+            );
+            if app == craft_adapter::App::Animation {
+                let footer = labels
+                    .iter()
+                    .find(|l| {
+                        l["text"]
+                            .as_str()
+                            .is_some_and(|s| s.starts_with("Switch an editor off"))
+                    })
+                    .context("Missing editor management guidance")?;
+                ensure!(
+                    rect[3] as f64 + 18. <= footer["rect"][1].as_f64().unwrap_or_default(),
+                    "Last editor status clipped in {name}."
+                );
+            }
+            for col in [installed, latest] {
+                ensure!(
+                    labels.iter().any(|entry| {
+                        entry["text"]
+                            .as_str()
+                            .is_some_and(|s| s.contains("+cutroom."))
+                            && entry["rect"][0]
+                                .as_f64()
+                                .is_some_and(|x| (x - col[0] as f64).abs() <= 3.)
+                            && entry["rect"][1]
+                                .as_f64()
+                                .is_some_and(|y| (y - rect[1] as f64).abs() <= 4.)
+                    }),
+                    "Version columns are out of alignment for {app:?} in {name}."
+                );
+            }
+        }
+    }
+    println!("Editor names, installed and available versions align at 980 and 1300 pt.");
+    Ok(())
+}
+
 fn check_interaction(dir: &Path, shots: &Value) -> Result<()> {
     for (name, task) in [
         ("indexing", "Index"),

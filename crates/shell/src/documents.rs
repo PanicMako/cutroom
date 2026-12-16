@@ -16,6 +16,7 @@ use ui_kit::{PERSONAS, action, ghost, label};
 
 pub enum Transition {
     Quit,
+    Restart,
     Project(Import),
     Document { tab: usize, index: Option<usize> },
     Module(App, module_manager::Action),
@@ -24,7 +25,7 @@ pub enum Transition {
 impl Transition {
     fn affects(&self, tab: usize) -> bool {
         match self {
-            Self::Quit | Self::Project(_) => true,
+            Self::Quit | Self::Restart | Self::Project(_) => true,
             Self::Document { tab: n, .. } => *n == tab,
             Self::Module(app, _) => APPS[tab - 1] == *app,
         }
@@ -33,6 +34,7 @@ impl Transition {
     fn purpose(&self) -> &'static str {
         match self {
             Self::Quit => "quitting",
+            Self::Restart => "restarting for the update",
             Self::Project(_) => "switching projects",
             Self::Document { .. } => "switching documents",
             Self::Module(..) => "changing this editor",
@@ -201,6 +203,7 @@ impl Studio {
 
     fn finish_transition(&mut self, goal: Transition) {
         match goal {
+            Transition::Restart => self.restart_after_update(),
             Transition::Quit => {
                 self.editors.exit_confirmed = true;
                 self.bus.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -305,6 +308,7 @@ mod tests {
     fn guard_only_affects_documents_that_will_be_replaced() {
         for n in 1..=6 {
             assert!(Transition::Quit.affects(n));
+            assert!(Transition::Restart.affects(n));
             assert!(Transition::Project(Import::Files(vec![])).affects(n));
             let change = Transition::Module(App::Photo, module_manager::Action::Uninstall);
             assert_eq!(change.affects(n), n == 3);

@@ -4,6 +4,7 @@ Only the publisher checks out the writable default branch. The native build
 jobs never see the module signing key or a token that could advance a pin.
 """
 import argparse
+import channel
 from contextlib import contextmanager
 import json
 import os
@@ -114,6 +115,26 @@ def configuration(module, ref):
     return repo, tag, change
 
 
+def sign(key, repo, tag, flags):
+    # Build from the reviewed publisher checkout. Never execute a binary
+    # downloaded from an upstream build job or pass credentials to cargo.
+    subprocess.run(["cargo", "build", "--locked", "-p", "xtask"], check=True)
+    signer = CARGO / "debug/xtask"
+    env = dict(os.environ, INDEX_SIGNING_KEY=key)
+    env.pop("GH_TOKEN", None)
+    subprocess.run([signer, "release-index", "--repo", repo, "--tag", tag, *flags],
+                   check=True, env=env)
+
+
+def validate_and_commit(tag, staged):
+    subprocess.run(["cargo", "test", "--locked", "-p", "module-manager"], check=True)
+    files = upload_files(True)
+    git("add", "--", *(path.relative_to(ROOT) for path in staged))
+    git("diff", "--cached", "--check")
+    git(*channel.BOT, "commit", "-m", f"Release {tag} and update the signed module catalog")
+    return files
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ref")
@@ -138,25 +159,17 @@ def main():
         raise ValueError("Set the release public key before signing the index")
     from contextlib import nullcontext
     from upstream import proposed_pin
+    previous = DIST / "previous"
+    parent = channel.previous(previous)
+    flags = ["--module", args.module] if args.module else []
+    if parent:
+        flags.extend(["--previous", previous])
     with proposed_pin(change) if change else nullcontext():
-        subprocess.run(["cargo", "build", "--locked", "-p", "xtask"], check=True)
-        signer = CARGO / "debug/xtask"
-        flags = ["--module", args.module] if args.module else []
-        env = dict(os.environ, INDEX_SIGNING_KEY=key)
-        env.pop("GH_TOKEN", None)
-        subprocess.run([signer, "release-index", "--repo", repo, "--tag", tag, *flags],
-                       check=True, env=env)
+        sign(key, repo, tag, flags)
     with promotion(change) as staged:
-        subprocess.run(["cargo", "test", "--locked", "-p", "module-manager"], check=True)
-        files = upload_files(True)
-        git("add", "--", *(path.relative_to(ROOT) for path in staged))
-        git("diff", "--cached", "--check")
-        git("-c", "user.name=github-actions[bot]",
-            "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com",
-            "commit", "-m", f"Release {tag} and update the signed module catalog")
+        files = validate_and_commit(tag, staged)
         upload(repo, tag, files, commit, not args.module)
-        # One fast-forward publishes both pins and signatures. Never force.
-        git("push", "origin", "HEAD:refs/heads/" + os.environ["DEFAULT_BRANCH"])
+        channel.promote(parent, "Publish " + tag, os.environ["DEFAULT_BRANCH"])
 
 
 if __name__ == "__main__":

@@ -223,7 +223,8 @@ def main():
             run(*cmd, cwd=ROOT)
         installers(stage, args.native)
         if args.release_artifacts:
-            collect_artifacts(stage, DIST, bool(os.getenv("CUTROOM_INDEX_PUBLIC_KEY")))
+            collect_artifacts(stage, DIST, bool(os.getenv("CUTROOM_INDEX_PUBLIC_KEY"))
+                              and os.getenv("GITHUB_EVENT_NAME") != "workflow_dispatch")
 
 
 if __name__ == "__main__":

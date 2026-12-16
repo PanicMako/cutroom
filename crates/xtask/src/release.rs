@@ -19,6 +19,12 @@ pub struct Options {
     /// Omit for a shell release with both default modules.
     #[arg(long)]
     module: Option<String>,
+    /// Publish all six editor matrices together, using a unique Actions run.
+    #[arg(long, conflicts_with = "module")]
+    weekly: Option<String>,
+    /// Previously published signed catalog from the protected channel branch.
+    #[arg(long)]
+    previous: Option<PathBuf>,
     #[arg(long)]
     repo: String,
     #[arg(long)]
@@ -119,6 +125,18 @@ fn public(m: &Manifest) -> bool {
     m.artifacts.values().all(|a| a.url.starts_with("https://"))
 }
 
+fn batch_tag(run: &str) -> Result<String> {
+    ensure!(
+        run.split_once('-')
+            .is_some_and(|(id, attempt)| [id, attempt]
+                .into_iter()
+                .all(|s| !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit()))),
+        "Expected a run number and attempt."
+    );
+    let digest = media_brain::hash(&root().join("modules/index.toml"))?;
+    Ok(format!("editors-{}-{run}", &digest[..16]))
+}
+
 fn prepare(
     opts: &Options,
     mut catalog: Catalog,
@@ -133,7 +151,9 @@ fn prepare(
                     .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))),
         "Expected a GitHub owner and repository."
     );
-    let (tag, apps) = if let Some(name) = &opts.module {
+    let (tag, apps) = if let Some(run) = &opts.weekly {
+        (batch_tag(run)?, APPS.to_vec())
+    } else if let Some(name) = &opts.module {
         let app = *APPS
             .iter()
             .find(|a| a.id() == name)
@@ -159,7 +179,7 @@ fn prepare(
         assets: &opts.assets,
         files: Vec::new(),
     };
-    if opts.module.is_none() {
+    if opts.module.is_none() && opts.weekly.is_none() {
         let next = incoming.shell()?;
         ensure!(
             catalog
@@ -184,7 +204,9 @@ fn prepare(
             );
             if editor.version == prior.version && public(prior) {
                 ensure!(
-                    opts.module.is_none() && editor.upstream == prior.upstream,
+                    opts.module.is_none()
+                        && editor.metadata() == prior.metadata()
+                        && prior.artifacts.len() == TARGETS.len(),
                     "The published module version is immutable."
                 );
                 // A later shell can include this same pinned version. Keep
@@ -215,6 +237,12 @@ fn prepare(
             latest.upstream == Manifest::pinned(app, 1).upstream,
             "The source locks and candidate catalog disagree."
         );
+        if opts.weekly.is_some() {
+            ensure!(
+                public(latest) && latest.artifacts.len() == TARGETS.len(),
+                "The weekly catalog must have every editor on all six targets."
+            );
+        }
     }
     // The local development snapshot uses relative archive names. Never
     // advertise these files to users of the HTTPS store.
@@ -265,19 +293,29 @@ fn sign(opts: &Options, prior: Catalog, keys: &KeyPair) -> Result<()> {
 }
 
 pub fn run(opts: Options) -> Result<()> {
-    let dir = root().join("modules");
+    let dir = opts
+        .previous
+        .clone()
+        .unwrap_or_else(|| root().join("modules"));
     let original = fs::read_to_string(dir.join("index.pub"))?;
-    let prior = Repository::local(&dir.join("index.json"), &original)?.fetch()?;
     let keys = bundle::publisher_key()?;
     let key = keys.pk.to_base64();
     let expected = std::env::var("CUTROOM_INDEX_PUBLIC_KEY")
         .context("Configure the public key used by release builds.")?;
+    let prior = if opts.previous.is_some() {
+        Repository::verified_channel(&dir, &expected)?
+    } else {
+        Repository::local(&dir.canonicalize()?.join("index.json"), &original)?.fetch()?
+    };
     ensure!(
         key == expected.trim(),
         "The private key does not match the distributed public key."
     );
     ensure!(
-        original.trim() == key || (prior.shell.is_none() && !prior.modules.iter().any(public)),
+        original.trim() == key
+            || (opts.previous.is_none()
+                && prior.shell.is_none()
+                && !prior.modules.iter().any(public)),
         "Rotate an established signing key in a separate, reviewed migration."
     );
     sign(&opts, prior, &keys)

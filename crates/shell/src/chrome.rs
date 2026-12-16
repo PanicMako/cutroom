@@ -455,7 +455,8 @@ impl Studio {
             Dialog::Shortcuts => 592.,
             Dialog::Appearance => 577.,
             Dialog::Exports => 844.,
-            Dialog::Store | Dialog::Hooks | Dialog::Styles => 604.,
+            Dialog::Store => 706.,
+            Dialog::Hooks | Dialog::Styles => 604.,
             Dialog::Brand | Dialog::History | Dialog::Narration => 678.,
             _ => 480.,
         };

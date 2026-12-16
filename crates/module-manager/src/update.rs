@@ -1,5 +1,5 @@
-//! Checks are explicit. Downloading an app installer only publishes a
-//! verified file to the user's update directory. It never runs the installer.
+//! Downloading only publishes a verified file. Explicit approval, clean document
+//! shutdown and a separate updater process are required for replacement.
 use crate::{App, Artifact, Catalog, Error, Manager, Result, archive, installer_formats};
 use semver::Version;
 use std::{fs, io::Read, path::PathBuf};
@@ -9,7 +9,7 @@ pub struct Installer {
     pub version: Version,
     pub format: &'static str,
     target: String,
-    artifact: Artifact,
+    pub(crate) artifact: Artifact,
 }
 impl Installer {
     pub fn size(&self) -> u64 {
@@ -24,14 +24,26 @@ pub struct EditorUpdate {
     pub offered: Version,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Offer {
+    pub app: App,
+    pub version: Version,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Updates {
     pub revision: u64,
     pub offline: bool,
     pub installers: Vec<Installer>,
     pub editors: Vec<EditorUpdate>,
+    pub offers: Vec<Offer>,
 }
 
-fn installers(catalog: &Catalog, target: &str, current: &Version) -> Result<Vec<Installer>> {
+pub(crate) fn installers(
+    catalog: &Catalog,
+    target: &str,
+    current: &Version,
+) -> Result<Vec<Installer>> {
     let Some(release) = &catalog.shell else {
         return Ok(Vec::new());
     };
@@ -55,7 +67,7 @@ fn installers(catalog: &Catalog, target: &str, current: &Version) -> Result<Vec<
         .collect()
 }
 
-fn running_version() -> Version {
+pub(crate) fn running_version() -> Version {
     env!("CARGO_PKG_VERSION")
         .parse()
         .expect("valid app version")
@@ -65,11 +77,17 @@ impl Manager {
     pub fn check_updates(&self) -> Result<Updates> {
         let catalog = self.catalog()?;
         let mut editors = Vec::new();
+        let mut offers = Vec::new();
         for item in self.inventory()? {
-            let Some(installed) = item.version else {
+            let Ok(module) = catalog.select(item.app, None, &self.api, &self.target) else {
                 continue;
             };
-            if let Ok(module) = catalog.select(item.app, None, &self.api, &self.target)
+            offers.push(Offer {
+                app: item.app,
+                version: module.version.clone(),
+                bytes: module.compatible(&self.api, &self.target)?.size,
+            });
+            if let Some(installed) = item.version
                 && installed < module.version
             {
                 editors.push(EditorUpdate {
@@ -87,6 +105,7 @@ impl Manager {
                 .is_some_and(crate::Repository::is_offline),
             installers: installers(&catalog, &self.target, &running_version())?,
             editors,
+            offers,
         })
     }
 
@@ -133,6 +152,13 @@ impl Manager {
                 .set_permissions(fs::Permissions::from_mode(0o700))?;
         }
         stage.as_file().sync_all()?;
+        let dest = self.installer_path(&choice)?;
+        stage.persist(&dest).map_err(|_| Error::Storage)?;
+        Ok(dest)
+    }
+
+    pub(crate) fn installer_path(&self, choice: &Installer) -> Result<PathBuf> {
+        let directory = self.home.root.join("updates");
         let name = project::BRAND.name.replace(' ', "-");
         if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '-') {
             return Err(Error::Storage);
@@ -141,7 +167,6 @@ impl Manager {
             "{name}-{}-{}.{}",
             choice.version, choice.target, choice.format
         ));
-        stage.persist(&dest).map_err(|_| Error::Storage)?;
         Ok(dest)
     }
 }

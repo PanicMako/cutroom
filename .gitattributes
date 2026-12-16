@@ -5,3 +5,4 @@ modules/**/index.json text eol=lf
 modules/**/index.json.minisig text eol=lf
 modules/**/index.pub text eol=lf
 scripts/*.sh text eol=lf
+modules/index.toml text eol=lf

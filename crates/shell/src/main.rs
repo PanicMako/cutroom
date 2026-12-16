@@ -37,6 +37,8 @@ use std::{path::PathBuf, time::Instant};
 struct Options {
     /// Open an existing project or import a folder.
     path: Option<PathBuf>,
+    #[arg(long, hide = true)]
+    update_health: Option<String>,
     #[arg(long)]
     pro: bool,
     #[arg(long)]
@@ -63,6 +65,12 @@ fn title(persona: &str) -> String {
 fn main() {
     let start = Instant::now();
     let args = Options::parse();
+    if let Some(version) = &args.update_health {
+        if version != env!("CARGO_PKG_VERSION") || module_manager::self_update::health().is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_time()
@@ -132,6 +140,7 @@ fn main() {
         std::process::exit(1);
     }
     runtime.shutdown_timeout(std::time::Duration::from_secs(2));
+    modules::updates::commit_on_exit();
 }
 #[test]
 fn title_tracks_current_persona() {

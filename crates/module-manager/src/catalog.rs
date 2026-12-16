@@ -7,7 +7,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     fs::File,
     io::Read,
-    path::Path,
+    path::{Path, PathBuf},
     time::Duration,
 };
 use url::Url;
@@ -75,7 +75,7 @@ impl Manifest {
             shell_api: ">=0.1, <0.2".parse().unwrap(),
             icon: format!("icons/{}.svg", app.id()),
             embed_tiers: ["macos", "windows", "linux"]
-                .map(|os| (os.into(), 1))
+                .map(|os| (os.into(), 3))
                 .into_iter()
                 .collect(),
             intents: app.intents(true).into_iter().map(str::to_owned).collect(),
@@ -87,8 +87,14 @@ impl Manifest {
         m.artifacts.clear();
         m
     }
+    pub(crate) fn supports_pane(&self, shell: &Version, target: &str) -> bool {
+        self.shell_api.matches(shell)
+            && target
+                .split_once('-')
+                .is_some_and(|(os, _)| self.embed_tiers.get(os) == Some(&3))
+    }
     pub fn compatible(&self, shell: &Version, target: &str) -> Result<&Artifact> {
-        if !self.shell_api.matches(shell) {
+        if !self.supports_pane(shell, target) {
             return Err(Error::Incompatible);
         }
         self.artifacts.get(target).ok_or(Error::Target)
@@ -204,7 +210,7 @@ impl Catalog {
         if choices.is_empty() {
             return Err(Error::Missing);
         }
-        choices.retain(|m| m.shell_api.matches(shell));
+        choices.retain(|m| m.supports_pane(shell, target));
         if choices.is_empty() {
             return Err(Error::Incompatible);
         }
@@ -246,6 +252,32 @@ impl Repository {
         let url = Url::from_file_path(index).map_err(|_| Error::Network)?;
         Self::new(url.as_str(), key)
     }
+    /// A no-op release decision must authenticate both catalogs against the
+    /// configured publisher. The public one must be the HTTPS subset of the
+    /// complete one, including the same revision and shell installer records.
+    pub fn verified_channel(folder: &Path, trusted: &str) -> Result<Catalog> {
+        let folder = folder.canonicalize()?;
+        let read = |dir: &Path| -> Result<Catalog> {
+            if std::fs::read_to_string(dir.join("index.pub"))?.trim() != trusted.trim() {
+                return Err(Error::Signature);
+            }
+            Self::local(&dir.join("index.json"), trusted)?.fetch()
+        };
+        let source = read(&folder)?;
+        let public = read(&folder.join("public"))?;
+        let expected = source
+            .modules
+            .iter()
+            .filter(|m| m.artifacts.values().all(|a| a.url.starts_with("https://")));
+        if source.revision != public.revision
+            || source.shell != public.shell
+            || !expected.eq(public.modules.iter())
+        {
+            return Err(Error::Catalog);
+        }
+        Ok(source)
+    }
+
     pub fn configured() -> Result<Self> {
         let key = Self::trusted_key();
         if let Ok(address) = std::env::var("CUTROOM_INDEX_URL") {
@@ -255,7 +287,9 @@ impl Repository {
             return Self::new(address, key);
         }
         if let Some(directory) = project::resources() {
-            return Self::local(&directory.join("catalog/index.json"), key);
+            let home = crate::ModuleHome::standard();
+            let location = Self::local_source(directory, &home.root, key);
+            return Self::local(&location, key);
         }
         let bundle = std::env::current_exe()?
             .parent()
@@ -269,11 +303,42 @@ impl Repository {
             key,
         )
     }
+    pub(crate) fn selection(root: &Path, key: &str) -> PathBuf {
+        let id = hex::encode(Sha256::digest(key.trim()));
+        root.join(format!("editor-source-{id}.json"))
+    }
+    pub(crate) fn local_source(resources: &Path, root: &Path, key: &str) -> PathBuf {
+        let included = resources.join("catalog/index.json");
+        if included.is_file() {
+            return included;
+        }
+        if let Ok(data) = std::fs::read(Self::selection(root, key))
+            && let Ok(folder) = serde_json::from_slice::<PathBuf>(&data)
+            && folder.is_absolute()
+            && folder.join("index.json").is_file()
+        {
+            return folder.join("index.json");
+        }
+        // A local slim build can ship the archives separately. A copied app
+        // may reconnect this folder in Updates. Never trust the folder's key.
+        let sibling = resources
+            .ancestors()
+            .nth(if cfg!(target_os = "macos") { 3 } else { 2 });
+        if let Some(folder) = sibling {
+            let nearby = folder
+                .join(format!("{} Editors", project::BRAND.name))
+                .join("index.json");
+            if nearby.is_file() {
+                return nearby;
+            }
+        }
+        included
+    }
     pub fn trusted_key() -> &'static str {
         option_env!("CUTROOM_INDEX_PUBLIC_KEY")
             .unwrap_or(include_str!("../../../modules/index.pub"))
     }
-    fn read(&self, url: &Url) -> Result<Box<dyn Read>> {
+    pub(crate) fn read(&self, url: &Url) -> Result<Box<dyn Read>> {
         if !permitted(url) {
             return Err(Error::Network);
         }
@@ -281,21 +346,30 @@ impl Repository {
             if self.url.scheme() != "file" {
                 return Err(Error::Network);
             }
+            let local = |error: std::io::Error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    Error::OfflineSource
+                } else {
+                    Error::Storage
+                }
+            };
             let directory = self
                 .url
                 .to_file_path()
                 .map_err(|_| Error::Network)?
                 .parent()
                 .ok_or(Error::Network)?
-                .canonicalize()?;
+                .canonicalize()
+                .map_err(local)?;
             let path = url
                 .to_file_path()
                 .map_err(|_| Error::Network)?
-                .canonicalize()?;
+                .canonicalize()
+                .map_err(local)?;
             if !path.starts_with(directory) {
                 return Err(Error::Network);
             }
-            return Ok(Box::new(File::open(path)?));
+            return Ok(Box::new(File::open(path).map_err(local)?));
         }
         let https = url.scheme() == "https";
         if !https && self.url.scheme() != "http" {
@@ -321,7 +395,7 @@ impl Repository {
     pub(crate) fn stream(&self, artifact: &Artifact) -> Result<Box<dyn Read>> {
         self.read(&self.url.join(&artifact.url).map_err(|_| Error::Network)?)
     }
-    fn bytes(&self, url: &Url, limit: u64) -> Result<Vec<u8>> {
+    pub(crate) fn bytes(&self, url: &Url, limit: u64) -> Result<Vec<u8>> {
         let mut buf = Vec::new();
         self.read(url)?
             .take(limit + 1)
@@ -395,6 +469,34 @@ mod tests {
         }
     }
     #[test]
+    fn an_older_floating_window_catalog_is_readable_but_cannot_be_installed() {
+        let app = App::Video;
+        let target = "macos-aarch64";
+        let shell = Version::new(0, 1, 0);
+        let mut old = Manifest::pinned(app, 1);
+        old.embed_tiers.insert("macos".to_owned(), 1);
+        old.artifacts.insert(
+            target.to_owned(),
+            Artifact {
+                url: "old.tar.zst".into(),
+                size: 1024,
+                sha256: "0".repeat(64),
+            },
+        );
+        let catalog = Catalog {
+            schema: 1,
+            revision: 1,
+            modules: vec![old.clone()],
+            shell: None,
+        };
+        catalog.validate().unwrap();
+        assert_eq!(old.compatible(&shell, target), Err(Error::Incompatible));
+        assert_eq!(
+            catalog.select(app, None, &shell, target),
+            Err(Error::Incompatible)
+        );
+    }
+    #[test]
     fn semantic_versions_and_compatible_targets_take_precedence() {
         let app = App::Video;
         let mut catalog = Catalog {
@@ -437,4 +539,74 @@ mod tests {
         catalog.modules.push(catalog.modules[0].clone());
         assert_eq!(catalog.validate(), Err(Error::Catalog));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn both_channel_catalogs_must_be_signed_by_the_same_publisher_and_agree() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let public = root.join("public");
+    std::fs::create_dir(&public)?;
+    let keys = minisign::KeyPair::generate_unencrypted_keypair()?;
+    let key = keys.pk.to_base64();
+    let mut m = Manifest::pinned(App::Photo, 3);
+    m.artifacts.insert(
+        platform(),
+        Artifact {
+            url: "https://example.com/photo.tar.zst".into(),
+            size: 800,
+            sha256: "4".repeat(64),
+        },
+    );
+    let mut feed = Catalog {
+        schema: 1,
+        revision: 5,
+        modules: vec![m],
+        shell: None,
+    };
+    let write = |dir: &Path, catalog: &Catalog| -> anyhow::Result<()> {
+        let data = serde_json::to_vec(catalog)?;
+        let signature = minisign::sign(Some(&keys.pk), &keys.sk, data.as_slice(), None, None)?;
+        std::fs::write(dir.join("index.pub"), &key)?;
+        std::fs::write(dir.join("index.json"), data)?;
+        std::fs::write(dir.join("index.json.minisig"), signature.to_bytes())?;
+        Ok(())
+    };
+    write(root, &feed)?;
+    write(&public, &feed)?;
+    assert_eq!(Repository::verified_channel(root, &key)?.revision, 5);
+    assert!(matches!(
+        Repository::verified_channel(root, "wrong"),
+        Err(Error::Signature)
+    ));
+    std::fs::write(public.join("index.json"), b"altered")?;
+    assert!(matches!(
+        Repository::verified_channel(root, &key),
+        Err(Error::Signature)
+    ));
+    feed.revision = 4;
+    write(&public, &feed)?;
+    assert!(matches!(
+        Repository::verified_channel(root, &key),
+        Err(Error::Catalog)
+    ));
+    feed.revision = 5;
+    feed.modules[0].artifacts.get_mut(&platform()).unwrap().size += 1;
+    write(&public, &feed)?;
+    assert!(matches!(
+        Repository::verified_channel(root, &key),
+        Err(Error::Catalog)
+    ));
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn a_moved_offline_catalog_reports_how_to_reconnect_it() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let key = minisign::KeyPair::generate_unencrypted_keypair()?.pk;
+    let repo = Repository::local(&dir.path().join("missing/index.json"), &key.to_base64())?;
+    assert!(matches!(repo.fetch(), Err(Error::OfflineSource)));
+    Ok(())
 }

@@ -56,8 +56,12 @@ def host():
     return matches[0]
 
 
-def desktop_matrix(event, ref, target, public_key):
-    """Manual builds are self-contained. Only a matching version tag can publish."""
+def desktop_matrix(event, ref, target, public_key, distribution="offline"):
+    """Keep standalone builds available. Only a matching version tag can publish."""
+    if distribution not in ("offline", "automatic", "online"):
+        raise ValueError("Choose automatic, offline or online distribution")
+    if distribution == "online" and not public_key.strip():
+        raise ValueError("Set CUTROOM_INDEX_PUBLIC_KEY before choosing an online package.")
     if event == "push":
         if ref != f"refs/tags/shell-v{VERSION}" or target:
             raise ValueError("A desktop release needs the matching version tag and all six targets.")
@@ -73,7 +77,7 @@ def desktop_matrix(event, ref, target, public_key):
     return {
         "targets": {"include": rows},
         "extras": {"include": pairs},
-        "offline": event == "workflow_dispatch" or not public_key.strip(),
+        "offline": (event == "workflow_dispatch" and distribution == "offline") or not public_key.strip(),
     }
 
 
@@ -109,7 +113,8 @@ def checksums(pin, release):
 
 if __name__ == "__main__":
     matrix = desktop_matrix(os.environ["GITHUB_EVENT_NAME"], os.environ["GITHUB_REF"],
-                            os.getenv("DESKTOP_TARGET", ""), os.getenv("PUBLIC_KEY", ""))
+                            os.getenv("DESKTOP_TARGET", ""), os.getenv("PUBLIC_KEY", ""),
+                            os.getenv("DISTRIBUTION") or "automatic")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         for key, value in matrix.items():
             print(key + "=" + json.dumps(value, separators=(",", ":")), file=output)

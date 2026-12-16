@@ -18,6 +18,9 @@ Start with [first launch](pairs/first-first-run.webp), [both docks open](pairs/s
 | Desktop controls and quick tools | Matched 12 pt control type and compact 24–28 pt heights. Rasterized one line-icon family for the monitor, rail and inspector. Aligned scene boundaries, track labels and the playhead. Preserved the dark monitor surround in both color modes. |
 | Export and settings | Put the framing guide beside cut information and grouped deliverables by version. Labelled the guide as a source thumbnail. Split the shortcut list across two columns so Done remains accessible. |
 | Native editor chrome | The two Cutroom rows and the edge of the GPU pane remain fixed when changing personas. Each editor's own palette and interface remain intact. Light mode can therefore surround a dark editor. |
+| [Editor inventory](pairs/studio-manage.webp) and [compact layout](pairs/studio-compact-manage.webp) | The version headings drifted away from their rows and the last status line ran into the footer. Anchored each column and tightened vertical spacing on smaller screens. The native checks now measure all six rows at 980 and 1300 pt. |
+| [Signed download](pairs/store-progress.webp) and [cancellation](pairs/store-cancelled.webp) | Kept the editor name, transferred bytes, total size and Stop download above the rows. Stopping leaves the current installation usable. A missing offer disables Install. Built-in versions show their local availability. |
+| [Update](pairs/store-updated.webp), [rollback](pairs/store-rolled-back.webp) and [deletion](pairs/store-delete-sound.webp) | Show the previous version alongside Roll back and include rollback files in the space estimate. The confirmation names the editor and explains what stays. A [removed editor](pairs/store-removed.webp) offers [reinstall](pairs/store-reinstalled.webp) on the same row. |
 
 ## Evidence and reproduction
 
@@ -27,6 +30,13 @@ profiles. On the Mac these diagnostics stay behind ordinary windows. It captures
 the rendered window content through the GPU, including the composited editor.
 The OS frame, other applications and desktop are outside the capture. Separate
 OS checks verify the visible window count, application entries and sheet parent.
+
+The signed store run serves two integration revisions of the same native Sound
+binary over loopback. It transfers a real archive, interrupts a transfer,
+updates and rolls back the editor, then removes and reinstalls it. The check
+compares the project bytes before and after. The [app update offer](pairs/store-release-offer.webp)
+uses illustrative signed metadata. The installer URL in that test is never contacted.
+Separate updater tests exercise actual replacement and recovery.
 
 The run list lives in `out/redesign/native-runs.json`. Rebuild the comparisons
 from those exact runs with `python3 scripts/review-ui.py --existing out/redesign/native-runs.json`.

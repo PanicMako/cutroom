@@ -43,6 +43,8 @@ enum Step {
     Scrub(u8),
     Type(&'static str),
     Plus,
+    VersionMenu,
+    Power(craft_adapter::App),
     Shortcut(Key),
     NewLine,
     Probe(Check),
@@ -72,6 +74,7 @@ enum Input {
 
 pub struct Smoke {
     pub audit: crate::single_window::Audit,
+    pub version_menu: Option<Rect>,
     dir: PathBuf,
     actions: VecDeque<Step>,
     checks: Checks,
@@ -210,6 +213,21 @@ impl Smoke {
             Capture("modules"),
             Click("Manage"),
             Capture("manage"),
+            Size(980, 660),
+            Capture("compact-manage"),
+            Size(1300, 820),
+            Click("Delete"),
+            Capture("delete-editor"),
+            Click("Cancel"),
+            Click("Delete"),
+            Click("Confirm uninstall"),
+            Capture("editor-removed"),
+            Click("Reinstall"),
+            Capture("editor-reinstalled"),
+            Power(craft_adapter::App::Video),
+            Capture("editor-off"),
+            Power(craft_adapter::App::Video),
+            Capture("editor-on"),
             Click("Performance"),
             Click("After 10 sec"),
             Capture("session-settings"),
@@ -453,6 +471,7 @@ impl Smoke {
             done: false,
             minimizing: None,
             minimized: false,
+            version_menu: None,
         }
     }
     pub fn defaults(dir: PathBuf, reopen: bool) -> Self {
@@ -526,13 +545,46 @@ impl Smoke {
                 test.actions.insert(i + 1 + n, step);
             }
         }
+        #[cfg(feature = "gpu-tests")]
+        if !reopen
+            && std::env::var_os("CUTROOM_CHECK_STORE").is_some()
+            && std::env::var_os("CUTROOM_DATA_DIR")
+                .is_some_and(|folder| Path::new(&folder).starts_with(&test.dir))
+        {
+            test.actions = VecDeque::from([
+                Click("Done"),
+                Click("Pro"),
+                Plus,
+                Capture("available"),
+                Click("Updates"),
+                Click("Check for updates"),
+                Capture("release-offer"),
+                Click("Editors"),
+                Click("Update"),
+                Capture("progress"),
+                Click("Stop download"),
+                Capture("cancelled"),
+                Click("Update"),
+                Capture("updated"),
+                Click("Roll back"),
+                Capture("rolled-back"),
+                Click("Delete"),
+                Capture("delete-sound"),
+                Click("Confirm uninstall"),
+                Capture("removed"),
+                Click("Reinstall"),
+                Capture("reinstalled"),
+                Click("Done"),
+            ]);
+        }
         // Installer verification uses a throwaway profile underneath the
         // requested test folder. Never install into a regular user profile.
         if !reopen
             && std::env::var_os("CUTROOM_VERIFY_OFFLINE_STORE").is_some()
             && std::env::var_os("CUTROOM_DATA_DIR")
                 .is_some_and(|dir| Path::new(&dir).starts_with(&test.dir))
-            && project::resources().is_some_and(|r| r.join("catalog/index.json").is_file())
+            && project::resources().is_some()
+            && module_manager::Repository::configured().is_ok_and(|repo| repo.is_offline())
         {
             test.actions.push_back(Plus);
             test.actions.extend([
@@ -703,6 +755,35 @@ impl Smoke {
             Window(1, "recovered"),
             Capture("recovered"),
         ]);
+        // The installed-app audit starts with the complete demo edit, while
+        // the ordinary window test opens an unplanned shoot. Capture the
+        // production controls without starting an agent or changing the cut.
+        if std::env::var_os("CUTROOM_CHECK_FINISHED_EDIT").is_some() {
+            let mut first = VecDeque::from([
+                Workflow(2),
+                Capture("versions"),
+                Shortcut(Key::Comma),
+                Capture("appearance"),
+                Click("Done"),
+                Size(980, 660),
+                VersionMenu,
+                Capture("version-menu"),
+                Click("V5    Follow the reference rhythm    ·    0:15"),
+                Capture("version-five"),
+                VersionMenu,
+                Click("V1    Lead with the payoff    ·    0:15"),
+                Size(1300, 820),
+                Workflow(3),
+                Capture("review"),
+            ]);
+            first.append(&mut test.actions);
+            first.extend([
+                Size(1300, 820),
+                Click("Quick tools"),
+                Capture("quick-video"),
+            ]);
+            test.actions = first;
+        }
         test
     }
     pub fn embed(dir: PathBuf) -> Self {
@@ -916,6 +997,10 @@ impl Smoke {
             Some(Step::Capture("indexing")) => Some(crate::app::Busy::Index),
             Some(Step::Capture("rendering")) => Some(crate::app::Busy::Render),
             Some(Step::Capture("exporting")) => Some(crate::app::Busy::Export),
+            #[cfg(feature = "gpu-tests")]
+            Some(Step::Capture("progress") | Step::Click("Stop download")) => {
+                Some(crate::app::Busy::Install)
+            }
             Some(
                 Step::Capture(
                     "chat-approval" | "chat-second" | "chat-undo" | "chat-pending"
@@ -1229,9 +1314,26 @@ impl Smoke {
                         pos + egui::vec2(30., 17.),
                     ));
             }
+            Step::Power(app) => {
+                let Some(response) = ui.ctx().read_response(crate::modules::power_id(app)) else {
+                    return self.finish(ui.ctx(), studio, Some(format!("Missing {app:?} switch")));
+                };
+                for pressed in [true, false] {
+                    self.input
+                        .push_back(Input::Pointer(response.rect.center(), pressed));
+                }
+            }
             Step::Plus => {
                 let Some(rect) = studio.store.plus else {
                     return self.finish(ui.ctx(), studio, Some("Missing module button".into()));
+                };
+                for pressed in [true, false] {
+                    self.input.push_back(Input::Pointer(rect.center(), pressed));
+                }
+            }
+            Step::VersionMenu => {
+                let Some(rect) = self.version_menu else {
+                    return self.finish(ui.ctx(), studio, Some("Missing version menu".into()));
                 };
                 for pressed in [true, false] {
                     self.input.push_back(Input::Pointer(rect.center(), pressed));
@@ -1322,6 +1424,21 @@ impl Smoke {
             Step::Drop => self.input.push_back(Input::Drop),
             Step::Recording => self.input.push_back(Input::Recording),
             Step::Capture(name) => {
+                #[cfg(feature = "gpu-tests")]
+                if name == "progress"
+                    && !labels(ui)
+                        .iter()
+                        .any(|(text, _)| text.contains(" of ") && text.ends_with('%'))
+                {
+                    if self.changed.elapsed() > Duration::from_secs(20) {
+                        return self.finish(
+                            ui.ctx(),
+                            studio,
+                            Some("No download progress was shown.".into()),
+                        );
+                    }
+                    return;
+                }
                 #[cfg(feature = "gpu-tests")]
                 if matches!(name, "codex-connection" | "claude-connection") {
                     let id = if name == "codex-connection" {
@@ -1487,6 +1604,25 @@ impl Smoke {
                 });
                 if let (Value::Object(main), Value::Object(extra)) = (&mut shot, workspace) {
                     main.extend(extra);
+                }
+                #[cfg(feature = "gpu-tests")]
+                if std::env::var_os("CUTROOM_CHECK_STORE").is_some() {
+                    shot["inventory"] = Value::Object(
+                        studio
+                            .store
+                            .rows
+                            .iter()
+                            .map(|row| {
+                                (
+                                    row.app.id().to_string(),
+                                    json!({
+                                        "version":row.version, "enabled":row.enabled,
+                                        "previous":row.previous, "managed_bytes":row.managed_bytes
+                                    }),
+                                )
+                            })
+                            .collect(),
+                    );
                 }
                 self.shots.insert(name.into(), shot);
                 eprintln!("Capturing {name}");

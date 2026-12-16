@@ -112,6 +112,8 @@ fn inputs(module: Option<App>) -> Result<(TempDir, Options)> {
     let folder = tempfile::tempdir()?;
     let opts = Options {
         module: module.map(|app| app.id().into()),
+        weekly: None,
+        previous: None,
         repo: "owner/repository".into(),
         tag: match module {
             Some(m) => format!(
@@ -316,5 +318,59 @@ fn shell_release_needs_every_format_and_preserves_published_modules() -> Result<
             .join(flatpak.url.split('/').next_back().unwrap()),
     )?;
     assert!(prepare(&shell, existing, 20).is_err());
+    Ok(())
+}
+
+#[test]
+fn weekly_matrix_is_one_signed_transaction_and_keeps_immutable_downloads() -> Result<()> {
+    let (_dir, mut opts) = inputs(Some(App::Video))?;
+    opts.module = None;
+    opts.weekly = Some("404-1".into());
+    opts.tag = batch_tag("404-1")?;
+    assert!(batch_tag("main").is_err());
+    let keys = KeyPair::generate_unencrypted_keypair()?;
+    for app in APPS {
+        for target in TARGETS {
+            worker(&opts, app, target, target.starts_with("windows-"))?;
+        }
+    }
+    let (_shell_dir, shell_opts) = inputs(None)?;
+    let (baseline, _, _) = prepare(&shell_opts, prior(), 100)?;
+    let old = baseline
+        .modules
+        .iter()
+        .find(|m| m.id == App::Video)
+        .unwrap()
+        .clone();
+    let missing = opts.assets.join("animation-windows-aarch64.json");
+    fs::remove_file(missing)?;
+    assert!(sign(&opts, baseline.clone(), &keys).is_err());
+    assert!(!opts.out.exists());
+    worker(&opts, App::Animation, "windows-aarch64", true)?;
+    sign(&opts, baseline.clone(), &keys)?;
+    let feed =
+        Repository::local(&opts.out.join("public/index.json"), &keys.pk.to_base64())?.fetch()?;
+    assert_eq!(feed.shell, baseline.shell);
+    assert_eq!(feed.modules.len(), APPS.len());
+    assert!(feed.modules.contains(&old));
+    let files: Vec<String> = serde_json::from_reader(File::open(opts.out.join("upload.json"))?)?;
+    assert_eq!(files.len(), APPS.len() * TARGETS.len());
+    for file in files {
+        let sig = SignatureBox::from_file(opts.out.join(format!("signatures/{file}.minisig")))?;
+        minisign::verify(
+            &keys.pk,
+            &sig,
+            File::open(opts.assets.join(file))?,
+            true,
+            false,
+            false,
+        )?;
+    }
+    for m in &feed.modules {
+        assert_eq!(m.artifacts.len(), TARGETS.len());
+        assert!(m.embed_tiers.values().all(|&tier| tier == 3));
+    }
+    opts.tag.push_str("-wrong");
+    assert!(prepare(&opts, baseline, 200).is_err());
     Ok(())
 }

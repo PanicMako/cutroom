@@ -16,18 +16,20 @@ OUT = ROOT / "out"
 REVIEW = ROOT / "docs/screenshots/review"
 SOURCES = REVIEW / "references"
 SUITES = {"studio": "ui-smoke", "tools": "workspace-check",
-          "session": "embed-check", "editors": "single-window-check"}
+          "session": "embed-check", "editors": "single-window-check", "store": "store-check"}
 LABELS = {"first": "First launch", "reopen": "Reopen", "studio": "Studio and application controls",
           "tools": "Quick tools", "session": "Session, recovery and document safety",
-          "editors": "Full editor panes"}
+          "editors": "Full editor panes", "store": "Signed editor updates and recovery"}
 REQUIRED = {
+    "store": "available release-offer progress cancelled updated rolled-back delete-sound removed reinstalled",
     "first": "first-run first-agent offline-choice bundled bundled-motion saved-appearance demo-ready",
     "reopen": "reopen playback recent-projects recent-open recent-empty",
     "studio": """welcome studio compact compact-animation menu-file menu-edit menu-window
                  menu-help menu-view shortcuts about choose-agent project-dock split-docks
                  wide-dock activity-dock reduced hidden-agent guide-drop guide-brief guide-versions
                  appearance compact-appearance compact-hindi compact-detect save-location
-                 video motion photo sound vector animation modules manage session-settings
+                 video motion photo sound vector animation modules manage compact-manage session-settings
+                 delete-editor editor-removed editor-reinstalled editor-off editor-on
                  agent-store updates verified-updates indexing footage selected-take sources
                  sound-settings brief script inferred brand styles hooks hook-preview versions
                  chat-draft chat-approval chat-refused chat-multiline chat-pending chat-stopped
@@ -135,6 +137,8 @@ def title(value):
 
 def sources_for(suite, name, metadata):
     family = ["video", "video", "motion", "photo", "sound", "vector", "animation"][metadata["tab"]]
+    if suite == "store":
+        return "affinity-publisher", "sound"
     if family == "video":
         if name in {"brand", "styles", "selected-take"}:
             family = "photo"

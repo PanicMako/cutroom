@@ -50,6 +50,7 @@ mod archive;
 mod binary;
 mod catalog;
 mod install;
+pub mod self_update;
 mod update;
 pub use archive::{Inputs, package, receive as unpack, verify_payload};
 pub use binary::verify_executable;
@@ -60,7 +61,7 @@ pub use catalog::{
 pub use craft_adapter::App;
 pub use craft_adapter::installation::{ModuleHome, Record, Source};
 pub use install::{Action, Installed, Manager, required};
-pub use update::{EditorUpdate, Installer, Updates};
+pub use update::{EditorUpdate, Installer, Offer, Updates};
 
 #[derive(thiserror::Error, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -82,6 +83,8 @@ pub enum Error {
     Integrity,
     #[error("The package contains invalid or missing files. Choose another release.")]
     Archive,
+    #[error("The offline editor files are missing. Choose the signed editor folder in Updates.")]
+    OfflineSource,
     #[error("The module download failed. Check the source address and your connection.")]
     Network,
     #[error("This module is in use. Close its tab and finish any exports, then retry.")]
@@ -110,6 +113,16 @@ pub enum Error {
     ChangedInstaller,
     #[error("The installer failed verification. Check for updates and download it again.")]
     InstallerIntegrity,
+    #[error(
+        "This copy can’t update in place. Install it in a writable applications folder or use your system installer."
+    )]
+    Location,
+    #[error(
+        "The update failed its safety checks. Check for updates again or download a fresh installer."
+    )]
+    UnsafeUpdate,
+    #[error("Another copy is using this installation. Close it and retry the update.")]
+    UpdateInUse,
     #[error("The download stopped. Choose Download to start again.")]
     Cancelled,
 }

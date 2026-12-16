@@ -6,8 +6,64 @@ use egui::{
 };
 use ui_kit::*;
 
+struct VersionStrip {
+    visible: usize,
+    pitch: f32,
+    overflow: bool,
+    title: f32,
+}
+
+impl VersionStrip {
+    fn layout(width: f32, versions: usize) -> Self {
+        // Keep room for the document name. Condense the version tabs as a
+        // group before putting the remaining cuts behind a single control.
+        let pitch = ((width - 96.) / versions.max(1) as f32)
+            .floor()
+            .clamp(26., 34.);
+        let overflow = 96. + versions as f32 * pitch > width && versions > 0 && width >= 70.;
+        let room = width - if overflow { CONTROL + 2. } else { 0. };
+        let visible = if overflow {
+            (versions - 1).min(((room - 64.) / pitch).floor().max(0.) as usize)
+        } else if width >= 70. {
+            versions
+        } else {
+            0
+        };
+        let title = (room - visible as f32 * pitch).clamp(34., 210.);
+        Self {
+            visible,
+            pitch,
+            overflow,
+            title,
+        }
+    }
+}
+
+#[test]
+fn a_narrow_document_strip_keeps_access_to_every_version() {
+    let tabs = VersionStrip::layout(230., 5);
+    assert_eq!(tabs.visible, 5);
+    assert!(!tabs.overflow);
+    assert!(tabs.title >= 96.);
+    for width in 36..=560 {
+        for versions in 0..=10 {
+            let width = width as f32;
+            let s = VersionStrip::layout(width, versions);
+            let size =
+                s.title + s.visible as f32 * s.pitch + if s.overflow { CONTROL + 2. } else { 0. };
+            assert!(size <= width && s.visible <= versions && s.pitch >= 26.);
+            if width >= 70. {
+                assert_eq!(s.overflow, s.visible < versions);
+            }
+        }
+    }
+}
+
 impl Studio {
     pub fn topbar(&mut self, ui: &mut Ui) {
+        if let Some(test) = &mut self.smoke {
+            test.version_menu = None;
+        }
         let t = self.t;
         let width = ui.available_width();
         ui.spacing_mut().item_spacing.x = 4.;
@@ -131,13 +187,8 @@ impl Studio {
         nav.spacing_mut().item_spacing.x = 2.;
         let show_cuts =
             matches!(self.persona, 0 | 1 | 4) && !self.plans.is_empty() && !self.revised_brief();
-        let count = if show_cuts {
-            ((area.width() - 94.) / 34.).floor().max(0.) as usize
-        } else {
-            0
-        };
-        let count = count.min(self.plans.len());
-        let label_width = (area.width() - count as f32 * 34.).clamp(34., 210.);
+        let strip =
+            VersionStrip::layout(area.width(), if show_cuts { self.plans.len() } else { 0 });
         let dirty = self.workspace.pending().is_some()
             || self.board_changes.pending().is_some()
             || self
@@ -145,7 +196,7 @@ impl Studio {
                 .tabs
                 .get(&self.persona)
                 .is_some_and(|e| e.status().saved == Some(false));
-        let (r, doc) = nav.allocate_exact_size(vec2(label_width, 28.), Sense::click());
+        let (r, doc) = nav.allocate_exact_size(vec2(strip.title, 28.), Sense::click());
         doc.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Projects · {text}")));
         let p = nav.painter();
         p.rect_filled(r, 4, if doc.hovered() { t.hover } else { t.card });
@@ -186,15 +237,14 @@ impl Studio {
                 },
             );
         }
-        if count == 0 {
-            return;
-        }
-        let start = self.selected.saturating_sub(count - 1);
-        for n in start..(start + count).min(self.plans.len()) {
+        let start = self
+            .selected
+            .saturating_sub(strip.visible.saturating_sub(1));
+        for n in start..(start + strip.visible).min(self.plans.len()) {
             let active = self.selected == n;
             let plan = &self.plans[n];
             let (bounds, tab) = nav.allocate_exact_size(
-                vec2(32., 28.),
+                vec2(strip.pitch - 2., 28.),
                 if self.busy.is_none() {
                     Sense::click()
                 } else {
@@ -243,13 +293,18 @@ impl Studio {
                 && !active
                 && self.busy.is_none()
             {
-                if self.full_editor() {
-                    self.switch_document(self.persona, Some(n));
-                } else {
-                    self.selected = n;
-                    self.player.reset();
-                    self.editors.graphic = 0;
-                }
+                self.show_version(n);
+            }
+        }
+        if strip.overflow {
+            let more = nav.add_enabled_ui(self.busy.is_none(), |ui| {
+                glyph(ui, t, Icon::More, "Show all versions")
+            });
+            if let Some(test) = &mut self.smoke {
+                test.version_menu = Some(more.response.rect);
+            }
+            if more.inner {
+                self.dialog = Some(Dialog::Cuts);
             }
         }
     }

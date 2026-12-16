@@ -60,6 +60,13 @@ pub struct Installed {
     pub previous: Option<Version>,
     pub last_used: Option<Version>,
     pub bundled: bool,
+    /// The read-only copy remains restorable even while its tab is removed.
+    pub included_version: Option<Version>,
+    /// Active executable bytes. The signed app's built-ins cannot be deleted in place.
+    pub installed_bytes: u64,
+    /// Space reclaimable by deleting downloaded editors, including rollback copies.
+    pub managed_bytes: u64,
+    pub repair: bool,
 }
 impl Installed {
     pub fn actions(&self) -> Vec<Action> {
@@ -71,11 +78,11 @@ impl Installed {
                 Install
             }];
         }
-        let mut list = vec![
-            if self.enabled { Disable } else { Enable },
-            Update,
-            Reinstall,
-        ];
+        let mut list = Vec::new();
+        if !self.repair {
+            list.push(if self.enabled { Disable } else { Enable });
+        }
+        list.extend([Update, Reinstall]);
         if self.previous.is_some() {
             list.push(Rollback);
         }
@@ -117,18 +124,69 @@ impl Manager {
             Source::Managed(v) => v.parse().ok(),
         }
     }
+    // Read managed manifests on a worker. A legacy install can be replaced
+    // or deleted, but must never open a separate window in the new host.
+    fn compatible(&self, app: App, source: &Source) -> bool {
+        let Source::Managed(version) = source else {
+            return *source == Source::Bundled;
+        };
+        let Some(bin) = self.home.binary(app, source, false) else {
+            return false;
+        };
+        let Some(folder) = bin.parent().and_then(Path::parent) else {
+            return false;
+        };
+        fs::read_to_string(folder.join("module.toml"))
+            .ok()
+            .and_then(|s| toml::from_str::<crate::Manifest>(&s).ok())
+            .is_some_and(|m| {
+                m.id == app
+                    && m.version.to_string() == *version
+                    && m.validate().is_ok()
+                    && m.supports_pane(&self.api, &self.target)
+            })
+    }
+
+    fn installed_bytes(&self, app: App, source: &Source) -> u64 {
+        [false, true]
+            .into_iter()
+            .filter_map(|cli| {
+                self.home
+                    .binary(app, source, cli)?
+                    .metadata()
+                    .ok()
+                    .map(|m| m.len())
+            })
+            .sum()
+    }
+
     pub fn status(&self, app: App) -> Result<Installed> {
         let state = self.home.record(app).map_err(|_| Error::Repair)?;
         let version = self.version(app, &state.active);
-        let enabled =
-            state.permits_start() && version.is_some() && self.home.resolve(app, true).is_some();
+        let repair = matches!(state.active, Source::Managed(_))
+            && (version.is_none()
+                || !self.compatible(app, &state.active)
+                || !matches!(&state.active, Source::Managed(v) if self.home.current(app).ok().flatten().as_ref() == Some(v)));
+        let enabled = !repair
+            && state.permits_start()
+            && version.is_some()
+            && self.home.resolve(app, true).is_some();
+        let included_version = self.version(app, &Source::Bundled);
         Ok(Installed {
             app,
             version,
             enabled,
-            previous: state.previous.as_ref().and_then(|p| self.version(app, p)),
+            previous: state
+                .previous
+                .as_ref()
+                .filter(|p| self.compatible(app, p))
+                .and_then(|p| self.version(app, p)),
             last_used: state.last_used.as_deref().and_then(|v| v.parse().ok()),
-            bundled: state.active == Source::Bundled,
+            bundled: state.active == Source::Bundled && included_version.is_some(),
+            included_version,
+            installed_bytes: self.installed_bytes(app, &state.active),
+            managed_bytes: directory_bytes(&self.home.folder(app)),
+            repair,
         })
     }
     pub fn inventory(&self) -> Result<Vec<Installed>> {
@@ -155,6 +213,32 @@ impl Manager {
         lock.lock()?;
         remember_revision(&dir, &repository.publisher, catalog.revision)?;
         Ok(catalog)
+    }
+    /// A detached, offline catalog can move with the user. Bind its location
+    /// to this build’s public key and verify it before remembering anything.
+    pub fn locate_offline(&self, folder: &Path) -> Result<crate::Updates> {
+        if self
+            .repository
+            .as_ref()
+            .is_some_and(|repo| !repo.is_offline())
+            || project::resources().is_some_and(|r| r.join("catalog/index.json").is_file())
+        {
+            return Err(Error::Location);
+        }
+        self.locate_with_key(folder, Repository::trusted_key())
+    }
+    fn locate_with_key(&self, folder: &Path, key: &str) -> Result<crate::Updates> {
+        let folder = folder.canonicalize()?;
+        let index = folder.join("index.json");
+        let mut next = self.clone();
+        next.repository = Some(Repository::local(&index, key)?);
+        let updates = next.check_updates()?;
+        if updates.offers.len() != craft_adapter::APPS.len() || !updates.offline {
+            return Err(Error::Incompatible);
+        }
+        project::save_json(&Repository::selection(&self.home.root, key), &folder)
+            .map_err(|_| Error::Storage)?;
+        Ok(updates)
     }
     pub fn available(&self) -> Result<Vec<crate::Manifest>> {
         Ok(self.catalog()?.modules)
@@ -188,6 +272,9 @@ impl Manager {
         Ok(())
     }
     fn probe(&self, app: App, source: &Source) -> Result<()> {
+        if !self.compatible(app, source) {
+            return Err(Error::Repair);
+        }
         let cli = self.home.binary(app, source, true).ok_or(Error::Health)?;
         let desktop = self.home.binary(app, source, false).ok_or(Error::Health)?;
         for binary in [&desktop, &cli] {
@@ -227,8 +314,21 @@ impl Manager {
         Ok(())
     }
     pub fn apply(&self, app: App, action: Action) -> Result<Installed> {
-        let lease = self.home.lock_file(app).map_err(|_| Error::Storage)?;
-        lease.try_lock().map_err(|_| Error::InUse)?;
+        self.apply_with_progress(app, action, |_, _| true)
+    }
+    /// The callback sees (received, signed total) bytes and may stop the transfer.
+    /// No active paths change until the entire payload has passed verification.
+    pub fn apply_with_progress(
+        &self,
+        app: App,
+        action: Action,
+        mut progress: impl FnMut(u64, u64) -> bool,
+    ) -> Result<Installed> {
+        let _lease = self
+            .home
+            .try_exclusive(app)
+            .map_err(|_| Error::Storage)?
+            .ok_or(Error::InUse)?;
         let old = self.home.record(app).map_err(|_| Error::Repair)?;
         let mut next = old.clone();
         let installed = self.version(app, &old.active);
@@ -273,7 +373,7 @@ impl Manager {
                 // Removing a built-in editor leaves the read-only signed app
                 // intact. Restore its original binaries even without a network.
                 if action == Action::Reinstall
-                    && old.active == Source::Removed
+                    && matches!(old.active, Source::Removed | Source::Bundled)
                     && last.is_some()
                     && self.version(app, &Source::Bundled) == last
                 {
@@ -315,7 +415,16 @@ impl Manager {
                     .as_ref()
                     .ok_or(Error::Network)?
                     .stream(artifact)?;
-                archive::receive(download, artifact, stage.path(), manifest)?;
+                archive::receive_with_progress(
+                    download,
+                    artifact,
+                    stage.path(),
+                    manifest,
+                    &mut progress,
+                )?;
+                if !progress(artifact.size, artifact.size) {
+                    return Err(Error::Cancelled);
+                }
                 let version = manifest.version.to_string();
                 let dest = folder.join(&version);
                 next.active = Source::Managed(version.clone());
@@ -326,8 +435,13 @@ impl Manager {
                 ) {
                     next.disabled = false;
                 }
-                if old.active != next.active && installed.is_some() {
+                if old.active != next.active
+                    && installed.is_some()
+                    && self.compatible(app, &old.active)
+                {
                     next.previous = Some(old.active.clone());
+                } else if next.previous.as_ref() == Some(&next.active) {
+                    next.previous = None;
                 }
                 // A same-version repair still gets a fresh verified directory.
                 // Save the prior copy until both probe and metadata commit succeed.
@@ -356,6 +470,25 @@ impl Manager {
         }
         self.status(app)
     }
+}
+// Do not follow the "current" symlink or count its target twice. Only the
+// managed directory is reclaimable. In particular, never walk the app bundle.
+fn directory_bytes(root: &Path) -> u64 {
+    let mut pending = vec![root.to_owned()];
+    let mut bytes = 0u64;
+    while let Some(path) = pending.pop() {
+        let Ok(meta) = path.symlink_metadata() else {
+            continue;
+        };
+        if meta.is_file() {
+            bytes = bytes.saturating_add(meta.len());
+        } else if meta.is_dir()
+            && let Ok(entries) = fs::read_dir(path)
+        {
+            pending.extend(entries.flatten().map(|e| e.path()));
+        }
+    }
+    bytes
 }
 /// Scan editable project outputs only. A missing module must never stop
 /// playback of an already delivered movie.
@@ -428,6 +561,66 @@ mod tests {
         assert_eq!(manager.apply(app, Action::Enable), Err(Error::NotInstalled));
         Ok(())
     }
+    #[test]
+    fn a_detached_editor_folder_follows_the_build_key_and_rejects_other_publishers()
+    -> anyhow::Result<()> {
+        use crate::{Artifact, Manifest};
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let profile = root.join("profile");
+        let external = root.join("signed media");
+        let other = root.join("another copy");
+        let resources = root.join("Apps/Suite.app/Contents/Resources");
+        let manager = Manager::new(ModuleHome::isolated(&profile), None);
+        let sign = |directory: &Path| -> anyhow::Result<String> {
+            fs::create_dir_all(directory)?;
+            let keys = minisign::KeyPair::generate_unencrypted_keypair()?;
+            let modules = craft_adapter::APPS
+                .into_iter()
+                .map(|app| {
+                    let mut m = Manifest::pinned(app, 3);
+                    m.artifacts.insert(
+                        platform(),
+                        Artifact {
+                            url: format!("{}.tar.zst", app.id()),
+                            size: 100,
+                            sha256: "1".repeat(64),
+                        },
+                    );
+                    m
+                })
+                .collect();
+            let data = serde_json::to_vec(&Catalog {
+                schema: 1,
+                revision: 7,
+                modules,
+                shell: None,
+            })?;
+            let sig = minisign::sign(Some(&keys.pk), &keys.sk, data.as_slice(), None, None)?;
+            fs::write(directory.join("index.json"), data)?;
+            fs::write(directory.join("index.json.minisig"), sig.to_bytes())?;
+            fs::write(directory.join("index.pub"), keys.pk.to_base64())?;
+            Ok(keys.pk.to_base64())
+        };
+        let key = sign(&external)?;
+        let foreign = sign(&other)?;
+        let location = || Repository::local_source(&resources, &profile, &key);
+        assert_eq!(manager.locate_with_key(&other, &key), Err(Error::Signature));
+        assert_ne!(location(), other.join("index.json"));
+        assert_eq!(manager.locate_with_key(&external, &key)?.offers.len(), 6);
+        assert_eq!(location(), external.join("index.json"));
+        assert_ne!(
+            Repository::local_source(&resources, &profile, &foreign),
+            location()
+        );
+        assert_eq!(manager.locate_with_key(&other, &key), Err(Error::Signature));
+        assert_eq!(location(), external.join("index.json"));
+        fs::create_dir_all(resources.join("catalog"))?;
+        fs::write(resources.join("catalog/index.json"), b"embedded")?;
+        assert_eq!(location(), resources.join("catalog/index.json"));
+        Ok(())
+    }
+
     #[test]
     fn projects_only_request_modules_with_editable_content() -> anyhow::Result<()> {
         let tmp = tempfile::tempdir()?;

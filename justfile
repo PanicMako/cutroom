@@ -27,6 +27,8 @@ acp-tools-check:
     cargo run -p xtask -- acp-check --tools
 acp-ui-check: fixtures
     cargo run -p xtask -- acp-check --native
+acp-registry-check cli="dist/Cutroom.app/Contents/MacOS/cutroom-cli":
+    cargo xtask acp-registry-check {{quote(cli)}}
 real-chat-check agent="auto": fixtures
     cargo build --release -p mcp-hub
     cargo run -p xtask -- chat-check --real --agent {{quote(agent)}}
@@ -93,3 +95,15 @@ workspace-check: fixtures
 # Requires the patched desktop editors, an active desktop and Pillow.
 design-check: fixtures
     python3 scripts/review-ui.py
+
+watch-matrix-check:
+    "{{python}}" scripts/check_weekly.py
+
+store-check:
+    cargo xtask store-check
+
+updater-check:
+    cargo test -p module-manager --locked self_update -- --nocapture
+
+package-local *options: fixtures
+    "{{python}}" scripts/package_offline.py --separate {{options}}
