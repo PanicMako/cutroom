@@ -321,13 +321,10 @@ pub fn login_command(id: &str) -> Option<&'static str> {
     }
 }
 
-/// Some registry builds include the provider CLI beside its ACP adapter.
-/// Only probe a sibling in a package that the manager installed and owns.
+/// Only trust packages the manager both registered and recorded as its own.
 /// An arbitrary command from PATH or custom.json never grants that trust.
-fn companion(detected: &Detected, folder: &Path) -> Option<PathBuf> {
-    let id = detected.id.as_str();
-    login_command(id)?;
-    let adapter = detected.adapter.as_ref()?;
+fn managed_root(adapter: &Agent, folder: &Path) -> Option<PathBuf> {
+    let id = adapter.id.as_str();
     if installed(folder, id).as_ref() != Some(adapter) {
         return None;
     }
@@ -341,12 +338,30 @@ fn companion(detected: &Detected, folder: &Path) -> Option<PathBuf> {
         return None;
     }
     let root = folder.join(package);
-    let sibling = locate(id, &[adapter.command.parent()?.to_owned()])?;
     let base = root.canonicalize().ok()?;
     if root.is_symlink()
-        || !base.starts_with(folder.canonicalize().ok()?)
+        || base.parent()? != folder.canonicalize().ok()?
         || !adapter.command.canonicalize().ok()?.starts_with(&base)
-        || !sibling.canonicalize().ok()?.starts_with(&base)
+    {
+        return None;
+    }
+    Some(root)
+}
+
+/// Some registry builds include the provider CLI beside its ACP adapter.
+fn companion(detected: &Detected, folder: &Path) -> Option<PathBuf> {
+    let id = detected.id.as_str();
+    login_command(id)?;
+    let adapter = detected.adapter.as_ref()?;
+    if adapter.id != id {
+        return None;
+    }
+    let root = managed_root(adapter, folder)?;
+    let sibling = locate(id, &[adapter.command.parent()?.to_owned()])?;
+    if !sibling
+        .canonicalize()
+        .ok()?
+        .starts_with(root.canonicalize().ok()?)
     {
         return None;
     }
@@ -368,8 +383,8 @@ fn companion_login(id: &str, cli: &Path) -> Option<String> {
 }
 
 pub(crate) fn check_login(agent: &Detected) -> (Option<bool>, Option<String>) {
-    if agent.cli.is_some() {
-        return (authenticated(agent), None);
+    if let Some(cli) = &agent.cli {
+        return (login_status(&agent.id, cli), None);
     }
     let Some(cli) = data_dir().ok().and_then(|dir| companion(agent, &dir)) else {
         return (None, None);
@@ -379,7 +394,7 @@ pub(crate) fn check_login(agent: &Detected) -> (Option<bool>, Option<String>) {
 }
 
 pub fn authenticated(agent: &Detected) -> Option<bool> {
-    login_status(&agent.id, agent.cli.as_ref()?)
+    check_login(agent).0
 }
 
 fn login_status(id: &str, cli: &Path) -> Option<bool> {
@@ -436,6 +451,9 @@ pub fn resolve(id: &str) -> Result<Agent> {
     let (selected, signed_in) = selected
         .ok_or(crate::AgentProblem("No usable ACP agent was found. Install an adapter and sign in, or choose offline auto-edit with --agent rules."))?;
     if signed_in == Some(false) {
+        if selected.cli.is_none() {
+            return Err(crate::AgentProblem("The bundled provider CLI is signed out. Open Choose an agent and check the connection to copy its sign-in command.").into());
+        }
         return Err(crate::AgentProblem(match selected.id.as_str() {
             "codex" => "Codex is signed out. Run codex login in a terminal, then try again.",
             "claude" => {
@@ -653,7 +671,11 @@ impl Entry {
             "Invalid agent name or release."
         );
         let _lease = agent_lock(folder, id, false)?;
-        let stage = tempfile::tempdir_in(folder)?;
+        // Keep the verified tree at a unique path. A version-named directory
+        // may predate this install or belong to someone else. Never reuse it.
+        let stage = tempfile::Builder::new()
+            .prefix(&format!("{id}-{}-", self.version))
+            .tempdir_in(folder)?;
         let dist = &self.distribution;
         let (relative, args) = if let Some(spec) = self.native_binary() {
             let mut archive = tempfile::tempfile_in(folder)?;
@@ -690,21 +712,34 @@ impl Entry {
         } else {
             return Err(crate::AgentProblem("No verified package for this computer. Install the adapter separately and register it in agents/custom.json.").into());
         };
+        let command = stage.path().join(relative);
         ensure!(
-            executable(&stage.path().join(&relative)),
-            "The installed adapter is not executable. Check its permissions."
-        );
-        let destination = folder.join(format!("{id}-{}", self.version));
-        if !destination.exists() {
-            fs::rename(stage.path(), &destination)?;
-        }
-        let command = destination.join(relative);
-        ensure!(
-            executable(&command) && command.canonicalize()?.starts_with(folder.canonicalize()?),
+            executable(&command)
+                && command
+                    .canonicalize()?
+                    .starts_with(stage.path().canonicalize()?),
             "Repair the installed adapter folder and try again."
         );
+        let previous = installed(folder, id).and_then(|agent| managed_root(&agent, folder));
+        let package = stage
+            .path()
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| slug(s))
+            .context("Choose a valid installation folder.")?;
         let agent = Agent::new(id, &self.name, command, args);
-        register(folder, &agent, Some(format!("{id}-{}", self.version)))?;
+        // Only the atomic registration makes this directory discoverable.
+        // Retain the new files even if a disabled marker cannot be cleared.
+        let result = register(folder, &agent, Some(package.to_owned()));
+        if result.is_ok() || installed(folder, id).as_ref() == Some(&agent) {
+            let _ = stage.keep();
+        }
+        result?;
+        if let Some(root) = previous {
+            // An in-use executable can delay removal on Windows. The receipt
+            // retains its name so a later uninstall can retry the cleanup.
+            let _ = fs::remove_dir_all(root);
+        }
         Ok(agent)
     }
 }
@@ -1118,6 +1153,86 @@ mod tests {
             },
         ))
     }
+
+    // Exercise the real download, digest, extraction and registration code.
+    // A single-use loopback source keeps this independent of registry changes.
+    fn install_release(folder: &Path, valid: bool) -> Result<Agent> {
+        use std::{io::BufRead, net::TcpListener};
+        let (mut file, mut binary) = bundle(&["agent", "companion"])?;
+        file.rewind()?;
+        let source = TcpListener::bind("127.0.0.1:0")?;
+        binary.archive = format!("http://{}/agent.zip", source.local_addr()?);
+        if !valid {
+            binary.sha256 = "0".repeat(64);
+        }
+        let release = Entry {
+            id: "codex-acp".into(),
+            name: "Codex".into(),
+            version: "1.0.0".into(),
+            description: String::new(),
+            distribution: Distribution {
+                binary: BTreeMap::from([(platform(), binary)]),
+                ..Default::default()
+            },
+        };
+        let send = std::thread::spawn(move || -> Result<()> {
+            let (mut stream, _) = source.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+            for line in io::BufReader::new(&stream).lines() {
+                if line?.is_empty() {
+                    break;
+                }
+            }
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                file.metadata()?.len()
+            )?;
+            io::copy(&mut file, &mut stream)?;
+            Ok(())
+        });
+        let installed = release.install(folder);
+        send.join().unwrap()?;
+        installed
+    }
+
+    #[test]
+    fn reinstall_activates_the_verified_bytes_and_protects_the_existing_copy_on_failure()
+    -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let folder = temp.path();
+        let first = install_release(folder, true)?;
+        let companion = first.command.parent().unwrap().join("companion");
+        fs::write(&companion, b"damaged")?;
+        assert!(install_release(folder, false).is_err());
+        assert_eq!(installed(folder, "codex"), Some(first.clone()));
+        assert_eq!(fs::read(&companion)?, b"damaged");
+        let repaired = install_release(folder, true)?;
+        let current = repaired.command.parent().unwrap().join("companion");
+        assert_eq!(fs::read(&current)?, b"local test distribution");
+        assert_eq!(installed(folder, "codex"), Some(repaired.clone()));
+        assert!(!companion.exists() || current == companion);
+        manage_agent(folder, "codex", AgentAction::Uninstall)?;
+        assert!(!first.command.exists() && !repaired.command.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn install_does_not_adopt_a_preexisting_unregistered_folder() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let folder = temp.path();
+        let unrelated = folder.join("codex-1.0.0");
+        fs::create_dir(&unrelated)?;
+        let preexisting = unrelated.join("agent");
+        fs::copy(env::current_exe()?, &preexisting)?;
+        let fresh = install_release(folder, true)?;
+        assert!(!fresh.command.starts_with(&unrelated));
+        assert_eq!(fs::read(&fresh.command)?, b"local test distribution");
+        manage_agent(folder, "codex", AgentAction::Uninstall)?;
+        assert!(preexisting.is_file());
+        Ok(())
+    }
+
     #[test]
     fn installer_checks_hash_paths_and_companion_modes() -> Result<()> {
         let folder = tempfile::tempdir()?;

@@ -29,6 +29,8 @@ Run `cargo run -p acp-client --example discovery` to see available adapters with
 
 **Add agent** uses the [ACP Registry](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json). The cache in `agents/registry.json` refreshes daily when queried. The installer prefers a checksummed platform archive and supports versioned npm and uvx distributions from the registry. To register an existing adapter, put an array of objects with `id`, `name`, `command` and `args` in your local `agents/custom.json`. Keep arguments public. Managed adapters can be disabled, re-enabled or removed. External executables survive removal.
 
+To repair an adapter, find the same release under **Add agent** and click **Install** again. Cutroom checks the new package before switching the registration. A failed download leaves the previous copy in place. A successful replacement can change the bundled CLI location. Use **Check connection** again before copying a new sign-in command.
+
 ## Ask for an edit
 
 Open a project and type a question or edit request. **Enter** sends it and **Shift + Enter** inserts a line break. Try “Add the lower third Daylight at 0:04 in V2” or “Trim one frame from the opening picture in the open Video timeline.” Cutroom passes the selected version, playhead and workspace. The **Video playhead** label means Cutroom reads the position and selected clips from the linked timeline when you send. The latest six user and assistant messages provide follow-up context. Tool arguments and progress notes stay out of the conversation sent to the provider. **Clear chat**, changing agents and opening another project clear this context. Project history and edits remain.
