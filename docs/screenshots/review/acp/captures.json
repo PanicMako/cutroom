@@ -1,0 +1,226 @@
+{
+  "connections-agent-registry.webp": {
+    "dark": {
+      "capture": "acp-check/run-ftksFc/agent-registry.png",
+      "scale": 2.0,
+      "sha256": "08515cd0bb7458490844ba8f9064bc3d0cb6c1768b87bd564ffbda8df9b81cd4",
+      "excluded_pixels": null
+    },
+    "light": {
+      "capture": "acp-check/run-GxiYwd/agent-registry.png",
+      "scale": 2.0,
+      "sha256": "36850bc8e4241beb0fa3fb8fbe88f93ecb7f7d56b4a55a9c6dfdb9e6eb40ee95",
+      "excluded_pixels": null
+    }
+  },
+  "connections-claude-connection.webp": {
+    "dark": {
+      "capture": "acp-check/run-ftksFc/claude-connection.png",
+      "scale": 2.0,
+      "sha256": "273d37efc965479bc8f2aac4810ffb8291c1e8677c2555c3bc41584e8f002ebf",
+      "excluded_pixels": null
+    },
+    "light": {
+      "capture": "acp-check/run-GxiYwd/claude-connection.png",
+      "scale": 2.0,
+      "sha256": "2822812264460e832b3a75fa4298d5e20530041f75a091c6c411d806397167d2",
+      "excluded_pixels": null
+    }
+  },
+  "connections-codex-connection.webp": {
+    "dark": {
+      "capture": "acp-check/run-ftksFc/codex-connection.png",
+      "scale": 2.0,
+      "sha256": "d7b98c828a223173e78f824546fcefc2dfe0228c8ad68e3e928e46f569bf6be2",
+      "excluded_pixels": null
+    },
+    "light": {
+      "capture": "acp-check/run-GxiYwd/codex-connection.png",
+      "scale": 2.0,
+      "sha256": "34efc9cfec6ae815b04aefddd61292b7d0be64ba13bfeba463172888d0993bfe",
+      "excluded_pixels": null
+    }
+  },
+  "connections-registry-compact.webp": {
+    "dark": {
+      "capture": "acp-check/run-ftksFc/registry-compact.png",
+      "scale": 2.0,
+      "sha256": "8ff96c1a02f9c388e10a393454c57578a814a7905aaa31a388278c28ebebe386",
+      "excluded_pixels": null
+    },
+    "light": {
+      "capture": "acp-check/run-GxiYwd/registry-compact.png",
+      "scale": 2.0,
+      "sha256": "c01831552bc53cb341c2e6d9257d06a6a6e5a5e97db910b6ded4d73d6968ed9b",
+      "excluded_pixels": null
+    }
+  },
+  "connections-registry-empty.webp": {
+    "dark": {
+      "capture": "acp-check/run-ftksFc/registry-empty.png",
+      "scale": 2.0,
+      "sha256": "063bcaebd2b27b904a4768e1941a5ce838bd5d0311f453dc02e447716ea15aa2",
+      "excluded_pixels": null
+    },
+    "light": {
+      "capture": "acp-check/run-GxiYwd/registry-empty.png",
+      "scale": 2.0,
+      "sha256": "ffe457267a3f71d95d71c397b1642861501a3a7975cb03c79fd01e6e96d509e8",
+      "excluded_pixels": null
+    }
+  },
+  "connections-registry-hidden.webp": {
+    "dark": {
+      "capture": "acp-check/run-ftksFc/registry-hidden.png",
+      "scale": 2.0,
+      "sha256": "928a965fbe1ca3c0016e6ab4a853286e484e55985b310bf71d1dc7729e44a0db",
+      "excluded_pixels": null
+    },
+    "light": {
+      "capture": "acp-check/run-GxiYwd/registry-hidden.png",
+      "scale": 2.0,
+      "sha256": "d16e8291d00f7a0336d569821933ec43e1c432d0c005deb94c6074e2d7de0bcd",
+      "excluded_pixels": null
+    }
+  },
+  "connections-registry-search.webp": {
+    "dark": {
+      "capture": "acp-check/run-ftksFc/registry-search.png",
+      "scale": 2.0,
+      "sha256": "26f12fd9d57ab8d056ea8b3a3d391954d48bb396050a9b559a41707bc3779f45",
+      "excluded_pixels": null
+    },
+    "light": {
+      "capture": "acp-check/run-GxiYwd/registry-search.png",
+      "scale": 2.0,
+      "sha256": "036873f5a48c4b70b9afd092cbb3c71a533046571f369696dcbb41549cab90bd",
+      "excluded_pixels": null
+    }
+  },
+  "setup-agent-registry.webp": {
+    "dark": {
+      "capture": "acp-install-check/run-eO2b2k/agent-registry.png",
+      "scale": 2.0,
+      "sha256": "b80f6cf66fcebd3333167d04397835b25240dac8b2a9b5b1bb57aadd280d2069",
+      "excluded_pixels": null
+    },
+    "light": {
+      "capture": "acp-install-check/run-GzlBQ1/agent-registry.png",
+      "scale": 2.0,
+      "sha256": "974ffbf4f7db36cbd5630d4258f5647270da33e456a23c7596080b7f9436ae1a",
+      "excluded_pixels": null
+    }
+  },
+  "setup-claude-connection.webp": {
+    "dark": {
+      "capture": "acp-install-check/run-eO2b2k/claude-connection.png",
+      "scale": 2.0,
+      "sha256": "55bee87ac777b7f14e75a163e080df772a75800684fa691a5d645a84b0757b8e",
+      "excluded_pixels": null
+    },
+    "light": {
+      "capture": "acp-install-check/run-GzlBQ1/claude-connection.png",
+      "scale": 2.0,
+      "sha256": "abe52011f19c8c1996a932945092f401000a0b26cc0411b211a28531b393af08",
+      "excluded_pixels": null
+    }
+  },
+  "setup-claude-installed.webp": {
+    "dark": {
+      "capture": "acp-install-check/run-eO2b2k/claude-installed.png",
+      "scale": 2.0,
+      "sha256": "e677901b56f3cc266874d8ff13c05f31cca323e772478248ffd00c26cf3dfa60",
+      "excluded_pixels": null
+    },
+    "light": {
+      "capture": "acp-install-check/run-GzlBQ1/claude-installed.png",
+      "scale": 2.0,
+      "sha256": "3bc95ab76dd74be58e7d16369e6fd93cce4ff145a22abe7c44e2039e46182051",
+      "excluded_pixels": null
+    }
+  },
+  "setup-claude-package.webp": {
+    "dark": {
+      "capture": "acp-install-check/run-eO2b2k/claude-package.png",
+      "scale": 2.0,
+      "sha256": "4f6da829447ee1b61c499b1598e72d3f74971792ec4b5355f962d62ad85a5552",
+      "excluded_pixels": null
+    },
+    "light": {
+      "capture": "acp-install-check/run-GzlBQ1/claude-package.png",
+      "scale": 2.0,
+      "sha256": "638fc27f2d899cf748c42e8c93b2c65c1a17168c000d2f76477f629e7a660537",
+      "excluded_pixels": null
+    }
+  },
+  "setup-codex-connection.webp": {
+    "dark": {
+      "capture": "acp-install-check/run-eO2b2k/codex-connection.png",
+      "scale": 2.0,
+      "sha256": "480360a868eb29ed2d127e48400dff9e64913c3fc914995f51c0b5be8f05f3f4",
+      "excluded_pixels": null
+    },
+    "light": {
+      "capture": "acp-install-check/run-GzlBQ1/codex-connection.png",
+      "scale": 2.0,
+      "sha256": "8c2969b4bd0486e8349b3fe0833db61b966b97987322355a3ea069e19f931618",
+      "excluded_pixels": null
+    }
+  },
+  "setup-codex-installed.webp": {
+    "dark": {
+      "capture": "acp-install-check/run-eO2b2k/codex-installed.png",
+      "scale": 2.0,
+      "sha256": "48378c04222ec5d1309fe9862b169fac1ba39029db7bee008606bfdf6b84ca98",
+      "excluded_pixels": null
+    },
+    "light": {
+      "capture": "acp-install-check/run-GzlBQ1/codex-installed.png",
+      "scale": 2.0,
+      "sha256": "06f37b35069cfae081ff5508894f0e27bddc8637f1db9e803be966b73adafb58",
+      "excluded_pixels": null
+    }
+  },
+  "setup-codex-package.webp": {
+    "dark": {
+      "capture": "acp-install-check/run-eO2b2k/codex-package.png",
+      "scale": 2.0,
+      "sha256": "3fdbcbc5afb7d9cd82ac2ad30e2affa92159d2293c95119d54b9340d4e40848e",
+      "excluded_pixels": null
+    },
+    "light": {
+      "capture": "acp-install-check/run-GzlBQ1/codex-package.png",
+      "scale": 2.0,
+      "sha256": "54269e211116849342d139b8b788469ba8a36b52f70f0af3b683d94d1c825515",
+      "excluded_pixels": null
+    }
+  },
+  "setup-first-agent.webp": {
+    "dark": {
+      "capture": "acp-install-check/run-eO2b2k/first-agent.png",
+      "scale": 2.0,
+      "sha256": "880b8b0c910300573592b41c5c093b0396ab6705917f9bc832cf0114684fdde3",
+      "excluded_pixels": null
+    },
+    "light": {
+      "capture": "acp-install-check/run-GzlBQ1/first-agent.png",
+      "scale": 2.0,
+      "sha256": "db2930f3a414ddaa7557a245743da40a9996336c092162ff3117d221c2c0b819",
+      "excluded_pixels": null
+    }
+  },
+  "setup-second-registry.webp": {
+    "dark": {
+      "capture": "acp-install-check/run-eO2b2k/second-registry.png",
+      "scale": 2.0,
+      "sha256": "fc48406563f6f5c38827ff0fe40af54254a5651802acfffb0cc3001f2b6b5850",
+      "excluded_pixels": null
+    },
+    "light": {
+      "capture": "acp-install-check/run-GzlBQ1/second-registry.png",
+      "scale": 2.0,
+      "sha256": "3a95eddc0b2be1492866414ca0da897b872cc0044c660d4090379c63f3182971",
+      "excluded_pixels": null
+    }
+  }
+}

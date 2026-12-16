@@ -4,7 +4,7 @@ use crate::{
     smoke::Smoke,
     worker::{Brain, Bus, EditTask, Import, Message, Picker},
 };
-use acp_client::{Detected, Entry, Event, Manager};
+use acp_client::{Detected, Event, Manager};
 use egui::{Context, Key, TextureHandle, Ui};
 use mcp_hub::Action;
 use media_brain::{Bin, Hit, Library};
@@ -226,9 +226,8 @@ pub struct Studio {
     pub approval: Option<(String, Sender<bool>)>,
     pub agents: Vec<Detected>,
     pub agent_checks: HashMap<String, crate::chat::AdapterStatus>,
-    pub catalog: Vec<Entry>,
+    pub setup: crate::agent_setup::Setup,
     pub agent: String,
-    pub agent_query: String,
     pub chat: crate::chat::Conversation,
     pub query: String,
     pub find_take: bool,
@@ -334,9 +333,8 @@ impl Studio {
             approval: None,
             agents: vec![],
             agent_checks: HashMap::new(),
-            catalog: vec![],
+            setup: Default::default(),
             agent,
-            agent_query: String::new(),
             chat: Default::default(),
             query: String::new(),
             find_take: false,
@@ -779,27 +777,8 @@ impl Studio {
             }
             Message::Agents(agents) => self.discovered(agents),
             Message::AgentChecked(agent, info) => self.agent_checked(agent, info),
-            Message::Catalog(entries) => {
-                self.catalog = entries
-                    .into_iter()
-                    .filter(|a| !matches!(a.id.as_str(), "mock" | "mock-agent" | "auto" | "rules"))
-                    .collect()
-            }
-            Message::Installed(agent) => {
-                // Installation is independent of consent to send project text.
-                // Keep the picker open so the user can test and select the adapter.
-                self.catalog.clear();
-                self.agent_query.clear();
-                self.agent_checks.remove(&agent.id);
-                self.status =
-                    "Adapter installed. Check the connection and choose Select to use it.".into();
-                self.busy = None;
-                self.bus.do_work("Refresh the local agent list.", |bus| {
-                    bus.inventory(None, None)?;
-                    bus.send(Message::Agents(acp_client::discover()?));
-                    Ok(())
-                });
-            }
+            Message::Catalog(entries) => self.setup.loaded(entries),
+            Message::Installed(result) => self.adapter_installed(result),
             Message::Choose(mode) => self.sheets.request(mode),
             Message::Picked(mode, paths) => self.pick(mode, paths),
             Message::Loaded(loaded) => {

@@ -62,7 +62,7 @@ Open **Menu → View → Appearance** for dark or light mode, an independent acc
 
 Cutroom selects the first detected ACP adapter and asks before sending any project text. Choose **Offline auto-edit (no AI)** for built-in editing rules without a sign-in. **Speech** on Drop or in Appearance selects English, Hindi, Auto-detect or Subtitles only for new edits. Choose Hindi for Devanagari captions. For exact wording, put `take.srt` beside `take.mp4`. [Local recognition](docs/MEDIA_BRAIN.md#local-transcription) downloads a verified model the first time it needs one. Subtitles only works without a download.
 
-To use [Codex or Claude Code](docs/AGENTS_ACP.md#codex-and-claude-code), open **Menu → Help → Choose an agent**. Use **Get adapter** or **Add agent** if needed. Sign in from your terminal with `codex login` or `claude auth login`. Use **Check connection**, then **Select**. External agents can share project text and transcripts with their providers.
+To use [Codex or Claude Code](docs/AGENTS_ACP.md#codex-and-claude-code), open **Menu → Help → Choose an agent**. Use **Get adapter** or **Add agent** if needed. Install Node.js LTS with npm for packages marked **Node.js + npm**. Click **Check connection**. Use **Copy command** to sign in from a terminal, or run `codex login` or `claude auth login` if the CLI is on PATH. Check again and choose **Select**. External agents can share project text and transcripts with their providers.
 
 In **Agent**, type “Add a lower third at 0:04 in V2” and press **Enter**. **Shift + Enter** adds a line. Review the proposed change before choosing **Allow once** or **Decline**. **Stop** cancels the request. **Clear chat** forgets the conversation and keeps your saved edits. Use local style references you have permission to analyze. The [Style Library](docs/STYLE_LIBRARY.md) keeps derived measurements only.
 
@@ -121,6 +121,8 @@ target/release/cutroom-cli run --in /path/to/shoot --out /path/to/edits --agent 
 | `just watch-matrix-check` | All six pinned builds, contracts, window verification, packaging and temporary signed installs on this host |
 | `just e2e-real-agent` | Explicit external ACP session, which may incur provider charges |
 | `just acp-check` and `just acp-ui-check` | Test both Codex and Claude connections and native picker results without a model prompt |
+| `just acp-setup-check` | Verify both providers, runtime requirements, search and compact controls with the current ACP Registry |
+| `just acp-install-check` | Install Codex and Claude in a fresh native picker, check their sign-in guidance and remove both temporary installations |
 | `just acp-tools-check` | Verify that both real adapters discover all nine editing services without sending a model prompt |
 | `just acp-registry-check` | Install both adapters in a disposable profile and check them with the packaged CLI |
 | `just acp-transport-check` | Exercise a complete edit through Codex and Claude with local test responses. Add `--registry` for fresh adapters |

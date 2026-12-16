@@ -62,19 +62,38 @@ fn check_agent(requested: &str) -> Result<(), &'static str> {
     match connection.signed_in {
         Some(true) => println!("CLI signed in."),
         Some(false) => {
-            if let Some(login) = acp_client::login_command(id) {
+            if let Some(command) = connection.companion_login {
+                let terminal = if cfg!(windows) {
+                    "PowerShell"
+                } else {
+                    "a terminal"
+                };
+                println!("Sign in for editing. Run this command in {terminal}.\n{command}");
+            } else if let Some(login) = acp_client::login_command(id) {
                 println!("Sign in required for editing. Run {login} in a terminal.");
             } else {
                 println!("Sign in through the provider CLI before editing.");
             }
         }
-        None => println!("Check sign-in with the provider CLI before editing."),
+        None => {
+            if detected.cli.is_none()
+                && let Some(login) = acp_client::login_command(id)
+            {
+                println!("Install the provider CLI if needed, then run {login} in a terminal.");
+            } else {
+                println!("Check sign-in with the provider CLI before editing.");
+            }
+        }
     }
     let binary = mcp_hub::sibling("cutroom-mcp")
         .map_err(|_| "The MCP helper is missing. Repair the installation and retry.")?;
-    let entries = mcp_hub::check_chat_tools(adapter, &binary).map_err(
-        |_| "The agent could not list every service. Check sign-in and update the adapter.",
-    )?;
+    let entries = mcp_hub::check_chat_tools(adapter, &binary).map_err(|_| {
+        if connection.signed_in == Some(false) {
+            "The adapter connected but could not list its tools. Sign in, then check again."
+        } else {
+            "The agent could not list every service. Check sign-in and update the adapter."
+        }
+    })?;
     let tools = entries.values().map(Vec::len).sum::<usize>();
     println!(
         "{tools} chat tools on {} MCP services. No prompt sent.",

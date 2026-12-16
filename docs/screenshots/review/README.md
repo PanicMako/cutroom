@@ -6,11 +6,13 @@ Start with [first launch](pairs/first-first-run.webp), [both docks open](pairs/s
 [footage](pairs/studio-footage.webp), [the storyboard](pairs/studio-versions.webp),
 [review](pairs/studio-review.webp), [the Video timeline](pairs/tools-quick-video.webp),
 [Live editing](pairs/session-host.webp) and [delivery](pairs/studio-export.webp).
+The [agent setup comparisons](acp/INDEX.md) cover installed adapters and the clean first-run experience.
 
 ## What changed during review
 
 | Comparison | Finding and correction |
 |---|---|
+| [Agent picker at 980 pt](acp/pairs/connections-registry-compact.webp) | The registry scrollbar touched Install and the dialog moved as results changed. Reserved a gutter and a stable number of whole rows. Display the runtime alongside each package and keep login instructions with the relevant provider. |
 | Unified switcher and the Video toolbar | Separate tinted pills competed with the document. Grouped the tools and add control in one well. One solid segment marks the workspace. A highlighted tab and an underline indicate the current version. Short names stay visible even at 980 pt. |
 | Publisher panels and the Photo inspector | Repeated rounded containers added a second edge around panels. Aligned dock tabs, content and resize handles. Moved spacing inside each pane and used a single divider. Dock width follows the workspace and the accent marks the active tab. |
 | First launch and import | The drop target advanced the parent cursor and collided with the sample at minimum width. Kept the overlay within its own bounds, fitted the contact strip to the available space and grouped import and destination choices. Source rows now put duration in one column and warnings alongside filenames. |
@@ -38,7 +40,13 @@ compares the project bytes before and after. The [app update offer](pairs/store-
 uses illustrative signed metadata. The installer URL in that test is never contacted.
 Separate updater tests exercise actual replacement and recovery.
 
-The run list lives in `out/redesign/native-runs.json`. Rebuild the comparisons
+The optional `python3 scripts/review-ui.py --agents` pass needs both installed adapters,
+Node.js with npm and network access. It runs the [two native picker checks](../../AGENTS_ACP.md#planning-and-verification)
+in each color mode and writes a separate [manifest](acp/captures.json).
+Use `python3 scripts/review-ui.py --agents --existing out/redesign/acp-runs.json`
+to recheck the same captures without fetching new packages.
+
+The main run list lives in `out/redesign/native-runs.json`. Rebuild the comparisons
 from those exact runs with `python3 scripts/review-ui.py --existing out/redesign/native-runs.json`.
 The [capture manifest](captures.json) records the original PNG paths relative to
 `out/`, display scales, SHA-256 digests and any regions excluded from the review

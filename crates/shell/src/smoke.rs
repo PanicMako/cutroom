@@ -38,6 +38,8 @@ enum Step {
     Click(&'static str),
     #[cfg(feature = "gpu-tests")]
     CheckAdapter(&'static str),
+    #[cfg(feature = "gpu-tests")]
+    InstallAdapter(&'static str),
     Workflow(usize),
     Tool(usize),
     Scrub(u8),
@@ -543,6 +545,63 @@ impl Smoke {
             .enumerate()
             {
                 test.actions.insert(i + 1 + n, step);
+            }
+            if std::env::var("CUTROOM_CHECK_ACP").as_deref() == Ok("registry") {
+                for (n, step) in [
+                    Click("Add agent"),
+                    Capture("agent-registry"),
+                    Click("Search the ACP Registry"),
+                    Type("claude"),
+                    Capture("registry-search"),
+                    Type("-no-match-123"),
+                    Capture("registry-empty"),
+                    Click("Hide registry"),
+                    Capture("registry-hidden"),
+                    Size(980, 660),
+                    Click("Add agent"),
+                    Capture("registry-compact"),
+                    Click("Hide registry"),
+                    Size(1300, 820),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    test.actions.insert(i + 5 + n, step);
+                }
+            }
+            if std::env::var("CUTROOM_CHECK_ACP").as_deref() == Ok("install") {
+                test.actions.truncate(i + 1);
+                for (id, name, registry, package, installed, connected) in [
+                    (
+                        "codex-acp",
+                        "Codex",
+                        "agent-registry",
+                        "codex-package",
+                        "codex-installed",
+                        "codex-connection",
+                    ),
+                    (
+                        "claude-acp",
+                        "Claude Code",
+                        "second-registry",
+                        "claude-package",
+                        "claude-installed",
+                        "claude-connection",
+                    ),
+                ] {
+                    test.actions.extend([
+                        Click("Add agent"),
+                        Capture(registry),
+                        Click("Search the ACP Registry"),
+                        Type(id),
+                        Capture(package),
+                        InstallAdapter(id),
+                        Capture(installed),
+                        CheckAdapter(name),
+                        Capture(connected),
+                    ]);
+                }
+                test.actions.push_back(Shortcut(Key::Escape));
             }
         }
         #[cfg(feature = "gpu-tests")]
@@ -1366,6 +1425,24 @@ impl Smoke {
                 }
             }
             #[cfg(feature = "gpu-tests")]
+            Step::InstallAdapter(id) => {
+                let buttons: Vec<_> = labels(ui)
+                    .into_iter()
+                    .filter(|(name, _)| name == "Install")
+                    .collect();
+                if !studio.setup.only_package(id) || buttons.len() != 1 {
+                    return self.finish(
+                        ui.ctx(),
+                        studio,
+                        Some(format!("Expected one matching package for {id}.")),
+                    );
+                }
+                for pressed in [true, false] {
+                    self.input
+                        .push_back(Input::Pointer(buttons[0].1.center(), pressed));
+                }
+            }
+            #[cfg(feature = "gpu-tests")]
             Step::CheckAdapter(name) => {
                 let painted = labels(ui);
                 let button = painted.iter().find(|(label, rect)| {
@@ -1424,6 +1501,15 @@ impl Smoke {
             Step::Drop => self.input.push_back(Input::Drop),
             Step::Recording => self.input.push_back(Input::Recording),
             Step::Capture(name) => {
+                #[cfg(feature = "gpu-tests")]
+                if matches!(
+                    name,
+                    "agent-registry" | "registry-compact" | "second-registry"
+                ) && studio.setup.loading
+                {
+                    self.settling = 3;
+                    return;
+                }
                 #[cfg(feature = "gpu-tests")]
                 if name == "progress"
                     && !labels(ui)

@@ -321,12 +321,73 @@ pub fn login_command(id: &str) -> Option<&'static str> {
     }
 }
 
+/// Some registry builds include the provider CLI beside its ACP adapter.
+/// Only probe a sibling in a package that the manager installed and owns.
+/// An arbitrary command from PATH or custom.json never grants that trust.
+fn companion(detected: &Detected, folder: &Path) -> Option<PathBuf> {
+    let id = detected.id.as_str();
+    login_command(id)?;
+    let adapter = detected.adapter.as_ref()?;
+    if installed(folder, id).as_ref() != Some(adapter) {
+        return None;
+    }
+    let relative = adapter.command.strip_prefix(folder).ok()?;
+    let Component::Normal(package) = relative.components().next()? else {
+        return None;
+    };
+    let name = package.to_str()?;
+    let managed: Vec<String> = serde_json::from_slice(&fs::read(receipt(folder, id)).ok()?).ok()?;
+    if !slug(name) || !name.starts_with(&format!("{id}-")) || !managed.iter().any(|s| s == name) {
+        return None;
+    }
+    let root = folder.join(package);
+    let sibling = locate(id, &[adapter.command.parent()?.to_owned()])?;
+    let base = root.canonicalize().ok()?;
+    if root.is_symlink()
+        || !base.starts_with(folder.canonicalize().ok()?)
+        || !adapter.command.canonicalize().ok()?.starts_with(&base)
+        || !sibling.canonicalize().ok()?.starts_with(&base)
+    {
+        return None;
+    }
+    Some(sibling)
+}
+
+fn companion_login(id: &str, cli: &Path) -> Option<String> {
+    let (_, args) = login_command(id)?.split_once(' ')?;
+    let path = cli.to_str()?;
+    if !cli.is_absolute() || path.chars().any(char::is_control) {
+        return None;
+    }
+    // Commands are only displayed or copied. Quote the entire executable,
+    // even for spaces, quotes and shell metacharacters in the home folder.
+    #[cfg(windows)]
+    return Some(format!("& '{}' {args}", path.replace('\'', "''")));
+    #[cfg(not(windows))]
+    Some(format!("'{}' {args}", path.replace('\'', "'\\''")))
+}
+
+pub(crate) fn check_login(agent: &Detected) -> (Option<bool>, Option<String>) {
+    if agent.cli.is_some() {
+        return (authenticated(agent), None);
+    }
+    let Some(cli) = data_dir().ok().and_then(|dir| companion(agent, &dir)) else {
+        return (None, None);
+    };
+    let result = login_status(&agent.id, &cli);
+    (result, companion_login(&agent.id, &cli))
+}
+
 pub fn authenticated(agent: &Detected) -> Option<bool> {
-    let mut cmd = search::command(agent.cli.as_ref()?);
+    login_status(&agent.id, agent.cli.as_ref()?)
+}
+
+fn login_status(id: &str, cli: &Path) -> Option<bool> {
+    let mut cmd = search::command(cli);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    match agent.id.as_str() {
+    match id {
         "codex" => cmd.args(["login", "status"]),
         "claude" => cmd.args(["auth", "status"]),
         _ => return None,
@@ -475,6 +536,16 @@ fn unpack(file: &mut fs::File, spec: &Binary, dir: &Path) -> Result<()> {
     }
     Ok(())
 }
+fn npm_runtime(dirs: &[PathBuf]) -> Result<PathBuf> {
+    let (Some(npm), Some(_)) = (locate("npm", dirs), locate("node", dirs)) else {
+        return Err(crate::AgentProblem(
+            "This adapter needs Node.js and npm. Install Node.js LTS with npm, then retry.",
+        )
+        .into());
+    };
+    Ok(npm)
+}
+
 fn install_npm(pkg: &Package, dir: &Path) -> Result<(PathBuf, Vec<String>)> {
     let (base, version) = pkg
         .package
@@ -494,7 +565,7 @@ fn install_npm(pkg: &Package, dir: &Path) -> Result<(PathBuf, Vec<String>)> {
             && version.starts_with(|x: char| x.is_ascii_digit()),
         "Invalid adapter package."
     );
-    let npm = locate("npm", &search::dirs()).context("Install Node.js to add this adapter.")?;
+    let npm = npm_runtime(&search::dirs())?;
     // npm otherwise walks up to an unrelated workspace (including the user's
     // home directory) and can install there or enforce its devEngines.
     fs::write(
@@ -517,10 +588,15 @@ fn install_npm(pkg: &Package, dir: &Path) -> Result<(PathBuf, Vec<String>)> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()?;
+        .status()
+        .context(crate::AgentProblem(
+            "Cutroom could not start npm. Check your Node.js installation and retry.",
+        ))?;
     ensure!(
         done.success(),
-        "The agent package could not be installed. Check Node.js and your connection."
+        crate::AgentProblem(
+            "npm could not install the adapter. Check Node.js, disk space and your connection, then retry."
+        )
     );
     let modules = dir.join("node_modules");
     let package: serde_json::Value =
@@ -545,6 +621,31 @@ fn install_npm(pkg: &Package, dir: &Path) -> Result<(PathBuf, Vec<String>)> {
     Ok((launch, pkg.args.clone()))
 }
 impl Entry {
+    fn native_binary(&self) -> Option<&Binary> {
+        self.distribution
+            .binary
+            .get(&platform())
+            .filter(|d| d.sha256.len() == 64 && d.sha256.bytes().all(|b| b.is_ascii_hexdigit()))
+    }
+
+    pub fn can_install(&self) -> bool {
+        self.native_binary().is_some()
+            || self.distribution.npx.is_some()
+            || self.distribution.uvx.is_some()
+    }
+
+    pub fn runtime_hint(&self) -> &'static str {
+        if self.native_binary().is_some() {
+            "Native"
+        } else if self.distribution.npx.is_some() {
+            "Node.js + npm"
+        } else if self.distribution.uvx.is_some() {
+            "uv"
+        } else {
+            "Manual setup"
+        }
+    }
+
     pub fn install(&self, folder: &Path) -> Result<Agent> {
         let id = canonical_id(&self.id);
         ensure!(
@@ -554,11 +655,7 @@ impl Entry {
         let _lease = agent_lock(folder, id, false)?;
         let stage = tempfile::tempdir_in(folder)?;
         let dist = &self.distribution;
-        let (relative, args) = if let Some(spec) = dist
-            .binary
-            .get(&platform())
-            .filter(|d| d.sha256.len() == 64)
-        {
+        let (relative, args) = if let Some(spec) = self.native_binary() {
             let mut archive = tempfile::tempfile_in(folder)?;
             let limit = 768 * 1024 * 1024;
             let n = io::copy(
@@ -582,14 +679,16 @@ impl Entry {
                 slug(executable_name) && !executable_name.starts_with('-') && slug(version),
                 "Invalid Python adapter."
             );
-            let uvx = locate("uvx", &search::dirs()).context("Install uv to add this adapter.")?;
+            let uvx = locate("uvx", &search::dirs()).context(crate::AgentProblem(
+                "This adapter needs uv. Install uv with uvx, then retry.",
+            ))?;
             let mut args = vec![name];
             args.extend(pkg.args.clone());
             let agent = Agent::new(id, &self.name, uvx, args);
             register(folder, &agent, None)?;
             return Ok(agent);
         } else {
-            bail!("There is no verified adapter for this computer. Add its executable to PATH.")
+            return Err(crate::AgentProblem("No verified package for this computer. Install the adapter separately and register it in agents/custom.json.").into());
         };
         ensure!(
             executable(&stage.path().join(&relative)),
@@ -760,6 +859,113 @@ pub fn manage_agent(folder: &Path, id: &str, action: AgentAction) -> Result<()> 
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn npm_packages_explain_both_missing_tools_before_installing() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dirs = [temp.path().to_owned()];
+        let npm = temp.path().join(format!("npm{}", env::consts::EXE_SUFFIX));
+        let node = temp.path().join(format!("node{}", env::consts::EXE_SUFFIX));
+        let check = || {
+            let error = npm_runtime(&dirs).unwrap_err();
+            assert!(error.is::<crate::AgentProblem>());
+            assert!(error.to_string().contains("Node.js and npm"));
+        };
+        check();
+        fs::copy(env::current_exe()?, &npm)?;
+        check();
+        fs::copy(env::current_exe()?, &node)?;
+        assert_eq!(npm_runtime(&dirs)?, npm);
+        fs::remove_file(npm)?;
+        check();
+        Ok(())
+    }
+
+    #[test]
+    fn registry_hints_follow_the_installer_precedence() -> Result<()> {
+        let mut entry: Entry = serde_json::from_value(serde_json::json!({
+            "id":"test", "name":"Test", "version":"1.0.0", "distribution":{}
+        }))?;
+        assert_eq!(entry.runtime_hint(), "Manual setup");
+        assert!(!entry.can_install());
+        let package = Package {
+            package: "test@1.0.0".into(),
+            args: vec![],
+        };
+        entry.distribution.uvx = Some(package.clone());
+        assert_eq!(entry.runtime_hint(), "uv");
+        assert!(entry.can_install());
+        entry.distribution.npx = Some(package);
+        assert_eq!(entry.runtime_hint(), "Node.js + npm");
+        let (_, mut spec) = bundle(&["agent"])?;
+        entry.distribution.binary.insert(platform(), spec.clone());
+        assert_eq!(entry.runtime_hint(), "Native");
+        spec.sha256 = "z".repeat(64);
+        entry.distribution.binary.insert(platform(), spec.clone());
+        assert_eq!(entry.runtime_hint(), "Node.js + npm");
+        spec.sha256.clear();
+        entry.distribution.binary.insert(platform(), spec);
+        assert_eq!(entry.runtime_hint(), "Node.js + npm");
+        Ok(())
+    }
+
+    #[test]
+    fn provider_login_only_uses_a_companion_inside_its_registered_package() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let folder = temp.path().join("A user's agents $HOME");
+        for id in ["claude", "codex"] {
+            let package = format!("{id}-1.0.0");
+            let bin = if id == "codex" {
+                folder.join(&package).join("node_modules/.bin")
+            } else {
+                folder.join(&package)
+            };
+            fs::create_dir_all(&bin)?;
+            let cli = bin.join(format!("{id}{}", env::consts::EXE_SUFFIX));
+            let exe = bin.join(format!("{id}-acp{}", env::consts::EXE_SUFFIX));
+            fs::copy(env::current_exe()?, &exe)?;
+            fs::copy(env::current_exe()?, &cli)?;
+            let adapter = Agent::new(id, id, exe, vec![]);
+            let mut entry = Detected {
+                id: id.into(),
+                cli: None,
+                adapter: Some(adapter.clone()),
+            };
+            assert!(companion(&entry, &folder).is_none());
+            register(&folder, &adapter, None)?;
+            assert!(companion(&entry, &folder).is_none());
+            register(&folder, &adapter, Some(package))?;
+            assert_eq!(companion(&entry, &folder), Some(cli.clone()));
+            let command = companion_login(id, &cli).unwrap();
+            assert!(command.ends_with(if id == "codex" {
+                " login"
+            } else {
+                " auth login"
+            }));
+            #[cfg(unix)]
+            assert!(command.contains("user'\\''s agents $HOME"));
+            #[cfg(windows)]
+            assert!(command.starts_with("& '") && command.contains("user''s agents $HOME"));
+            assert!(companion_login(id, Path::new("relative")).is_none());
+            assert!(companion_login(id, &bin.join("x\nexec")).is_none());
+            entry
+                .adapter
+                .as_mut()
+                .unwrap()
+                .args
+                .push("custom".to_owned());
+            assert!(companion(&entry, &folder).is_none());
+            #[cfg(unix)]
+            {
+                entry.adapter = Some(adapter);
+                fs::remove_file(&cli)?;
+                std::os::unix::fs::symlink(env::current_exe()?, &cli)?;
+                assert!(companion(&entry, &folder).is_none());
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn discovery_excludes_test_peers_missing_adapters_reserved_ids_and_disabled_tools() -> Result<()>
     {

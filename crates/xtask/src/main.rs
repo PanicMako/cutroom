@@ -1,3 +1,4 @@
+mod agent_install;
 mod bundle;
 mod chat;
 mod distribution;
@@ -76,11 +77,16 @@ enum Task {
         /// Also use both Check connection controls in a native test window.
         #[arg(long)]
         native: bool,
+        /// Inspect current Codex and Claude packages in the native registry picker.
+        #[arg(long, requires = "native")]
+        registry: bool,
     },
     /// Install both real ACP adapters in a temporary profile and check a packaged CLI.
     AcpRegistryCheck {
         cli: PathBuf,
     },
+    /// Use the native picker to install and check both agents in a disposable profile.
+    AcpInstallCheck,
     /// Test both installed adapters with synthetic responses on loopback.
     AcpTransportCheck {
         /// Install current registry adapters into a disposable directory.
@@ -157,9 +163,14 @@ fn main() -> anyhow::Result<()> {
         Task::E2eFull => full::exercise(),
         Task::EditCheck => edits::check(),
         Task::ChatCheck { real, agent } => chat::check(real, agent.as_deref()),
-        Task::AcpCheck { native, tools } => chat::connections(native, tools),
+        Task::AcpCheck {
+            native,
+            tools,
+            registry,
+        } => chat::connections(native, tools, registry),
         Task::AcpTransportCheck { registry } => chat::transport(registry),
         Task::AcpRegistryCheck { cli } => installed::registry_check(&cli),
+        Task::AcpInstallCheck => agent_install::check(),
         Task::UiSmoke => ui::smoke(),
         Task::CheckUiCaptures { dir } => ui::check(&dir.canonicalize()?),
         Task::WorkspaceCheck => ui::workspace_check(),

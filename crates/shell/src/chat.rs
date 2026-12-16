@@ -373,6 +373,7 @@ impl ChatTurn {
 
 impl Studio {
     pub fn check_adapter(&mut self, agent: Detected) {
+        self.setup.notice = None;
         if let Some(AdapterStatus::Checking(stop)) = self.agent_checks.get(&agent.id) {
             stop.cancel();
             return;
@@ -424,6 +425,7 @@ impl Studio {
         }
     }
     pub fn choose_agent(&mut self, id: String) {
+        self.setup.notice = None;
         if self.agent != id {
             self.chat.clear();
         }

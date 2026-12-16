@@ -1,6 +1,6 @@
 use crate::{
+    agent_setup::Request,
     app::{Busy, Dialog, Studio},
-    worker::Message,
 };
 use egui::{
     Align, CentralPanel, Frame, Layout, Margin, Modal, Panel, Rect, ScrollArea, Sense, Stroke, Ui,
@@ -578,15 +578,7 @@ impl Studio {
                         if agent.adapter.is_some() {
                             self.choose_agent(id.to_string());
                         } else {
-                            let id = id.to_string();
-                            self.busy = Some(Busy::Install);
-                            self.bus.do_work("The adapter could not be installed. Check the agent CLI, sign in and retry.", move |bus| {
-                                let dir = acp_client::data_dir()?;
-                                let registry = acp_client::Registry::load(&dir)?;
-                                let selected = registry.entry(&id).ok_or_else(|| anyhow::anyhow!("No matching adapter"))?;
-                                bus.send(Message::Installed(selected.install(&dir)?));
-                                Ok(())
-                            });
+                            self.install_adapter(Request::Provider(id.to_owned()));
                         }
                     }
                     if agent.adapter.is_some() && button(ui,t,if checking { "Cancel check" } else { "Check connection" },None,Kind::Ghost)
@@ -610,14 +602,23 @@ impl Studio {
                         None => ("Adapter connected", t.strong),
                     };
                     ui.label(label(format!("ACP v{}{version}  ·  {status}",info.protocol),12.,color));
-                    if info.signed_in==Some(false) && let Some(command) = acp_client::login_command(id) {
+                    if info.signed_in == Some(false) && let Some(short) = acp_client::login_command(id) {
+                        let command = info.companion_login.as_deref().unwrap_or(short);
+                        let instructions = if info.companion_login.is_some() {
+                            let terminal = if cfg!(windows) { "PowerShell" } else { "a terminal" };
+                            format!("Run the copied sign-in command in {terminal}.")
+                        } else {
+                            format!("Run {short} in a terminal.")
+                        };
                         ui.horizontal(|ui| {
-                            ui.label(label(format!("Run {command} in a terminal."),12.,t.muted));
-                            if button(ui,t,"Copy command",None,Kind::Ghost).clicked() {
+                            ui.label(label(instructions,12.,t.muted)).on_hover_text(command);
+                            if button(ui,t,"Copy command",None,Kind::Ghost).on_hover_text(command).clicked() {
                                 ui.ctx().copy_text(command.into());
-                                self.status = "Copied the sign-in command. Run it in a terminal, then check again.".into();
+                                self.status = "Copied the sign-in command. Sign in and check again.".into();
                             }
                         });
+                    } else if info.signed_in.is_none() && let Some(cmd) = acp_client::login_command(id) {
+                        ui.label(label(format!("To sign in, install the provider CLI if needed and run {cmd}."),12.,t.muted));
                     }
                 }
                 None => {}
@@ -643,6 +644,13 @@ impl Studio {
             ));
             return;
         }
+        if let Some(notice) = &self.setup.notice {
+            let (text, color) = match notice {
+                Ok(message) => (message, t.complete),
+                Err(message) => (message, t.warning),
+            };
+            ui.add(egui::Label::new(label(text, 13., color)).wrap());
+        }
         if choice(ui, t, crate::chat::OFFLINE, self.agent == "rules") {
             self.choose_agent("rules".into());
         }
@@ -662,44 +670,7 @@ impl Studio {
         }
         ui.add_space(4.);
         line(ui, t);
-        if button(ui, t, "Add agent", Some(Icon::Plus), Kind::Secondary).clicked() {
-            self.bus.do_work(
-                "The registry is unavailable. Check your connection and retry.",
-                |bus| {
-                    bus.send(Message::Catalog(
-                        acp_client::Registry::load(&acp_client::data_dir()?)?.agents,
-                    ));
-                    Ok(())
-                },
-            );
-        }
-        if !self.catalog.is_empty() {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.agent_query)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("Search the ACP Registry"),
-            );
-            ScrollArea::vertical().max_height(188.).show(ui, |ui| {
-                for entry in &self.catalog {
-                    if !entry.name.to_lowercase().contains(&self.agent_query.to_lowercase()) {
-                        continue;
-                    }
-                    ui.horizontal(|ui| {
-                        ui.label(label(format!("{}  ·  {}", entry.name, entry.version), 13., t.text));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if choice(ui, t, "Install", false) && self.busy.is_none() {
-                                let agent = entry.clone();
-                                self.busy = Some(Busy::Install);
-                                self.bus.do_work("The installer stopped. Check compatibility and try another distribution.", move |bus| {
-                                    bus.send(Message::Installed(agent.install(&acp_client::data_dir()?)?));
-                                    Ok(())
-                                });
-                            }
-                        });
-                    });
-                }
-            });
-        }
+        self.registry_picker(ui);
     }
     fn editor_action(&mut self, persona: usize, action: usize) {
         if self.project.is_none() {

@@ -260,6 +260,7 @@ impl Studio {
         if self.busy.is_some() {
             return;
         }
+        self.setup.notice = None;
         self.busy = Some(Busy::Install);
         self.store.remove_agent = None;
         if self.agent == id && op != AgentAction::Enable {
@@ -583,15 +584,7 @@ impl Studio {
             });
         if action(ui, t, "Add agent") && self.busy.is_none() {
             self.dialog = Some(Dialog::Agents);
-            self.bus.do_work(
-                "The registry is unavailable. Check your connection and retry.",
-                |bus| {
-                    bus.send(Message::Catalog(
-                        acp_client::Registry::load(&acp_client::data_dir()?)?.agents,
-                    ));
-                    Ok(())
-                },
-            );
+            self.load_agents();
         }
     }
 }

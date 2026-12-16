@@ -55,7 +55,7 @@ pub fn transport(registry: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn connections(native: bool, tools: bool) -> Result<()> {
+pub fn connections(native: bool, tools: bool, registry: bool) -> Result<()> {
     let adapters = acp_client::discover()?;
     let mut checks = vec![];
     let mut missing = vec![];
@@ -138,6 +138,9 @@ pub fn connections(native: bool, tools: bool) -> Result<()> {
         let dir = ui::fresh("acp-check")?;
         let modules = tempfile::tempdir_in(&dir)?;
         ui::default_bundle(modules.path(), true)?;
+        let catalog = registry
+            .then(|| acp_client::Registry::load(&dir.join("profile/agents")))
+            .transpose()?;
         // Resolve the actual installed adapter filenames through PATH. No
         // credentials or user registrations enter the disposable profile.
         let mut path = vec![];
@@ -149,7 +152,7 @@ pub fn connections(native: bool, tools: bool) -> Result<()> {
         println!("Native adapter checks in {}", dir.display());
         ui::run(
             Command::new(ui::executable("shell"))
-                .env("CUTROOM_CHECK_ACP", "1")
+                .env("CUTROOM_CHECK_ACP", if registry { "registry" } else { "1" })
                 .env("CUTROOM_NATIVE_TEST", "1")
                 .env("CUTROOM_DATA_DIR", dir.join("profile"))
                 .env("CUTROOM_MODULE_DIR", modules.path())
@@ -224,6 +227,61 @@ pub fn connections(native: bool, tools: bool) -> Result<()> {
         println!(
             "Native picker · Codex and Claude connections visible · provider choice and consent unchanged"
         );
+        if let Some(catalog) = catalog {
+            use anyhow::Context;
+            let codex = catalog
+                .entry("codex")
+                .context("Codex missing from the registry")?;
+            let claude = catalog
+                .entry("claude")
+                .context("Claude missing from the registry")?;
+            let packages = [codex, claude].map(|e| format!("{}  ·  {}", e.name, e.version));
+            for name in [
+                "agent-registry",
+                "registry-search",
+                "registry-empty",
+                "registry-hidden",
+                "registry-compact",
+            ] {
+                let shot = &data["shots"][name];
+                let image = image::open(dir.join(format!("{name}.png")))?.to_rgb8();
+                ensure!(
+                    shot["native"] == true
+                        && shot["light"] == ui::light_review()
+                        && shot["agent_selection"] == "codex"
+                        && shot["agent_confirmed"] == false,
+                    "Registry interaction changed the agent or consent."
+                );
+                let visible = |text| ui::has_label(shot, &image, text);
+                match name {
+                    "agent-registry" | "registry-compact" => ensure!(
+                        packages.iter().all(|s| visible(s))
+                            && visible("ACP Registry")
+                            && visible("Search the ACP Registry")
+                            && visible("Hide registry")
+                            && visible("Install")
+                            && visible(codex.runtime_hint())
+                            && visible(claude.runtime_hint()),
+                        "The registry lost a provider, version or runtime requirement."
+                    ),
+                    "registry-search" => ensure!(
+                        visible(&packages[1]) && !visible(&packages[0]) && visible("Install"),
+                        "Registry search did not isolate Claude."
+                    ),
+                    "registry-hidden" => ensure!(
+                        visible("Add agent") && !visible("Install") && !visible("ACP Registry"),
+                        "Closing the registry left its controls in the picker."
+                    ),
+                    _ => ensure!(
+                        visible("No matching agents. Try another name.") && !visible("Install"),
+                        "Empty registry search offered an unrelated installation."
+                    ),
+                }
+            }
+            println!(
+                "Native registry · both packages and runtimes visible · search, empty results, hide and compact reopen passed"
+            );
+        }
     }
     Ok(())
 }

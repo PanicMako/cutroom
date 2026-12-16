@@ -96,12 +96,13 @@ impl AgentProblem {
                     "not logged in",
                     "unauthorized",
                     "authenticate",
+                    "authentication required",
                     "login",
                     "sign in",
                     "401",
                 ])
             {
-                "The agent needs a login. Sign in through its CLI and retry."
+                "The agent needs a login. Open Choose an agent and check the connection for sign-in instructions."
             } else {
                 "The agent declined this task. Check the selected model and adapter, then retry."
             },
@@ -403,6 +404,8 @@ pub struct Connection {
     pub protocol: u32,
     pub version: Option<semver::Version>,
     pub signed_in: Option<bool>,
+    /// A command for the managed CLI when the user has no CLI on PATH.
+    pub companion_login: Option<String>,
 }
 
 impl Manager {
@@ -441,10 +444,12 @@ impl Manager {
         let version = info["agentInfo"]["version"]
             .as_str()
             .and_then(|s| semver::Version::parse(s).ok());
+        let (signed_in, companion_login) = crate::registry::check_login(detected);
         Ok(Connection {
             protocol: self.version.number(),
             version,
-            signed_in: crate::authenticated(detected),
+            signed_in,
+            companion_login,
         })
     }
 
@@ -517,6 +522,7 @@ mod tests {
             ("disconnected", "network"),
             ("invalid tool schema", "editing tools"),
             ("not logged in", "login"),
+            ("Authentication required", "login"),
             ("unexpected", "adapter"),
         ] {
             let problem =

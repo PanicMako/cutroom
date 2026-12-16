@@ -16,11 +16,18 @@ OUT = ROOT / "out"
 REVIEW = ROOT / "docs/screenshots/review"
 SOURCES = REVIEW / "references"
 SUITES = {"studio": "ui-smoke", "tools": "workspace-check",
-          "session": "embed-check", "editors": "single-window-check", "store": "store-check"}
+          "session": "embed-check", "editors": "single-window-check", "store": "store-check",
+          "connections": "acp-check", "setup": "acp-install-check"}
+AGENTS = {"connections": "Installed providers and the ACP Registry",
+          "setup": "Fresh installations with no global provider CLI"}
 LABELS = {"first": "First launch", "reopen": "Reopen", "studio": "Studio and application controls",
           "tools": "Quick tools", "session": "Session, recovery and document safety",
           "editors": "Full editor panes", "store": "Signed editor updates and recovery"}
 REQUIRED = {
+    "connections": """codex-connection claude-connection agent-registry registry-search
+                      registry-empty registry-hidden registry-compact""",
+    "setup": """first-agent agent-registry codex-package codex-installed codex-connection
+                second-registry claude-package claude-installed claude-connection""",
     "store": "available release-offer progress cancelled updated rolled-back delete-sound removed reinstalled",
     "first": "first-run first-agent offline-choice bundled bundled-motion saved-appearance demo-ready",
     "reopen": "reopen playback recent-projects recent-open recent-empty",
@@ -63,16 +70,19 @@ def run(suite, light):
     if light:
         env["CUTROOM_REVIEW_LIGHT"] = "1"
     print(f"Running {task} in {'light' if light else 'dark'} mode", flush=True)
-    subprocess.run(["cargo", "xtask", task], cwd=ROOT, env=env, check=True)
+    options = ["--native", "--registry"] if suite == "connections" else []
+    subprocess.run(["cargo", "xtask", task, *options], cwd=ROOT, env=env, check=True)
     after = set(directory.glob("run-*")) - before
     require(len(after) == 1, f"{task} expected one fresh capture directory")
     return after.pop().name
 
 
-def collect(path):
+def collect(path, agents):
     runs = {}
     for mode in ["dark", "light"]:
         for suite in SUITES:
+            if (suite in AGENTS) != agents:
+                continue
             name = run(suite, mode == "light")
             runs.setdefault(suite, {})[mode] = name
             path.write_text(json.dumps(runs, indent=2) + "\n")
@@ -95,6 +105,12 @@ def load(folder, suite):
         require(all(str(Path.home()) not in item["text"] for item in shot["labels"]),
                 f"Home path in {name}")
         require((folder / f"{name}.png").is_file(), f"No PNG for {name}")
+    if suite in AGENTS:
+        selected = {name: shots[name] for name in REQUIRED[suite].split()}
+        for name, shot in selected.items():
+            require(shot["agent_confirmed"] is False, f"Unexpected consent at {suite}/{name}")
+            require(shot["modal"] == "Agents", f"Missing picker at {suite}/{name}")
+        return selected
     return shots
 
 
@@ -137,6 +153,8 @@ def title(value):
 
 def sources_for(suite, name, metadata):
     family = ["video", "video", "motion", "photo", "sound", "vector", "animation"][metadata["tab"]]
+    if suite in AGENTS:
+        return "affinity-publisher", "photo"
     if suite == "store":
         return "affinity-publisher", "sound"
     if family == "video":
@@ -206,10 +224,11 @@ def write_pair(folder, suite, name, samples, fonts):
     return file.name, aff, family
 
 
-def build(runs):
+def build(runs, agents=False):
     font = ROOT / "assets/fonts/Interface-Semibold.ttf"
     fonts = [ImageFont.truetype(str(font), n) for n in (17, 14)]
-    folder = REVIEW / "pairs"
+    output = REVIEW / "acp" if agents else REVIEW
+    folder = output / "pairs"
     folder.mkdir(parents=True, exist_ok=True)
     notes = ["# Native review index", "",
              "Each plate pairs two full-window GPU readbacks with the design references. "
@@ -219,9 +238,15 @@ def build(runs):
              "which can include the tester’s home folder. The unmodified PNGs and smoke reports "
              "stay in the local run directories. [Source notes](../../DESIGN.md) document the "
              "reference excerpts and [review notes](README.md) describe the changes.", ""]
+    if agents:
+        notes = ["# Agent setup in both color modes", "",
+                 "Each pair shows the real picker with the panel and typography "
+                 "[references](../../../DESIGN.md). The first group checks the installed adapters. "
+                 "The second uses a new profile and installs both providers from the registry. "
+                 "No prompt was sent or provider confirmed. [Back to review notes](../README.md).", ""]
     manifest = {}
     dialogs = {False: set(), True: set()}
-    for suite, heading in LABELS.items():
+    for suite, heading in (AGENTS if agents else LABELS).items():
         parent = "studio" if suite in ("first", "reopen") else suite
         sub = {"first": "defaults", "reopen": "defaults/reopen"}.get(suite, "")
         dirs = [OUT / SUITES[parent] / runs[parent][key] / sub for key in ("dark", "light")]
@@ -242,22 +267,25 @@ def build(runs):
             } for data, path in shots}
         notes.append("")
         print(f"{heading} · {len(reports[0])} pairs", flush=True)
+    expected = {"Agents"} if agents else MODALS
     for light, seen in dialogs.items():
-        require(not MODALS - seen, f"Missing dialogs with light={light}: {sorted(MODALS-seen)}")
-    print(f"Verified {len(MODALS)} dialog types in each mode")
-    (REVIEW / "INDEX.md").write_text("\n".join(notes))
-    (REVIEW / "captures.json").write_text(json.dumps(manifest, indent=2) + "\n")
+        require(not expected - seen, f"Missing dialogs with light={light}: {sorted(expected-seen)}")
+    print(f"Verified {len(expected)} dialog types in each mode")
+    (output / "INDEX.md").write_text("\n".join(notes))
+    (output / "captures.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print(f"Verified {len(manifest)*2} native screenshots in {len(manifest)} pairs")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--existing", type=Path, help="Rebuild plates from a completed run list")
+    parser.add_argument("--agents", action="store_true",
+                        help="Build the separate ACP review using installed adapters, Node.js and the live registry")
     args = parser.parse_args()
-    path = OUT / "redesign/native-runs.json"
+    path = OUT / "redesign" / ("acp-runs.json" if args.agents else "native-runs.json")
     path.parent.mkdir(parents=True, exist_ok=True)
-    runs = json.loads(args.existing.read_text()) if args.existing else collect(path)
-    build(runs)
+    runs = json.loads(args.existing.read_text()) if args.existing else collect(path, args.agents)
+    build(runs, args.agents)
 
 
 if __name__ == "__main__":

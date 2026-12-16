@@ -27,6 +27,10 @@ acp-tools-check:
     cargo run -p xtask -- acp-check --tools
 acp-ui-check: fixtures
     cargo run -p xtask -- acp-check --native
+acp-setup-check: fixtures
+    cargo run -p xtask -- acp-check --native --registry
+acp-install-check: fixtures
+    cargo run -p xtask -- acp-install-check
 acp-registry-check cli="dist/Cutroom.app/Contents/MacOS/cutroom-cli":
     cargo xtask acp-registry-check {{quote(cli)}}
 acp-transport-check *options: fixtures
