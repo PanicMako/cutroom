@@ -3,19 +3,14 @@ use crate::{
     worker::Message,
 };
 use egui::{
-    Align, Align2, CentralPanel, Frame, Layout, Margin, Modal, Panel, Rect, ScrollArea, Sense,
-    Stroke, Ui, vec2,
+    Align, CentralPanel, Frame, Layout, Margin, Modal, Panel, Rect, ScrollArea, Sense, Stroke, Ui,
+    vec2,
 };
 use ui_kit::*;
 fn strip(t: Palette, pad: i8) -> Frame {
     Frame::NONE
         .fill(t.panel)
         .inner_margin(Margin::symmetric(pad, 0))
-}
-fn divider(ui: &mut Ui, t: Palette) {
-    let (r, _) = ui.allocate_exact_size(vec2(12., 24.), Sense::hover());
-    ui.painter()
-        .vline(r.center().x, r.y_range(), Stroke::new(1., t.edge));
 }
 const CONTEXT: [&[&str]; 7] = [
     &STEPS,
@@ -31,42 +26,29 @@ impl Studio {
         let t = self.t;
         ui.painter().rect_filled(ui.max_rect(), 0, t.bg);
         Panel::top("topbar")
-            .exact_size(66.)
-            .frame(strip(t, 20))
+            .show_separator_line(false)
+            .exact_size(TOP_BAR)
+            .frame(strip(t, 12))
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| self.topbar(ui));
+                let r = ui.max_rect();
+                ui.painter()
+                    .hline(r.x_range(), r.bottom() - 0.5, t.divider(ui));
             });
         Panel::top("context")
-            .exact_size(56.)
-            .frame(strip(t, 20))
+            .show_separator_line(false)
+            .exact_size(CONTEXT_BAR)
+            .frame(strip(t, 12).fill(t.rail))
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| self.context(ui));
             });
-        if self.error.is_some() || !self.status.is_empty() {
-            Panel::bottom("message")
-                .exact_size(42.)
-                .frame(strip(t, 20))
-                .show(ui, |ui| {
-                    ui.horizontal_centered(|ui| {
-                        let text = self.error.as_ref().unwrap_or(&self.status);
-                        ui.label(label(
-                            text,
-                            13.,
-                            if self.error.is_some() {
-                                t.warning
-                            } else {
-                                t.strong
-                            },
-                        ));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if glyph(ui, t, Icon::Close, "Dismiss") {
-                                self.status.clear();
-                                self.error = None;
-                            }
-                        });
-                    });
-                });
-        }
+        Panel::bottom("status")
+            .show_separator_line(false)
+            .exact_size(STATUS_BAR)
+            .frame(strip(t, 8).fill(t.rail))
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| self.status_bar(ui));
+            });
         if !self.side
             || self.persona != 0
             || self.project.is_some()
@@ -75,33 +57,7 @@ impl Studio {
         {
             self.store.first_run = false;
         }
-        if self.side {
-            let width = (ui.available_width() * 0.235).clamp(258., 322.);
-            Panel::right("assistant")
-                .show_separator_line(false)
-                .resizable(false)
-                .exact_size(width)
-                .frame(
-                    Frame::NONE
-                        .fill(t.panel)
-                        .inner_margin(Margin::same(17))
-                        .outer_margin(Margin {
-                            left: 2,
-                            right: 14,
-                            top: 16,
-                            bottom: 16,
-                        })
-                        .corner_radius(24)
-                        .stroke(Stroke::new(1., t.edge)),
-                )
-                .show(ui, |ui| {
-                    if self.store.first_run {
-                        self.tool_offer(ui);
-                    } else {
-                        self.assistant(ui);
-                    }
-                });
-        }
+        self.docked_panels(ui);
         CentralPanel::no_frame()
             .frame(Frame::NONE.fill(t.bg))
             .show(ui, |ui| {
@@ -112,121 +68,6 @@ impl Studio {
                 }
             });
         self.dialogs(ui);
-    }
-    fn topbar(&mut self, ui: &mut Ui) {
-        let t = self.t;
-        let width = ui.available_width();
-        ui.spacing_mut().item_spacing.x = 5.;
-        let (r, res) = ui.allocate_exact_size(vec2(30., 30.), Sense::click());
-        mark(ui.painter(), r, t);
-        res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "About"));
-        if res.has_focus() {
-            ui.painter().rect_stroke(
-                r.expand(2.),
-                10,
-                Stroke::new(1.5, t.strong),
-                egui::StrokeKind::Outside,
-            );
-        }
-        if res.on_hover_text("About").clicked() {
-            self.dialog = Some(Dialog::About);
-        }
-        let count = if self.pro { self.available.len() } else { 1 };
-        let brand = width >= 540. + count as f32 * 97.;
-        if brand {
-            ui.add_space(2.);
-            ui.label(heading(&project::BRAND.name, 19., t.text));
-        }
-        ui.add_space(if brand { 13. } else { 5. });
-        let agent = self.agent_name().to_owned();
-        let name_width = ui
-            .painter()
-            .layout_no_wrap(agent.clone(), bold(13.), t.text)
-            .size()
-            .x;
-        let show_name =
-            name_width <= 142. && ui.available_width() > count as f32 * 90. + 341. + name_width;
-        let reserve = 250. + if show_name { name_width + 18. } else { 0. };
-        let rail = toolbar(
-            ui,
-            t,
-            &self.available[..count],
-            self.persona,
-            std::array::from_fn(|n| self.has_session(n)),
-            ui.available_width() - reserve,
-        );
-        if let Some(tool) = rail.selected {
-            self.switch(tool);
-        }
-        self.store.plus = Some(rail.plus);
-        if rail.open_store {
-            self.store.selected = None;
-            self.store.confirm = None;
-            self.store.page = crate::modules::Page::Editors;
-            self.store.message.clear();
-            self.dialog = Some(Dialog::Store);
-        }
-        self.toolbar = Some(rail);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if button(ui, t, "Export", Some(Icon::Export), Kind::Primary).clicked()
-                && self.check_drafts(false)
-            {
-                self.switch(0);
-                if self.revised_brief() {
-                    self.step = 1;
-                } else if self.approved {
-                    self.step = 4;
-                } else {
-                    self.step = if self.project.is_none() {
-                        0
-                    } else if self.plans.is_empty() {
-                        1
-                    } else {
-                        2
-                    };
-                    self.status =
-                        "Approve the storyboard and render a preview to unlock export.".into();
-                }
-            }
-            ui.add_space(5.);
-            if glyph(
-                ui,
-                t,
-                Icon::Panel,
-                if self.store.first_run {
-                    "Hide tool suggestions"
-                } else if self.side {
-                    "Hide agent panel"
-                } else {
-                    "Show agent panel"
-                },
-            ) {
-                self.show_panel(!self.side);
-            }
-            if glyph(
-                ui,
-                t,
-                Icon::Settings,
-                "Appearance · Themes, panels and speech",
-            ) {
-                self.dialog = Some(Dialog::Appearance);
-            }
-            divider(ui, t);
-            let choose = format!("Choose an agent · {agent}");
-            if named_button(
-                ui,
-                t,
-                if show_name { &agent } else { "" },
-                Some(Icon::Agent),
-                Kind::Ghost,
-                &choose,
-            )
-            .on_hover_text(choose)
-            .clicked()
-            {
-                self.dialog = Some(Dialog::Agents);
-            }
-        });
     }
     fn studio_steps(&mut self, ui: &mut Ui) {
         let t = self.t;
@@ -288,7 +129,7 @@ impl Studio {
             egui::Popup::from_toggle_button_response(response)
                 .align(egui::RectAlign::BOTTOM)
                 .layout(Layout::top_down(Align::Min))
-                .frame(card(t, 17).shadow(shadow))
+                .frame(card(t, 12).corner_radius(6).shadow(shadow))
                 .width(252.)
                 .gap(8.)
                 .show(|ui| {
@@ -298,8 +139,8 @@ impl Studio {
                         12.,
                         t.strong,
                     ));
-                    ui.label(heading(heading_text, 15., t.text));
-                    ui.add(egui::Label::new(label(copy, 13.5, t.muted)).wrap());
+                    ui.label(heading(heading_text, 14., t.text));
+                    ui.add(egui::Label::new(label(copy, 13., t.muted)).wrap());
                     ui.add_space(6.);
                     let glyph = if target.is_some() {
                         Icon::Arrow
@@ -335,10 +176,7 @@ impl Studio {
             let actions = CONTEXT[pos];
             let mut command = None;
             Frame::NONE
-                .corner_radius(24)
-                .fill(t.rail)
-                .stroke(Stroke::new(1., t.rail_edge))
-                .inner_margin(Margin::symmetric(4, 3))
+                .inner_margin(Margin::symmetric(0, 0))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 1.;
@@ -421,47 +259,14 @@ impl Studio {
                     "Show all editor tabs and advanced controls",
                 ],
             );
-            if pro != self.pro {
-                self.pro = pro;
-                self.preferences.layout(self.pro, self.side);
-                if !pro {
-                    self.live = false;
-                    self.use_quick_tools();
-                    self.switch(0);
-                }
-            }
-            if let Some(p) = &self.project
-                && ui.available_width() > 145.
-            {
-                ui.add_space(10.);
-                let name = &p.settings.name;
-                if ui
-                    .add_enabled(
-                        self.busy.is_none(),
-                        egui::Button::new(label(format!("{name}  ▾"), 12.5, t.muted))
-                            .truncate()
-                            .corner_radius(15)
-                            .fill(t.card),
-                    )
-                    .accessible_name(format!("Projects · {name}"))
-                    .on_hover_text("Open a recent project or show this project’s folder")
-                    .clicked()
-                {
-                    self.dialog = Some(Dialog::Projects);
-                }
-            }
+            self.set_mode(pro);
         });
     }
-    fn assistant(&mut self, ui: &mut Ui) {
+    pub(crate) fn assistant(&mut self, ui: &mut Ui) {
         let t = self.t;
         ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(20., 20.), Sense::hover());
-            icon(ui.painter(), r.center(), 20., Icon::Agent, t.strong);
-            ui.label(heading("Agent", 16., t.text));
+            ui.label(heading("Current task", 12., t.dim));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if glyph(ui, t, Icon::Close, "Collapse panel") {
-                    self.show_panel(false);
-                }
                 if self.pro
                     && ui
                         .add_enabled(
@@ -509,42 +314,14 @@ impl Studio {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 if self.notes.is_empty() {
-                    ui.label(heading("Ready when you are", 15., t.text));
-                    ui.label(label(
-                        "Add footage to get started. You’ll review the story before it renders.",
-                        13.5,
-                        t.muted,
-                    ));
-                    ui.add_space(15.);
-                    for (glyph, title, copy) in [
-                        (
-                            Icon::Folder,
-                            "Organize your clips",
-                            "Find takes and spot missing shots.",
-                        ),
-                        (
-                            Icon::Studio,
-                            "Explore different cuts",
-                            "Compare storyboards side by side.",
-                        ),
-                        (
-                            Icon::Export,
-                            "Keep every layer",
-                            "Use Pro for the timeline, graphics and audio mix.",
-                        ),
-                    ] {
-                        ui.horizontal_top(|ui| {
-                            let (r, _) = ui.allocate_exact_size(vec2(32., 32.), Sense::hover());
-                            ui.painter().rect_filled(r, 16, t.selected);
-                            icon(ui.painter(), r.center(), 17., glyph, t.strong);
-                            ui.add_space(1.);
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 4.;
-                                ui.label(heading(title, 13., t.text));
-                                ui.label(label(copy, 12.5, t.dim));
-                            });
-                        });
-                        ui.add_space(7.);
+                    ui.label(heading("Ready when you are",14.,t.text));
+                    ui.label(label("Choose footage or try the sample. You can change the story before rendering.",13.,t.muted));
+                    ui.add_space(8.);
+                    if button(ui,t,"Choose files",Some(Icon::File),Kind::Secondary).clicked(){
+                        self.bus.pick(crate::worker::Picker::Files);
+                    }
+                    if button(ui,t,"Open project",Some(Icon::Folder),Kind::Ghost).clicked(){
+                        self.dialog=Some(Dialog::Projects);
                     }
                 } else {
                     for (i, note) in self.notes.iter().enumerate() {
@@ -595,7 +372,7 @@ impl Studio {
                 ));
             });
         } else if busy {
-            ui.add(egui::Label::new(label(&self.progress.0, 12.5, t.muted)).wrap());
+            ui.add(egui::Label::new(label(&self.progress.0, 12., t.muted)).wrap());
             ui.add(
                 egui::ProgressBar::new(self.progress.1)
                     .fill(t.accent)
@@ -640,7 +417,14 @@ impl Studio {
         });
     }
     fn dialogs(&mut self, ui: &mut Ui) {
-        let Some(dialog) = self.dialog else { return };
+        let Some(dialog) = self.dialog else {
+            if let Some(Some(id)) = self.previous_focus.take() {
+                ui.memory_mut(|m| m.request_focus(id));
+            }
+            return;
+        };
+        self.previous_focus
+            .get_or_insert_with(|| ui.memory(|m| m.focused()));
         let mut open = true;
         let t = self.t;
         let name = match dialog {
@@ -668,6 +452,7 @@ impl Studio {
             Dialog::Mix => "Mix and match",
             Dialog::History => "Edit history",
             Dialog::Appearance => "Appearance",
+            Dialog::Shortcuts => "Keyboard shortcuts",
             Dialog::Speech => "Transcription",
             Dialog::Projects => "Projects",
             Dialog::Store => "Modules",
@@ -676,6 +461,7 @@ impl Studio {
             Dialog::About => "About",
         };
         let width = match dialog {
+            Dialog::Shortcuts => 592.,
             Dialog::Appearance => 577.,
             Dialog::Exports => 844.,
             Dialog::Store | Dialog::Hooks | Dialog::Styles => 604.,
@@ -683,19 +469,20 @@ impl Studio {
             _ => 480.,
         };
         let frame = Frame::window(ui.style())
-            .corner_radius(26)
+            .corner_radius(10)
+            .shadow(t.overlay_shadow())
             .fill(t.panel)
             .stroke(Stroke::new(1., t.edge))
-            .inner_margin(20);
+            .inner_margin(16);
         let height = ui.ctx().content_rect().height();
         let id = egui::Id::unique(("dialog", name));
         let modal = Modal::new(id)
-            .area(Modal::default_area(id).default_size(vec2(width + 42., height - 24.)))
-            .backdrop_color(egui::Color32::from_black_alpha(if t.light {
-                52
-            } else {
-                72
-            }))
+            .area(
+                Modal::default_area(id)
+                    .fade_in(dialog != Dialog::Checking && !t.reduced_motion)
+                    .default_size(vec2(width + 42., height - 24.)),
+            )
+            .backdrop_color(egui::Color32::from_black_alpha(102))
             .frame(frame)
             .show(ui.ctx(), |ui| {
                 ui.set_width(width);
@@ -703,7 +490,7 @@ impl Studio {
                 // let the next page grow back to the current viewport.
                 ui.set_max_height(height - 64.);
                 ui.horizontal(|ui| {
-                    ui.label(heading(name, 21., t.text));
+                    ui.label(heading(name, 16., t.text));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         open = !glyph(ui, t, Icon::Close, "Close dialog");
                     });
@@ -723,6 +510,7 @@ impl Studio {
     fn dialog_body(&mut self, ui: &mut Ui, dialog: Dialog) {
         match dialog {
             Dialog::Pending(pending) => self.pending_dialog(ui, pending),
+            Dialog::Shortcuts => self.shortcuts_dialog(ui),
             Dialog::Checking => self.check_document_dialog(ui),
             Dialog::Unsaved(tab) => self.unsaved_dialog(ui, tab),
             Dialog::Revert => self.revert_dialog(ui),
@@ -733,7 +521,7 @@ impl Studio {
             Dialog::Exports => self.exports_dialog(ui),
             Dialog::About => {
                 let t = self.t;
-                ui.label(heading(&project::BRAND.name, 28., t.text));
+                ui.label(heading(&project::BRAND.name, 16., t.text));
                 ui.label(label(
                     format!("Version {}", env!("CARGO_PKG_VERSION")),
                     13.,
@@ -741,7 +529,7 @@ impl Studio {
                 ));
                 ui.label("Built on open-source FilmCraft, EffectCraft, PhotoCraft, SoundCraft, VectorCraft and AniCraft (MIT/Apache-2.0).");
                 ui.label(label(
-                    "Interface type by the Inter Project Authors (SIL Open Font License).",
+                    "Inter and Noto Sans Devanagari (OFL). Lucide icons (ISC and MIT).",
                     12.,
                     t.muted,
                 ));
@@ -949,30 +737,20 @@ impl Studio {
         let t = self.t;
         let n = self.persona;
         let area = ui.max_rect();
-        let layout = Rect::from_center_size(
-            area.center(),
-            vec2(
-                (area.width() - 54.).min(690.),
-                (area.height() - 42.).min(430.),
-            ),
+        let center = area.center();
+        let content = Rect::from_center_size(center, vec2((area.width() - 48.).min(464.), 196.));
+        let mut pane = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(content)
+                .layout(Layout::top_down(Align::Min)),
         );
-        let painter = ui.painter();
-        painter.rect(
-            layout,
-            28,
-            t.panel,
-            Stroke::new(1., t.edge),
-            egui::StrokeKind::Inside,
-        );
-        let c = layout.center();
-        tool_art(painter, c - vec2(0., 97.), t, n);
-        painter.text(
-            c - vec2(0., 2.),
-            Align2::CENTER_CENTER,
-            crate::workspace::TITLES[n],
-            bold(25.),
-            t.text,
-        );
+        let ui = &mut pane;
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(24., 24.), Sense::hover());
+            icon(ui.painter(), r.center(), 20., Icon::persona(n), t.accent);
+            ui.label(heading(crate::workspace::TITLES[n], 16., t.text));
+        });
+        line(ui, t);
         let help = [
             "",
             "Trim shots, reorder scenes and adjust captions on your timeline.",
@@ -982,52 +760,33 @@ impl Studio {
             "Layer and color shapes, then use your artwork in a brand kit.",
             "Set two keyframes and turn your artwork into a moving scene.",
         ][n];
-        painter.text(
-            c + vec2(0., 34.),
-            Align2::CENTER_CENTER,
-            help,
-            regular(14.),
-            t.muted,
-        );
-        painter.text(
-            c + vec2(0., 60.),
-            Align2::CENTER_CENTER,
+        ui.label(label(help, 13., t.text));
+        ui.label(label(
             "Drop files here, open a project or explore the sample.",
-            regular(13.),
+            13.,
             t.dim,
-        );
-        let mut tools = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(Rect::from_center_size(c + vec2(0., 109.), vec2(407., 38.)))
-                .layout(Layout::left_to_right(Align::Center)),
-        );
-        if button(
-            &mut tools,
-            t,
-            "Choose files",
-            Some(Icon::File),
-            Kind::Primary,
-        )
-        .clicked()
-        {
-            self.bus.pick(crate::worker::Picker::Files);
-        }
-        if button(
-            &mut tools,
-            t,
-            "Open project",
-            Some(Icon::Folder),
-            Kind::Secondary,
-        )
-        .clicked()
-        {
-            self.bus.pick(crate::worker::Picker::Open);
-        }
-        if button(&mut tools, t, "Try demo", Some(Icon::Play), Kind::Secondary).clicked() {
-            self.import(vec![project::demo()]);
-        }
-        ui.add_space((area.height() * 0.5 + 141.).max(0.));
-        ui.vertical_centered(|ui| {
+        ));
+        ui.add_space(8.);
+        ui.horizontal(|tools| {
+            if button(tools, t, "Choose files", Some(Icon::File), Kind::Primary).clicked() {
+                self.bus.pick(crate::worker::Picker::Files);
+            }
+            if button(
+                tools,
+                t,
+                "Open project",
+                Some(Icon::Folder),
+                Kind::Secondary,
+            )
+            .clicked()
+            {
+                self.bus.pick(crate::worker::Picker::Open);
+            }
+            if button(tools, t, "Try demo", Some(Icon::Play), Kind::Secondary).clicked() {
+                self.import(vec![project::demo()]);
+            }
+        });
+        ui.horizontal(|ui| {
             if ghost(ui, t, "Go to Studio") {
                 self.switch(0);
             }

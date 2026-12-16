@@ -4,7 +4,7 @@ Cutroom is a local-first video studio built in Rust with egui and wgpu. Turn a s
 
 ![Video quick tools with a preview, scene inspector, captions and audio aligned on one timeline](docs/screenshots/video.png)
 
-The [storyboards](docs/screenshots/versions.png), Video timeline and [five themes](docs/screenshots/appearance.png) shown here come from the native app running the sample project with its scripted test agent.
+The [storyboards](docs/screenshots/versions.png), Video timeline and [appearance settings](docs/screenshots/appearance.png) come from native GPU captures of the sample project. The [visual review](docs/screenshots/review/INDEX.md) pairs dark and light screens with the design references.
 
 ## Open the app
 
@@ -20,7 +20,7 @@ Use the installer matching your processor. The standalone app runs without a sou
 
 Quit before replacing an existing copy. Keep your project folders and local profile to resume work after reinstalling. To remove an individual editor, use **+ → Editors → Manage** inside Cutroom.
 
-On Linux, choose one installer format. To replace a deb with a newer build of the same version, use `sudo apt install --reinstall ./Cutroom-0.1.0-linux-aarch64.deb`. For Flatpak use `flatpak install --user --bundle --reinstall ./Cutroom-0.1.0-linux-aarch64.flatpak`. If the portable copy cannot mount, run `APPIMAGE_EXTRACT_AND_RUN=1 ./Cutroom-0.1.0-linux-aarch64.AppImage`. Full editors need X11 or XWayland. Install a desktop file-picker portal on minimal Linux desktops. The deb and AppImage also support Zenity. For Hindi titles and captions install `fonts-noto-core`.
+On Linux, choose one installer format. To replace a deb with a newer build of the same version, use `sudo apt install --reinstall ./Cutroom-0.1.0-linux-aarch64.deb`. For Flatpak use `flatpak install --user --bundle --reinstall ./Cutroom-0.1.0-linux-aarch64.flatpak`. If the portable copy cannot mount, run `APPIMAGE_EXTRACT_AND_RUN=1 ./Cutroom-0.1.0-linux-aarch64.AppImage`. Full editors require a Vulkan driver with compatible external memory support. Native X11 and Wayland operation still needs verification. Install a desktop file-picker portal on minimal Linux desktops. The deb and AppImage also support Zenity. For Hindi titles and captions install `fonts-noto-core`.
 
 The standalone build includes the sample footage, media tools, Video and Motion. **Your tools** offers Photo and Sound on first launch. Use **+** in the toolbar whenever you want to add Vector, Animation or another editor. In the offline build all six are available from the app itself. A fresh profile can finish the demo without an account or network connection.
 
@@ -36,19 +36,23 @@ To get the timeline shown above, choose **Try demo**, follow **Brief → Plan ve
 
 Use the **Save to** button on Drop or **Cmd/Ctrl + O → Change folder** to choose a location for new projects. Cutroom remembers the folder on this device. **Use default** restores the Cutroom folder in Movies or Videos, then Documents or your home folder if those locations are unavailable. Reconnect a missing drive before importing or choose another location. Existing edits stay in place. Some editor links are absolute, so keep a project in its original location while editing.
 
-**Simple** guides you through Studio. **Pro** puts all enabled tools in one rounded toolbar. Edit the timeline, titles, covers, sound, shapes and animations in place. **Apply changes** updates the selected version. Save a cover, artwork or scene with its own save button.
+**Simple** guides you through Studio. **Pro** groups all enabled workspaces in one switcher. The adjacent document strip shows your open file and available versions. The row below changes with the workspace. Edit the timeline, titles, covers, sound, shapes and animations in place. **Apply changes** updates the selected version. Save a cover, artwork or scene with its own save button.
 
 Selecting an editor opens it inside Cutroom. **Quick tools** keeps the document available while you make a plan-level change. **Open in Video** and **Live** use the same pane. Switching tabs keeps the project open. Before Cutroom replaces a document, it checks for unsaved changes. Save in the editor or choose **Save or discard…** to see its own options. See the [editing guide](docs/RENDERING.md#quick-tools) and [window behavior](docs/EMBEDDING.md).
 
 **+ → Performance** controls how long to keep saved editors ready after switching away. Choose **After 10 sec**, **After 15 min** (default) or **Keep open**. Unsaved work stays available. Run with `--on-demand` to start with quick tools and load the professional workspaces only when needed.
 
-Open **Appearance** with the sliders button. Cutroom remembers your theme, color mode, Simple or Pro choice and agent panel visibility. The next launch starts in Studio and prepares installed editors in the background. Use **Recent projects** on the start screen or click the project name above your edit to reopen one of the last six projects or show its folder. **Clear list** removes only the saved paths on this device.
+Open **Menu → View → Appearance** for dark or light mode, an independent accent and reduced motion. Drag Agent, Project or Activity to either edge. Drag the divider to resize, double-click a tab to collapse the group or choose **Menu → Window → Reset layout**. Each workspace remembers its own layout on this device. The next launch starts in Studio and prepares installed editors in the background. Use **Recent projects** on the start screen or click the project name above your edit to reopen one of the last six projects or show its folder. **Clear list** removes only the saved paths on this device.
 
 | Shortcut | Action |
 |---|---|
 | Cmd/Ctrl + 1 through 9 | Select Studio or an enabled tool in toolbar order |
-| Cmd/Ctrl + , | Choose Sky, Mint, Iris, Apricot or Graphite in Appearance |
-| Cmd/Ctrl + O | Open Projects and switch edits |
+| Cmd/Ctrl + , | Open Appearance to choose Blue, Teal, Violet, Amber or Rose |
+| Cmd/Ctrl + Shift + O | Open Projects from any workspace |
+| Cmd/Ctrl + Shift + E | Go to Export or the next required step |
+| Cmd/Ctrl + Shift + A | Toggle the agent panel |
+| Cmd/Ctrl + Shift + M | Manage modules |
+| Cmd/Ctrl + / | See the keyboard shortcuts |
 | Cmd/Ctrl + Shift + L | Toggle light and dark mode |
 | Space | Play or pause the preview |
 | Cmd/Ctrl + Z, add Shift to redo | Undo or redo a change to the selected version |
@@ -102,6 +106,7 @@ target/release/cutroom-cli run --in /path/to/shoot --out /path/to/edits --agent 
 | `just ui-smoke && just workspace-check` | GPU screenshots, timing, Studio flow, six interactive workspaces and draft protection |
 | `just single-window-check` | Verify native window and Dock or taskbar counts, six GPU panes, warm switching, input, resize and crash recovery |
 | `just embed-check` | Check Live preview, minimize, restore, unsaved changes, crash recovery and automatic retirement in Video |
+| `just design-check` | Replay Studio, quick tools, document safety and the six editor panes in both themes, check native window handles and indexing latency, then rebuild the review plates. Requires a desktop and Pillow for `python3`. |
 | `just module-e2e` | Signed local downloads, lifecycle, rollback and playback with only the defaults |
 | [Installed package check](docs/CI.md#standalone-builds) | All six editors, offline reinstall and a five-cut export from a standalone build |
 | `actionlint && just ci-local` | Host CI and the simulated release feed |

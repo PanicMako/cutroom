@@ -8,32 +8,37 @@ user:** editors who want an AI assistant that does the first 80%.
 
 ## UI
 
-### Top bar (persona tabs, Affinity-style)
-`[mark] Studio · Video · Motion · Photo · Sound · (installed extras) · [+]    [Agent ▾] [Export]`
-- Pill tabs. The active tab is accent-tinted. Cmd/Ctrl+1…9 switch tabs.
-- Only installed and enabled modules appear. `+` opens the module store.
-- The agent picker shows the detected and installed agents and the current one, and has
-  "Add agent".
-- Export is available from every tab.
+### Application toolbar
+
+The Cutroom mark and Menu lead into one segmented switcher. Studio and enabled
+editor workspaces share the same rail, with the add control at its end. The
+active segment uses a solid accent. Cmd/Ctrl+1…9 follows the workspace order.
+The document name, version tabs and unsaved indicator sit beside the switcher.
+The agent picker, Appearance, panel control and Export stay at the right.
 
 ### Context row
-A thin row under the tabs. For Studio it shows the flow steps. For a Craft tab it shows the
-tool's essentials plus AI shortcuts (e.g. Photo: "Thumbnails (3)", "Apply brand kit").
 
-### Agent panel (right, collapsible)
+In Studio the row follows Drop → Brief → Versions → Review → Export. In an
+editor it offers document choices and actions for the active tool. Use
+**Menu → Window** to show and position Agent, Project and Activity. Drag tabs
+to either side, resize from the divider or double-click a tab to collapse its
+group. Each workspace remembers its own layout. [Design](DESIGN.md) defines
+the dimensions, states and visual references.
+
+### Agent panel (docked, collapsible)
 It streams the agent's messages and tool calls in plain language ("Cutting the intro to
 match the beat"), with Stop, Pause, and an approval prompt for destructive actions. A "Live
 mode" toggle switches to the Video tab so the user can watch the agent work on the real
 timeline (FilmCraft `--bridge` mode).
 
 ### Simple / Pro switch
-Simple (the default for new users) shows only the Studio cards and comments. Pro shows the
-Craft tabs and the advanced settings.
+Simple starts with the guided Studio flow. Pro reveals the full switcher. Both modes
+keep the same project, appearance, toolbar, panels and export action.
 
 ## Studio flow
 
 ### 1. Drop
-- A big drop zone for files and folders. Shows import progress per file.
+- A drop target, file and folder buttons, a sample and recent projects. Show import progress during indexing.
 - Auto bins: Talking head, B-roll, Screen recordings, Music, Logos and graphics, Photos.
 - Flags: shaky, out of focus, clipped audio, silent, duplicate or near-duplicate. One-click "hide flagged".
 - Searchable transcript across all clips, which also searches speech inside B-roll.
@@ -54,9 +59,9 @@ length, tone, audience, goal (launch, explain, sell, recap).
 
 ### 3. Versions
 - Default 5, user-adjustable from 1 to 10. Each version is a *different idea*: hook-first fast cut, story
-  arc, problem→solution demo, 15 s teaser, style-matched. Each card shows a one-line
+  arc, problem→solution demo, 15 s teaser, style-matched. Each row shows a one-line
   rationale, its duration and a thumbnail strip.
-- **Storyboard first:** beat cards with keyframes and captions. The user approves or edits,
+- **Storyboard first:** editable beat rows with keyframes and captions. The user approves or edits,
   and only then does the full preview render.
 - Previews render at low res first and update progressively.
 

@@ -1,12 +1,12 @@
 //! Local UI preferences belong to the viewer, never to a shared project.
 use crate::{
     app::Studio,
+    panels::{Docks, Edge, Tab},
     projects::Destination,
     worker::{Bus, Message},
 };
 use egui::{
-    Align, Align2, CursorIcon, Layout, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2,
-    vec2,
+    Align, Align2, CursorIcon, Layout, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
 };
 use media_brain::Speech;
 use std::{
@@ -44,6 +44,7 @@ impl SessionDelay {
 enum Setting {
     Appearance(Appearance),
     Layout(WorkspaceLayout),
+    Docks(Docks),
     Recent(Vec<PathBuf>),
     Destination(Option<PathBuf>),
     Speech(Speech),
@@ -70,12 +71,16 @@ fn load(file: &Path) -> Appearance {
 }
 
 impl Preferences {
-    pub fn open(bus: Bus, light: bool) -> (Self, Palette, WorkspaceLayout) {
+    pub fn open(bus: Bus, light: bool) -> (Self, Palette, WorkspaceLayout, Docks) {
         let path = craft_adapter::ModuleHome::standard()
             .root
             .join("appearance.json");
         let mut prefs = load(&path);
-        let layout = read_setting(&path.with_file_name("layout.json"));
+        let layout: WorkspaceLayout = read_setting(&path.with_file_name("layout.json"));
+        let docks = fs::read(path.with_file_name("panels.json"))
+            .ok()
+            .and_then(|s| serde_json::from_slice(&s).ok())
+            .unwrap_or_else(|| Docks::migrated(layout.panel_hidden));
         prefs.light |= light;
         let writer = Self::new(path, move || {
             bus.send(Message::Info(
@@ -83,7 +88,7 @@ impl Preferences {
                     .into(),
             ))
         });
-        (writer, Palette::from_appearance(prefs), layout)
+        (writer, Palette::from_appearance(prefs), layout, docks)
     }
     fn new(file: PathBuf, failed: impl Fn() + Send + 'static) -> Self {
         let (tx, rx) = mpsc::channel::<Setting>();
@@ -105,6 +110,9 @@ impl Preferences {
                         || match setting {
                             Setting::Appearance(value) => project::save_json(&file, &value),
                             Setting::Layout(value) => project::save_json(&layout, &value),
+                            Setting::Docks(value) => {
+                                project::save_json(&file.with_file_name("panels.json"), &value)
+                            }
                             Setting::Recent(paths) => project::save_json(&recent_file, &paths),
                             Setting::Destination(path) => {
                                 project::save_json(&destination_file, &path)
@@ -172,6 +180,11 @@ impl Preferences {
     fn save(&self, value: Appearance) {
         if let Some(tx) = &self.tx {
             let _ = tx.send(Setting::Appearance(value));
+        }
+    }
+    pub fn docks(&self, docks: Docks) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Setting::Docks(docks));
         }
     }
     pub fn layout(&self, pro: bool, side: bool) {
@@ -297,12 +310,6 @@ impl Studio {
             });
         });
     }
-    pub fn show_panel(&mut self, visible: bool) {
-        if self.side != visible {
-            self.side = visible;
-            self.preferences.layout(self.pro, self.side);
-        }
-    }
     pub fn change_appearance(&mut self, appearance: Appearance) {
         if self.t.appearance() == appearance {
             return;
@@ -317,19 +324,63 @@ impl Studio {
         let t = self.t;
         let mut choice = t.appearance();
         ui.horizontal(|ui| {
-            ui.label(heading("Color mode", 15., t.text));
+            ui.label(heading("Color mode", 14., t.text));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 choice.light = toggle(
                     ui,
                     t,
                     ["Dark", "Light"],
-                    t.light,
+                    choice.light,
                     ["Use dark surfaces", "Use light surfaces"],
                 );
             });
         });
+        ui.add_space(4.);
+        ui.label(heading("Accent", 14., t.text));
         ui.horizontal(|ui| {
-            ui.label(heading("Agent panel", 15., t.text));
+            ui.spacing_mut().item_spacing.x = 4.;
+            let width = ((ui.available_width() - 16.) / 5.).floor();
+            for accent in Accent::ALL {
+                let on = choice.accent == accent;
+                let color = accent.color(choice.light);
+                let (rect, response) = ui.allocate_exact_size(vec2(width, 32.), Sense::click());
+                response
+                    .widget_info(|| WidgetInfo::selected(Role::Button, true, on, accent.name()));
+                let p = ui.painter();
+                let edge = if on || response.has_focus() {
+                    t.accent
+                } else {
+                    t.edge
+                };
+                p.rect(
+                    rect,
+                    4,
+                    if response.hovered() { t.hover } else { t.card },
+                    Stroke::new(if on || response.has_focus() { 2. } else { 1. }, edge),
+                    StrokeKind::Inside,
+                );
+                let c = pos2(rect.left() + 17., rect.center().y);
+                p.circle_filled(c, 8., color);
+                if on {
+                    icon(p, c, 14., Icon::Check, t.ink);
+                }
+                p.text(
+                    c + vec2(14., 0.),
+                    Align2::LEFT_CENTER,
+                    accent.name(),
+                    bold(12.),
+                    t.text,
+                );
+                if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    choice.accent = accent;
+                }
+            }
+        });
+        ui.checkbox(&mut choice.reduced_motion, "Reduce motion");
+        line(ui, t);
+        ui.horizontal(|ui| {
+            ui.label(heading("Agent panel", 14., t.text));
+            ui.label(label("All workspaces", 11., t.dim));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let hide = toggle(
                     ui,
@@ -337,93 +388,44 @@ impl Studio {
                     ["Show", "Hide"],
                     !self.side,
                     [
-                        "Show messages and editing controls",
-                        "Give your project more room",
+                        "Show the agent in all workspaces",
+                        "Hide the agent in all workspaces",
                     ],
                 );
-                self.show_panel(!hide);
+                if hide == self.side {
+                    self.show_all_panels(!hide);
+                }
             });
         });
-        ui.add_space(6.);
-        line(ui, t);
-        ui.add_space(6.);
-        ui.label(heading("Theme", 15., t.text));
-        ui.label(label(
-            "Pick a look for Studio and the toolbar. Your choice is saved on this device.",
-            13.,
-            t.muted,
-        ));
-        ui.add_space(7.);
         ui.horizontal(|ui| {
-            for theme in Theme::ALL {
-                let sample = Palette::from_appearance(Appearance {
-                    theme,
-                    light: choice.light,
-                });
-                let on = theme == choice.theme;
-                let (r, response) = ui.allocate_exact_size(vec2(109., 119.), Sense::click());
-                response.widget_info(|| WidgetInfo::selected(Role::Button, true, on, theme.name()));
-                let response = response.on_hover_cursor(CursorIcon::PointingHand);
-                let border = if on || response.has_focus() {
-                    t.strong
-                } else if response.hovered() {
-                    t.dim
-                } else {
-                    t.edge
-                };
-                let p = ui.painter();
-                p.rect(
-                    r,
-                    19,
-                    sample.bg,
-                    Stroke::new(if on { 2. } else { 1. }, border),
-                    StrokeKind::Inside,
-                );
-                let bar = Rect::from_min_size(r.min + vec2(10., 12.), vec2(89., 21.));
-                p.rect(
-                    bar,
-                    11,
-                    sample.rail,
-                    Stroke::new(1., sample.rail_edge),
-                    StrokeKind::Inside,
-                );
-                highlight(
+            ui.label(heading(
+                format!("{} layout", PERSONAS[self.persona]),
+                13.,
+                t.text,
+            ));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let edge = self.dock().edge(Tab::Agent);
+                let right = toggle(
                     ui,
-                    Rect::from_min_size(bar.min + vec2(3., 3.), vec2(31., 15.)),
-                    sample,
+                    t,
+                    ["Left", "Right"],
+                    edge == Edge::Right,
+                    ["Dock agent on the left", "Dock agent on the right"],
                 );
-                for x in [45., 61., 77.] {
-                    p.circle_filled(bar.left_center() + vec2(x, 0.), 3., sample.dim);
+                if right != (edge == Edge::Right) {
+                    self.move_tab(Tab::Agent, edge.other());
                 }
-                let canvas = Rect::from_min_size(r.min + vec2(10., 40.), vec2(54., 37.));
-                p.rect_filled(canvas, 10, sample.selected);
-                icon(p, canvas.center(), 18., Icon::Play, sample.strong);
-                for (i, w) in [29., 23., 26.].into_iter().enumerate() {
-                    p.rect_filled(
-                        Rect::from_min_size(r.min + vec2(70., 43. + i as f32 * 12.), vec2(w, 6.)),
-                        3,
-                        if i == 0 { sample.accent } else { sample.edge },
-                    );
+                if ghost(ui, t, "Reset layout") {
+                    self.reset_dock();
                 }
-                let mid = pos2(r.center().x, r.bottom() - 21.);
-                if on {
-                    icon(p, mid - vec2(32., 0.), 15., Icon::Check, sample.strong);
-                }
-                p.text(
-                    mid + vec2(if on { 8. } else { 0. }, 0.),
-                    Align2::CENTER_CENTER,
-                    theme.name(),
-                    bold(13.),
-                    sample.text,
-                );
-                if response.clicked() {
-                    choice.theme = theme;
-                }
-            }
+            });
         });
-        ui.add_space(6.);
+        ui.label(label(
+            "Drag a panel tab to either edge. Double-click to collapse its group.",
+            12.,
+            t.dim,
+        ));
         line(ui, t);
-        ui.add_space(6.);
         self.speech_options(ui);
         ui.add_space(12.);
         ui.horizontal(|ui| {
@@ -459,13 +461,18 @@ fn rapid_changes_survive_immediate_exit_and_invalid_settings_recover() {
     prefs.set_sessions(SessionDelay::Soon);
     prefs.set_speech(Speech::Hindi);
     prefs.set_speech(Speech::Sidecars);
-    for theme in Theme::ALL {
+    for accent in Accent::ALL {
         prefs.layout(false, true);
         prefs.save(Appearance {
-            theme,
+            accent,
+            reduced_motion: false,
             light: false,
         });
-        prefs.save(Appearance { theme, light: true });
+        prefs.save(Appearance {
+            accent,
+            light: true,
+            reduced_motion: true,
+        });
     }
     prefs.layout(true, false);
     drop(prefs);
@@ -487,8 +494,18 @@ fn rapid_changes_survive_immediate_exit_and_invalid_settings_recover() {
     assert_eq!(
         load(&file),
         Appearance {
-            theme: Theme::Graphite,
+            accent: Accent::Rose,
+            reduced_motion: true,
             light: true
+        }
+    );
+    fs::write(&file, br#"{"theme":"iris","light":true}"#).unwrap();
+    assert_eq!(
+        load(&file),
+        Appearance {
+            accent: Accent::Violet,
+            light: true,
+            reduced_motion: false
         }
     );
     fs::write(&file, b"{}?").unwrap();

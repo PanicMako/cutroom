@@ -150,7 +150,7 @@ impl Studio {
                 } else {
                     "Scrub to a frame. Saving replaces this cover and keeps the previous files in revisions."
                 };
-                ui.label(label(guidance, 12.5, t.muted));
+                ui.label(label(guidance, 12., t.muted));
             });
         let mut save = false;
         ui.horizontal_wrapped(|ui| {

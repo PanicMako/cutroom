@@ -85,9 +85,10 @@ fn reserved(key: Key, modifiers: egui::Modifiers) -> bool {
                 | Key::Num7
                 | Key::Num8
                 | Key::Num9
+                | Key::Slash
                 | Key::Comma
                 | Key::Q
-        ) || (modifiers.shift && key == Key::L))
+        ) || (modifiers.shift && matches!(key, Key::L | Key::O | Key::A | Key::E | Key::M)))
 }
 
 impl Routing {

@@ -46,6 +46,14 @@ pub fn build_shell() -> Result<()> {
     );
     Ok(())
 }
+/// Run a second pass through the same inputs and assertions, with both
+/// directions of the color-mode change. Reopen always uses the saved mode.
+pub fn light_review() -> bool {
+    std::env::var_os("CUTROOM_REVIEW_LIGHT").is_some()
+}
+pub fn review_args() -> Option<&'static str> {
+    light_review().then_some("--light")
+}
 pub fn run(cmd: &mut Command, seconds: u64) -> Result<()> {
     let mut process = cmd.spawn()?;
     let start = Instant::now();
@@ -118,6 +126,7 @@ pub fn smoke() -> Result<()> {
     default_bundle(modules.path(), true)?;
     run(
         Command::new(executable("shell"))
+            .args(review_args())
             .arg("--on-demand")
             .env("CUTROOM_DATA_DIR", first.join("profile"))
             .env("CUTROOM_MODULE_DIR", modules.path())
@@ -193,6 +202,7 @@ pub fn smoke() -> Result<()> {
     println!("First run · Photo and Sound offered, Video and Motion enabled, sample indexed");
     run(
         Command::new(executable("shell"))
+            .args(review_args())
             .arg("--on-demand")
             .env("CUTROOM_DATA_DIR", dir.join("profile"))
             .env_remove("CUTROOM_IDLE_MINUTES")
@@ -257,6 +267,14 @@ pub fn smoke() -> Result<()> {
             && data["shots"]["recent-open"]["project_speech"] == "sidecars",
         "A saved project did not retain its own speech mode."
     );
+    let panels: Value = serde_json::from_slice(&fs::read(first.join("profile/panels.json"))?)?;
+    ensure!(
+        panels[2]["edges"][0] == "left"
+            && panels[0]["edges"][0] == "right"
+            && panels[0] == data["shots"]["playback"]["panels"]
+            && panels[2]["groups"][0]["open"] == false,
+        "Motion panel placement changed the Studio layout or failed to persist."
+    );
     let layout: Value = serde_json::from_slice(&fs::read(first.join("profile/layout.json"))?)?;
     ensure!(
         layout == serde_json::json!({"pro":true, "panel_hidden":true})
@@ -265,9 +283,10 @@ pub fn smoke() -> Result<()> {
         "The workspace layout was not retained on relaunch."
     );
     ensure!(
-        saved == serde_json::json!({"theme":"iris", "light":true})
-            && data["shots"]["playback"]["theme"] == "iris"
-            && data["shots"]["playback"]["light"] == true,
+        saved
+            == serde_json::json!({"accent":"violet", "light":!light_review(),"reduced_motion":false})
+            && data["shots"]["playback"]["accent"] == "violet"
+            && data["shots"]["playback"]["light"] == !light_review(),
         "Appearance was not retained on relaunch."
     );
     let playback = image::open(reopen.join("playback.png"))?.to_rgb8();
@@ -507,7 +526,7 @@ const SHOTS: &[(&str, u8, u8, &[&str])] = &[
         &["Your exports are ready", "Show exports"],
     ),
 ];
-fn check(dir: &Path) -> Result<()> {
+pub fn check(dir: &Path) -> Result<()> {
     let report: Value = serde_json::from_slice(&fs::read(dir.join("smoke.json"))?)?;
     ensure!(
         report["error"].is_null(),
@@ -540,7 +559,9 @@ fn check(dir: &Path) -> Result<()> {
             "Duplicate capture on {name}."
         );
         ensure!(
-            shot["tab"] == tab && shot["step"] == step && shot["light"] == (name == "light"),
+            shot["tab"] == tab
+                && shot["step"] == step
+                && shot["light"] == ((name == "light") != light_review()),
             "Failed to navigate to {name}."
         );
         let pro = matches!(
@@ -600,6 +621,7 @@ fn check(dir: &Path) -> Result<()> {
         );
     }
     let shots = &report["shots"];
+    check_interaction(dir, shots)?;
     check_appearance(dir, shots)?;
     check_workflow(dir, shots)?;
     check_boards(dir, shots)?;
@@ -668,6 +690,148 @@ fn check(dir: &Path) -> Result<()> {
         "This project was not made by this run."
     );
     verify::verify(&project)
+}
+fn check_interaction(dir: &Path, shots: &Value) -> Result<()> {
+    for (name, task) in [
+        ("indexing", "Index"),
+        ("rendering", "Render"),
+        ("exporting", "Export"),
+    ] {
+        ensure!(shots[name]["task"] == task, "Missed active {task} task");
+        let image = image::open(dir.join(format!("{name}.png")))?.to_rgb8();
+        ensure!(
+            has_label(&shots[name], &image, "Stop"),
+            "Missing Stop during {task}"
+        );
+    }
+    for (name, expected) in [
+        ("indexing", &["Indexing footage", "Stop"][..]),
+        (
+            "sound-settings",
+            &["Music under dialogue", "Lower music under speech", "Done"][..],
+        ),
+        ("export", &["Framing guide", "Delivery"][..]),
+        (
+            "menu-file",
+            &[
+                "File",
+                "Edit",
+                "View",
+                "Window",
+                "Help",
+                "Open project…",
+                "Quit Cutroom",
+            ][..],
+        ),
+        ("menu-edit", &["Undo edit", "Redo edit", "Edit script…"][..]),
+        (
+            "menu-view",
+            &["Light theme", "Simple mode", "Pro mode", "Appearance…"][..],
+        ),
+        (
+            "menu-window",
+            &["Dock agent left", "Manage modules…", "Minimize"][..],
+        ),
+        (
+            "menu-help",
+            &["Keyboard shortcuts", "Choose an agent…", "About Cutroom"][..],
+        ),
+        (
+            "shortcuts",
+            &[
+                "Keyboard shortcuts",
+                "Play or pause preview",
+                "Edit",
+                "Window",
+                "Help",
+                "Done",
+            ][..],
+        ),
+        ("about", &["About", "Appearance", "Updates"][..]),
+        (
+            "choose-agent",
+            &["Choose an agent", "On this computer", "Add agent"][..],
+        ),
+        ("project-dock", &["Project files", "Add files"][..]),
+        (
+            "split-docks",
+            &["Project files", "Agent", "Current task"][..],
+        ),
+        ("wide-dock", &["Project files", "Agent", "Current task"][..]),
+        ("activity-dock", &["Project files", "Project activity"][..]),
+        ("collapsed-dock", &["Project files", "Choose files"][..]),
+        ("restored-dock", &["Project files", "Current task"][..]),
+        (
+            "reduced",
+            &["Reduce motion", "Appearance", "Reset layout"][..],
+        ),
+        (
+            "footage",
+            &["Bins", "Clips", "Duration", "Selected clip"][..],
+        ),
+        ("talking-heads", &["3 shown", "demo.mp4", "intro.mp4"][..]),
+        (
+            "selected-take",
+            &["Transcript", "00:06.00", "intro.mp4"][..],
+        ),
+        ("unflagged", &["1 shown", "Show flagged", "intro.mp4"][..]),
+    ] {
+        let pixels = image::open(dir.join(format!("{name}.png")))?.to_rgb8();
+        for label in expected {
+            ensure!(
+                has_label(&shots[name], &pixels, label),
+                "Missing {label:?} in {name}"
+            );
+        }
+        ensure!(
+            shots[name]["light"] == light_review(),
+            "Color mode changed during {name}"
+        );
+    }
+    for name in ["compact", "studio", "welcome"] {
+        let labels = shots[name]["labels"]
+            .as_array()
+            .context("Missing painted labels")?;
+        let y = |name: &str, n: usize| {
+            labels
+                .iter()
+                .find(|v| v["text"] == name)
+                .and_then(|v| v["rect"][n].as_f64())
+                .context("Missing import control")
+        };
+        ensure!(
+            y("Choose folder", 3)? + 8. < y("Save to · projects", 1)?
+                && y("Save to · projects", 3)? + 8. < y("Try a sample project", 1)?
+                && y("Try demo", 3)? + 8. < y("Recent projects", 1)?,
+            "Import controls overlap in {name}"
+        );
+    }
+    ensure!(
+        shots["selected-take"]["clip"] == "intro.mp4"
+            && shots["unflagged"]["clean"] == true
+            && shots["talking-heads"]["bin"] == "talking_head"
+            && shots["sources"]["clean"] == false
+            && shots["sources"]["bin"].is_null(),
+        "Clip selection or filtering failed"
+    );
+    ensure!(
+        shots["project-dock"]["panels"]["groups"][1]["tab"] == "project"
+            && shots["split-docks"]["panels"]["edges"]
+                == serde_json::json!(["right", "left", "right"])
+            && shots["wide-dock"]["panels"]["groups"][0]["width"] == 318
+            && shots["activity-dock"]["panels"]["groups"][1]["tab"] == "activity"
+            && shots["collapsed-dock"]["panel"] == false
+            && shots["restored-dock"]["panel"] == true
+            && shots["hidden-agent"]["panel"] == false
+            && shots["hidden-agent"]["reduced_motion"] == true
+            && shots["studio"]["reduced_motion"] == false
+            && shots["studio"]["panels"] == shots["welcome"]["panels"],
+        "Docking, resizing, visibility or reduced motion failed"
+    );
+    println!(
+        "Menu groups, keyboard navigation, panel ownership, resizing, motion, source selection and filtering verified"
+    );
+    Ok(())
 }
 fn check_boards(dir: &Path, shots: &Value) -> Result<()> {
     for (name, expected) in [
@@ -842,6 +1006,10 @@ fn check_toolbar(shot: &Value, image: &RgbImage) -> Result<[u8; 3]> {
         "Animation",
     ];
     ensure!(tools.len() == names.len(), "Expected all seven tools");
+    let light = shot["light"].as_bool().context("Missing mode")?;
+    let selected: ui_kit::Accent = serde_json::from_value(shot["accent"].clone())?;
+    let palette = ui_kit::Palette::new(light);
+    let expected = selected.color(light).to_array();
     let mut previous = left;
     let mut accent = None;
     for (i, (tool, name)) in tools.iter().zip(names).enumerate() {
@@ -865,19 +1033,22 @@ fn check_toolbar(shot: &Value, image: &RgbImage) -> Result<[u8; 3]> {
             "Missing glyph or low contrast text for {name}"
         );
         let sample = image.get_pixel((x + r) / 2, y + (3. * scale) as u32).0;
-        let sum = sample.iter().map(|&v| u32::from(v)).sum::<u32>();
-        let on = shot["tab"] == i;
-        ensure!(
-            (sum > 400) == on,
-            "Active tool highlight mismatch at {name}"
-        );
-        if on {
-            let low = image.get_pixel((x + r) / 2, b - (3. * scale) as u32).0;
+        let low = image.get_pixel((x + r) / 2, b - (3. * scale) as u32).0;
+        if shot["tab"] == i {
             ensure!(
-                sum > low.into_iter().map(u32::from).sum::<u32>() + 45,
-                "Missing highlight gradient"
+                sample == expected[..3] && low == sample,
+                "Incorrect solid highlight for {name}: {sample:?}, {low:?} expected {expected:?}"
             );
             accent = Some(sample);
+        } else {
+            ensure!(
+                sample == low
+                    && sample != expected[..3]
+                    && [palette.well, palette.hover, palette.pressed]
+                        .iter()
+                        .any(|color| sample == color.to_array()[..3]),
+                "Inactive {name} segment must stay neutral: {sample:?}, {low:?}"
+            );
         }
         previous = r;
     }
@@ -898,15 +1069,21 @@ fn check_appearance(dir: &Path, shots: &Value) -> Result<()> {
     for label in [
         "Appearance",
         "Agent panel",
+        "Color mode",
+        "Accent",
+        "Reduce motion",
+        "Left",
+        "Right",
+        "Reset layout",
         "Show",
         "Hide",
         "Dark",
         "Light",
-        "Sky",
-        "Mint",
-        "Iris",
-        "Apricot",
-        "Graphite",
+        "Blue",
+        "Teal",
+        "Violet",
+        "Amber",
+        "Rose",
         "Speech for new projects",
         "English",
         "Auto-detect",
@@ -947,10 +1124,10 @@ fn check_appearance(dir: &Path, shots: &Value) -> Result<()> {
     let mut colors = HashSet::new();
     for name in [
         "studio",
-        "mint",
-        "iris",
-        "apricot",
-        "graphite",
+        "teal",
+        "violet",
+        "amber",
+        "rose",
         "compact",
         "compact-animation",
         "video",
@@ -964,11 +1141,11 @@ fn check_appearance(dir: &Path, shots: &Value) -> Result<()> {
         let image = image::open(dir.join(format!("{name}.png")))?.to_rgb8();
         let color = check_toolbar(shot, &image).with_context(|| format!("Toolbar in {name}"))?;
         let expected = match name {
-            "mint" | "iris" | "apricot" | "graphite" => name,
-            _ => "sky",
+            "teal" | "violet" | "amber" | "rose" => name,
+            _ => "blue",
         };
         ensure!(
-            shot["theme"] == expected && shot["light"] == false,
+            shot["accent"] == expected && shot["light"] == light_review(),
             "Unexpected theme on {name}"
         );
         colors.insert(color);
@@ -981,7 +1158,12 @@ fn check_appearance(dir: &Path, shots: &Value) -> Result<()> {
         }
     }
     ensure!(colors.len() == 5, "Expected five distinct theme accents");
-    let light = image::open(dir.join("light.png"))?.to_rgb8();
+    let light = image::open(dir.join(if light_review() {
+        "welcome.png"
+    } else {
+        "light.png"
+    }))?
+    .to_rgb8();
     ensure!(
         light
             .get_pixel(light.width() - 4, light.height() / 2)
@@ -991,7 +1173,7 @@ fn check_appearance(dir: &Path, shots: &Value) -> Result<()> {
         "Unpainted area around the agent panel"
     );
     println!(
-        "Five distinct finishes · icons, labels, gradient, store and active segments verified down to 980 pt"
+        "Five distinct accents · icons, labels, solid fill, neutral inactive tools and store verified down to 980 pt"
     );
     Ok(())
 }
@@ -1028,10 +1210,12 @@ fn check_workflow(dir: &Path, shots: &Value) -> Result<()> {
                 && right + px(140.) < image.width()
                 && top > rect(&shot["toolbar"]["rect"])[3]
                 && bottom < image.height()
-                && bottom > top + px(36.),
+                && bottom == top + px(36.),
             "Misplaced workflow or incorrect step at {name}"
         );
-        let accent = ui_kit::Palette::new(name == "light").strong.to_array();
+        let accent = ui_kit::Palette::new((name == "light") != light_review())
+            .strong
+            .to_array();
         let mut previous = left;
         for (i, title) in ui_kit::STEPS.into_iter().enumerate() {
             let state = if i < complete {
@@ -1049,7 +1233,7 @@ fn check_workflow(dir: &Path, shots: &Value) -> Result<()> {
                     && y > top
                     && b < bottom
                     && r > x + px(60.)
-                    && b > y + px(30.),
+                    && b == y + px(32.),
                 "Unexpected state or bounds at {name}/{title}"
             );
             let center_y = (y + b) / 2;
@@ -1407,6 +1591,7 @@ pub fn workspace_check() -> Result<()> {
     render_farm::previews(&p, &lib, &plans, &queue)?;
     run(
         Command::new(executable("shell"))
+            .args(review_args())
             .arg("--on-demand")
             .env("CUTROOM_DATA_DIR", dir.join("profile"))
             .arg("--tools-check")
@@ -1423,6 +1608,14 @@ pub fn workspace_check() -> Result<()> {
     );
     let shots = &report["shots"];
     for (name, index, labels) in [
+        (
+            "cut-selection",
+            1,
+            &[
+                "Choose a version",
+                "V1    Lead with the payoff    ·    0:15",
+            ][..],
+        ),
         (
             "quick-video",
             1,

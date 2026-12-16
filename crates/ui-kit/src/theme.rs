@@ -1,3 +1,4 @@
+//! Shell tokens. The surface palette is independent of the selected accent.
 use egui::{
     Color32 as C, Context, FontData, FontDefinitions, FontFamily, FontId, RichText, Stroke,
     TextStyle, Visuals, vec2,
@@ -5,62 +6,93 @@ use egui::{
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-/// Each finish has light and dark surfaces, with one shared navigation layout.
+pub const TOP_BAR: f32 = 44.;
+pub const CONTEXT_BAR: f32 = 36.;
+pub const STATUS_BAR: f32 = 24.;
+pub const PANEL_TABS: f32 = 32.;
+pub const CONTROL: f32 = 28.;
+pub const COMPACT: f32 = 24.;
+pub const HOVER_TIME: f32 = 0.120;
+pub const OVERLAY_TIME: f32 = 0.140;
+pub const PANEL_TIME: f32 = 0.180;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Theme {
+pub enum Accent {
     #[default]
-    Sky,
-    Mint,
-    Iris,
-    Apricot,
-    Graphite,
+    #[serde(alias = "sky", alias = "graphite")]
+    Blue,
+    #[serde(alias = "mint")]
+    Teal,
+    #[serde(alias = "iris")]
+    Violet,
+    #[serde(alias = "apricot")]
+    Amber,
+    Rose,
 }
-impl Theme {
+impl Accent {
     pub const ALL: [Self; 5] = [
-        Self::Sky,
-        Self::Mint,
-        Self::Iris,
-        Self::Apricot,
-        Self::Graphite,
+        Self::Blue,
+        Self::Teal,
+        Self::Violet,
+        Self::Amber,
+        Self::Rose,
     ];
     pub fn name(self) -> &'static str {
         match self {
-            Self::Sky => "Sky",
-            Self::Mint => "Mint",
-            Self::Iris => "Iris",
-            Self::Apricot => "Apricot",
-            Self::Graphite => "Graphite",
+            Self::Blue => "Blue",
+            Self::Teal => "Teal",
+            Self::Violet => "Violet",
+            Self::Amber => "Amber",
+            Self::Rose => "Rose",
         }
+    }
+    pub fn color(self, light: bool) -> C {
+        let (dark, bright) = match self {
+            Self::Blue => ("85B7FF", "2059B7"),
+            Self::Teal => ("69D6C4", "006B60"),
+            Self::Violet => ("BDA5FF", "6941C4"),
+            Self::Amber => ("F2BC6C", "8A4D05"),
+            Self::Rose => ("FFA2B6", "A52851"),
+        };
+        rgb(if light { bright } else { dark })
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Appearance {
-    pub theme: Theme,
+    #[serde(alias = "theme")]
+    pub accent: Accent,
     pub light: bool,
+    pub reduced_motion: bool,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
-    pub theme: Theme,
+    pub choice: Accent,
+    pub light: bool,
+    pub reduced_motion: bool,
     pub rail: C,
     pub rail_edge: C,
-    pub gloss: C,
     pub bg: C,
     pub panel: C,
     pub card: C,
     pub well: C,
+    pub monitor: C,
     pub edge: C,
+    pub hover: C,
+    pub pressed: C,
     pub text: C,
     pub muted: C,
     pub dim: C,
+    pub disabled: C,
     pub accent: C,
     pub strong: C,
     pub selected: C,
     pub ink: C,
     pub violet: C,
     pub warning: C,
-    pub light: bool,
+    pub error: C,
+    pub complete: C,
 }
 pub fn rgb(color: &str) -> C {
     let v = u32::from_str_radix(color.trim_start_matches('#'), 16).unwrap();
@@ -75,149 +107,155 @@ impl Palette {
     }
     pub fn appearance(self) -> Appearance {
         Appearance {
-            theme: self.theme,
+            accent: self.choice,
             light: self.light,
+            reduced_motion: self.reduced_motion,
         }
     }
-    pub fn from_appearance(Appearance { light, theme }: Appearance) -> Self {
-        let brand = &*project::BRAND;
-        let ink = rgb(&brand.ink);
-        let paper = rgb(&brand.paper);
-        // Separate surfaces and high-contrast text accents for both modes.
-        let (accent, gloss, dark_ink, dark_base, panel, card, well, dim, bright, light_accent) =
-            match theme {
-                Theme::Sky => (
-                    "A9C5FF", "6188CF", "0B1935", "111318", "191C22", "20242C", "282D38", "9AA5B6",
-                    "F4F6FB", "2456AD",
-                ),
-                Theme::Mint => (
-                    brand.accent.as_str(),
-                    "4CCEA2",
-                    "06291E",
-                    "0E1617",
-                    "152023",
-                    "1C292B",
-                    "253337",
-                    "98B1B1",
-                    "F2F8F6",
-                    "09664E",
-                ),
-                Theme::Iris => (
-                    "D4B9FF", "A371E3", "271039", "17141E", "201C29", "292334", "322B40", "AFA1BF",
-                    "F8F5FC", "7142A9",
-                ),
-                Theme::Apricot => (
-                    "FFC18F", "ED886F", "321B12", "1B1615", "231E1D", "302725", "3D312F", "BDA7A0",
-                    "FCF6F1", "9D4324",
-                ),
-                Theme::Graphite => (
-                    "E3E5EA", "A9ADB5", "131519", "121314", "1B1C1D", "242527", "2E3032", "AAABB0",
-                    "F5F5F6", "33363B",
-                ),
-            };
-        let accent = rgb(accent);
-        let strong = if light { rgb(light_accent) } else { accent };
-        let surface = rgb(dark_base);
-        let panel = if light { C::WHITE } else { rgb(panel) };
-        Self {
-            theme,
+    pub fn from_appearance(
+        Appearance {
             light,
-            rail: if light {
-                rgb(bright).lerp_to_gamma(strong, 0.045)
-            } else {
-                surface.lerp_to_gamma(C::BLACK, 0.70)
-            },
-            rail_edge: if light {
-                rgb("CDD3DE").lerp_to_gamma(strong, 0.12)
-            } else {
-                rgb(well).lerp_to_gamma(rgb(dim), 0.18)
-            },
-            gloss: rgb(gloss),
-            bg: if light { rgb(bright) } else { surface },
+            accent: choice,
+            reduced_motion,
+        }: Appearance,
+    ) -> Self {
+        let pair = |dark, bright| rgb(if light { bright } else { dark });
+        let panel = pair("232427", "F4F5F7");
+        let accent = choice.color(light);
+        Self {
+            choice,
+            light,
+            reduced_motion,
+            bg: pair("161719", "D9DBDF"),
+            rail: pair("1C1D20", "E6E8EB"),
             panel,
-            card: if light { C::WHITE } else { rgb(card) },
-            well: if light {
-                rgb(bright).lerp_to_gamma(strong, 0.045)
-            } else {
-                rgb(well)
-            },
-            edge: if light {
-                rgb("E1E5EC").lerp_to_gamma(strong, 0.055)
-            } else {
-                rgb(well).lerp_to_gamma(rgb(dim), 0.095)
-            },
-            text: if light { ink } else { paper },
-            muted: if light {
-                rgb("4B5567")
-            } else {
-                rgb(dim).lerp_to_gamma(paper, 0.38)
-            },
-            dim: if light { rgb("616A79") } else { rgb(dim) },
+            card: pair("2C2D31", "FFFFFF"),
+            well: pair("191A1D", "FFFFFF"),
+            monitor: pair("101114", "242528"),
+            edge: pair("383A3F", "CFD2D8"),
+            rail_edge: pair("50535A", "A5AAB2"),
+            hover: pair("35373C", "E1E4E9"),
+            pressed: pair("41444B", "CDD2DB"),
+            text: pair("F1F2F4", "191B20"),
+            muted: pair("C4C7CE", "40454F"),
+            dim: pair("ADB1BB", "505761"),
+            disabled: pair("828690", "777E89"),
             accent,
-            strong,
-            selected: panel.lerp_to_gamma(strong, if light { 0.11 } else { 0.16 }),
-            ink: rgb(dark_ink),
-            violet: if light { rgb("7050BE") } else { rgb("C6B4FF") },
-            warning: if light { rgb("934500") } else { rgb("FFC38C") },
+            strong: accent,
+            selected: panel.lerp_to_gamma(accent, 0.16),
+            ink: pair("0A111D", "FFFFFF"),
+            violet: Accent::Violet.color(light),
+            warning: pair("FFD18A", "824A00"),
+            error: pair("FF9997", "AB232F"),
+            complete: pair("83DDB5", "076344"),
+        }
+    }
+    pub fn hover_amount(self, response: &egui::Response) -> f32 {
+        let target = response.hovered() && response.enabled();
+        if self.reduced_motion {
+            return f32::from(target);
+        }
+        response.ctx.animate_bool_with_time_and_easing(
+            response.id.with("hover"),
+            target,
+            HOVER_TIME,
+            egui::emath::easing::cubic_out,
+        )
+    }
+    pub fn divider(self, ui: &egui::Ui) -> Stroke {
+        Stroke::new(1. / ui.ctx().pixels_per_point(), self.edge)
+    }
+    pub fn overlay_shadow(self) -> egui::epaint::Shadow {
+        egui::epaint::Shadow {
+            offset: [0, 8],
+            blur: 24,
+            spread: 0,
+            color: C::from_black_alpha(77),
         }
     }
     pub fn apply(self, ctx: &Context) {
-        let mut visuals = if self.light {
+        ctx.set_theme(if self.light {
+            egui::Theme::Light
+        } else {
+            egui::Theme::Dark
+        });
+        let mut v = if self.light {
             Visuals::light()
         } else {
             Visuals::dark()
         };
-        visuals.window_corner_radius = egui::CornerRadius::same(24);
-        visuals.menu_corner_radius = egui::CornerRadius::same(17);
-        visuals.window_shadow = egui::epaint::Shadow {
-            offset: [0, 10],
-            blur: 40,
-            spread: 2,
-            color: C::from_black_alpha(if self.light { 44 } else { 128 }),
+        v.window_corner_radius = egui::CornerRadius::same(10);
+        v.menu_corner_radius = egui::CornerRadius::same(6);
+        v.window_shadow = egui::epaint::Shadow {
+            offset: [0, 3],
+            blur: 10,
+            spread: 0,
+            color: C::from_black_alpha(61),
         };
-        for widget in [
-            &mut visuals.widgets.noninteractive,
-            &mut visuals.widgets.inactive,
-            &mut visuals.widgets.hovered,
-            &mut visuals.widgets.active,
-            &mut visuals.widgets.open,
+        v.popup_shadow = v.window_shadow;
+        v.panel_fill = self.panel;
+        v.window_fill = self.panel;
+        v.extreme_bg_color = self.well;
+        v.faint_bg_color = self.card;
+        v.override_text_color = Some(self.text);
+        v.selection.bg_fill = self.selected;
+        v.selection.stroke = Stroke::new(1., self.accent);
+        v.hyperlink_color = self.accent;
+        v.window_stroke = Stroke::new(1., self.edge);
+        v.warn_fg_color = self.warning;
+        v.error_fg_color = self.error;
+        v.disabled_alpha = 0.62;
+        for (w, bg, border, text) in [
+            (
+                &mut v.widgets.noninteractive,
+                self.panel,
+                self.edge,
+                self.muted,
+            ),
+            (
+                &mut v.widgets.inactive,
+                self.well,
+                self.rail_edge,
+                self.muted,
+            ),
+            (&mut v.widgets.hovered, self.hover, self.dim, self.text),
+            (&mut v.widgets.active, self.pressed, self.accent, self.text),
+            (&mut v.widgets.open, self.selected, self.accent, self.accent),
         ] {
-            widget.corner_radius = egui::CornerRadius::same(12);
+            w.corner_radius = egui::CornerRadius::same(4);
+            w.expansion = 0.;
+            w.bg_fill = bg;
+            w.weak_bg_fill = bg;
+            w.bg_stroke = Stroke::new(1., border);
+            w.fg_stroke = Stroke::new(1.5, text);
         }
-        visuals.panel_fill = self.bg;
-        visuals.window_fill = self.panel;
-        visuals.extreme_bg_color = self.well;
-        visuals.faint_bg_color = self.card;
-        visuals.override_text_color = Some(self.text);
-        visuals.selection.bg_fill = self.selected;
-        visuals.selection.stroke = Stroke::new(1., self.strong);
-        visuals.hyperlink_color = self.strong;
-        visuals.window_stroke = Stroke::new(1., self.edge);
-        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1., self.edge);
-        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1., self.muted);
-        visuals.widgets.open.weak_bg_fill = self.card;
-        visuals.widgets.open.bg_fill = self.card;
-        visuals.widgets.inactive.bg_fill = self.well;
-        visuals.widgets.inactive.weak_bg_fill = self.well;
-        visuals.widgets.inactive.bg_stroke = Stroke::new(1., self.edge);
-        visuals.widgets.hovered.bg_fill = self.selected;
-        visuals.widgets.hovered.weak_bg_fill = self.selected;
-        visuals.widgets.hovered.bg_stroke = Stroke::new(1., self.strong);
-        visuals.widgets.active.bg_fill = self.selected;
-        visuals.widgets.active.bg_stroke = Stroke::new(1., self.strong);
-        ctx.set_visuals(visuals);
+        v.widgets.inactive.weak_bg_fill = self.card;
+        ctx.set_visuals(v);
         ctx.global_style_mut(|style| {
-            style.spacing.item_spacing = vec2(8., 8.);
-            style.spacing.window_margin = egui::Margin::same(18);
-            style.spacing.menu_margin = egui::Margin::same(10);
-            style.animation_time = 0.14;
-            style.spacing.button_padding = vec2(12., 7.);
-            style.spacing.interact_size = vec2(24., 28.);
-            style.spacing.slider_width = 148.;
-            style.text_styles.insert(TextStyle::Body, regular(14.));
-            style.text_styles.insert(TextStyle::Small, regular(12.));
-            style.text_styles.insert(TextStyle::Button, bold(13.));
-            style.text_styles.insert(TextStyle::Heading, bold(22.));
+            style.spacing.item_spacing = vec2(8., 4.);
+            style.spacing.window_margin = egui::Margin::same(16);
+            style.spacing.menu_margin = egui::Margin::same(4);
+            style.spacing.button_padding = vec2(8., 4.);
+            style.spacing.interact_size = vec2(COMPACT, COMPACT);
+            style.spacing.slider_width = 136.;
+            style.spacing.combo_height = 264.;
+            style.spacing.icon_width = 16.;
+            style.spacing.icon_spacing = 4.;
+            style.spacing.indent = 16.;
+            style.interaction.tooltip_delay = 0.35;
+            style.interaction.resize_grab_radius_side = 3.;
+            style.animation_time = if self.reduced_motion {
+                0.
+            } else {
+                OVERLAY_TIME
+            };
+            style.text_styles.insert(TextStyle::Body, regular(13.));
+            style.text_styles.insert(TextStyle::Small, regular(11.));
+            style.text_styles.insert(TextStyle::Button, bold(12.));
+            style.text_styles.insert(TextStyle::Heading, bold(16.));
+            style
+                .text_styles
+                .insert(TextStyle::Monospace, FontId::monospace(12.));
         });
     }
 }
@@ -235,7 +273,14 @@ pub fn fonts(ctx: &Context) {
             "../../../assets/fonts/Interface-Semibold.ttf"
         ))),
     );
+    defs.font_data.insert(
+        "devanagari".into(),
+        Arc::new(FontData::from_static(include_bytes!(
+            "../../../assets/fonts/NotoSansDevanagari.ttf"
+        ))),
+    );
     let mut faces = defs.families[&FontFamily::Proportional].clone();
+    faces.push("devanagari".into());
     faces.insert(0, "book".into());
     defs.families
         .insert(FontFamily::Proportional, faces.clone());
@@ -255,4 +300,73 @@ pub fn label(text: impl Into<String>, size: f32, color: C) -> RichText {
 }
 pub fn heading(text: impl Into<String>, size: f32, color: C) -> RichText {
     RichText::new(text).font(bold(size)).color(color)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bundled_fonts_cover_hindi_filenames_captions_and_shortcuts() {
+        let ctx = Context::default();
+        fonts(&ctx);
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.fonts_mut(|fonts| {
+                for face in [regular(13.), bold(12.)] {
+                    for ch in "सुबह कहानी हिन्दी फ़ाइल १२३ ⌘⇧".chars()
+                    {
+                        assert!(fonts.has_glyph(&face, ch), "Missing {ch:?} in {face:?}");
+                    }
+                }
+            });
+        });
+        output.textures_delta.clear();
+    }
+    fn ratio(a: C, b: C) -> f32 {
+        fn luma(c: C) -> f32 {
+            let linear = |v: u8| {
+                let v = v as f32 / 255.;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(c.r()) + 0.7152 * linear(c.g()) + 0.0722 * linear(c.b())
+        }
+        let (x, y) = (luma(a), luma(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+    #[test]
+    fn accents_leave_all_surfaces_neutral_and_preserve_contrast() {
+        for light in [false, true] {
+            let neutral = Palette::new(light);
+            let mut colors = std::collections::HashSet::new();
+            for accent in Accent::ALL {
+                let p = Palette::from_appearance(Appearance {
+                    accent,
+                    light,
+                    reduced_motion: false,
+                });
+                assert_eq!(
+                    [p.bg, p.rail, p.panel, p.well, p.card],
+                    [
+                        neutral.bg,
+                        neutral.rail,
+                        neutral.panel,
+                        neutral.well,
+                        neutral.card
+                    ]
+                );
+                assert!(colors.insert(p.accent));
+                for fg in [
+                    p.text, p.muted, p.dim, p.accent, p.warning, p.error, p.complete,
+                ] {
+                    assert!(ratio(fg, p.panel) >= 4.5, "{fg:?} in {p:?}");
+                }
+                assert!(ratio(p.ink, p.accent) >= 4.5);
+                assert!(ratio(p.accent, p.rail) >= 3.);
+                assert!(ratio(p.accent, p.selected) >= 4.5);
+            }
+        }
+    }
 }

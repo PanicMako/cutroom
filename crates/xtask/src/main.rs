@@ -49,6 +49,10 @@ enum Task {
         content: PathBuf,
     },
     UiSmoke,
+    /// Re-read screenshots and metadata from a completed UI run.
+    CheckUiCaptures {
+        dir: PathBuf,
+    },
     WorkspaceCheck,
     EmbedCheck,
     /// Audit the OS window list, input path and recovery across all six workspaces.
@@ -111,6 +115,7 @@ fn main() -> anyhow::Result<()> {
         Task::E2eFull => full::exercise(),
         Task::EditCheck => edits::check(),
         Task::UiSmoke => ui::smoke(),
+        Task::CheckUiCaptures { dir } => ui::check(&dir.canonicalize()?),
         Task::WorkspaceCheck => ui::workspace_check(),
         Task::EmbedCheck => embed::check(),
         Task::SingleWindowCheck => single_window::check(),

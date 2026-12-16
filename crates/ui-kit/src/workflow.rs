@@ -1,8 +1,7 @@
 //! A quieter, numbered progression underneath the editor switcher.
 use crate::{Icon, Palette, STEPS, bold, icon};
 use egui::{
-    Align2, Color32, CursorIcon, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo,
-    pos2, vec2,
+    Align2, CursorIcon, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -37,34 +36,24 @@ pub fn workflow(
     stages: [Stage; STEPS.len()],
     mut guide: impl FnMut(&Response, usize),
 ) -> Workflow {
-    const INSET: f32 = 4.;
-    const CONNECTOR: f32 = 16.;
-    let font = bold(13.);
+    const INSET: f32 = 2.;
+    const CONNECTOR: f32 = 8.;
+    let font = bold(12.);
     let widths = STEPS.map(|name| {
         ui.painter()
             .layout_no_wrap(name.into(), font.clone(), t.text)
             .size()
             .x
             .ceil()
-            + 52.
+            + 48.
     });
     let width = widths.iter().sum::<f32>() + CONNECTOR * (STEPS.len() - 1) as f32 + 2. * INSET;
-    let (bounds, group) = ui.allocate_exact_size(vec2(width, 42.), Sense::hover());
+    let (bounds, group) = ui.allocate_exact_size(vec2(width, crate::CONTEXT_BAR), Sense::hover());
     let p = ui.painter();
-    let base = t
-        .rail
-        .lerp_to_gamma(t.panel, if t.light { 0.10 } else { 0.38 });
-    p.rect(
-        bounds,
-        21,
-        base,
-        Stroke::new(1., t.edge),
-        StrokeKind::Inside,
-    );
     let mut x = bounds.left() + INSET;
     let mut selected = None;
     let steps = std::array::from_fn(|i| {
-        let r = Rect::from_min_size(pos2(x, bounds.top() + INSET), vec2(widths[i], 34.));
+        let r = Rect::from_min_size(pos2(x, bounds.top() + INSET), vec2(widths[i], 32.));
         let on = i == active;
         let done = stages[i] == Stage::Complete;
         let open = stages[i] != Stage::Upcoming;
@@ -92,37 +81,22 @@ pub fn workflow(
                 ),
             )
         });
+        let hover = t.hover_amount(&response);
         if on {
-            // Give the active step a fine top edge and a soft lift, keeping
-            // the stronger glossy accent reserved for the editor above it.
-            let surface = if t.light { t.panel } else { t.selected };
-            p.rect_filled(
-                r.translate(vec2(0., 1.5)),
-                17,
-                Color32::from_black_alpha(if t.light { 18 } else { 75 }),
+            p.rect_filled(r, 4, t.selected);
+            p.hline(
+                r.left() + 6. ..=r.right() - 6.,
+                r.bottom() - 1.,
+                Stroke::new(2., t.accent),
             );
-            p.rect(
-                r,
-                17,
-                surface,
-                Stroke::new(1., surface.lerp_to_gamma(t.strong, 0.29)),
-                StrokeKind::Inside,
-            );
-        } else {
-            let hover = ui.ctx().animate_bool(id.with("hover"), response.hovered());
-            if hover > 0. {
-                p.rect_filled(r, 17, t.well.gamma_multiply(hover));
-            }
+        } else if response.is_pointer_button_down_on() {
+            p.rect_filled(r, 4, t.pressed);
+        } else if hover > 0. {
+            p.rect_filled(r, 4, t.hover.gamma_multiply(hover));
         }
         if response.has_focus() {
-            p.rect_stroke(
-                r.expand(1.),
-                18,
-                Stroke::new(1.5, t.strong),
-                StrokeKind::Outside,
-            );
+            p.rect_stroke(r, 4, Stroke::new(2., t.accent), StrokeKind::Inside);
         }
-
         let fg = if on {
             t.strong
         } else if response.hovered() || open {
@@ -132,9 +106,9 @@ pub fn workflow(
         };
         let center = pos2(r.left() + 20., r.center().y);
         let (surface, ink) = if on {
-            (t.strong, if t.light { Color32::WHITE } else { t.ink })
+            (t.strong, t.ink)
         } else if done {
-            (t.selected, t.strong)
+            (t.well, t.strong)
         } else {
             (
                 if t.light {
@@ -145,9 +119,9 @@ pub fn workflow(
                 fg,
             )
         };
-        p.circle_filled(center, 10., surface);
+        p.circle_filled(center, 9., surface);
         if done && (!on || i == STEPS.len() - 1) {
-            icon(p, center, 13.5, Icon::Check, ink);
+            icon(p, center, 16., Icon::Check, ink);
         } else {
             p.text(
                 center,

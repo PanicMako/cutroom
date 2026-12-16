@@ -160,10 +160,17 @@ pub fn stage(dest: &Path, catalog: Option<PathBuf>) -> Result<()> {
         &root().join("fixtures/licenses"),
         &resources.join("licenses/demo"),
     )?;
-    fs::copy(
-        root().join("assets/fonts/OFL.txt"),
-        resources.join("licenses/Inter-OFL.txt"),
-    )?;
+    for (source, notice) in [
+        ("fonts/OFL.txt", "Inter-OFL.txt"),
+        ("fonts/Noto-OFL.txt", "Noto-OFL.txt"),
+        ("icons/LICENSE", "Lucide-ISC.txt"),
+        ("icons/LICENSE-Feather", "Feather-MIT.txt"),
+    ] {
+        fs::copy(
+            root().join("assets").join(source),
+            resources.join("licenses").join(notice),
+        )?;
+    }
     copy_folder(
         &root().join("fixtures/launch-demo"),
         &resources.join("launch-demo"),

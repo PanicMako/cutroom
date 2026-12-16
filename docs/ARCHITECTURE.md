@@ -42,8 +42,8 @@ helper compiles separately in the shell and each pinned desktop build.
 ## Crates
 | Crate | Responsibility |
 |---|---|
-| `shell` | The main binary. Window, top bar, panes, theming, settings, shortcuts |
-| `ui-kit` | Shared egui widgets: persona pills, cards, timeline-lite, comparison player |
+| `shell` | The main binary. Window, composited editor pane, per-workspace dock layouts, document tabs, menus and shortcuts |
+| `ui-kit` | Dark and light tokens, five accents, licensed icon atlas, segmented switcher, workflow and control states |
 | `project` | The `.cutroom/` project folder model and the single source of truth (below) |
 | `craft-adapter` | Stable intents → per-app commands over CLI, MCP and the control channel |
 | `craft-host` | Supervises editors, health checks, file sheets, input and frame exchange |

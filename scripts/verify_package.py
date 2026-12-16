@@ -30,7 +30,8 @@ def verify(content, native=False):
     resource = content / "Resources"
     tools = content / ("MacOS" if (content / "MacOS").is_dir() else "bin")
     ext = ".exe" if os.name == "nt" else ""
-    for name in ["Inter-OFL.txt", "demo/NOTICE", "media-tools/COPYING-FFmpeg",
+    for name in ["Inter-OFL.txt", "Noto-OFL.txt", "Lucide-ISC.txt", "Feather-MIT.txt",
+                 "demo/NOTICE", "media-tools/COPYING-FFmpeg",
                  "media-tools/COPYING-x264", "media-tools/build-media-tools.sh"]:
         if (resource / "licenses" / name).stat().st_size == 0:
             raise ValueError(f"Missing package notice or recipe {name}")

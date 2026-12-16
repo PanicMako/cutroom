@@ -50,6 +50,7 @@ pub fn check() -> Result<()> {
     println!("Checking a new local Video edit in {}", dir.display());
     ui::run(
         Command::new(ui::executable("shell"))
+            .args(ui::review_args())
             .env("CUTROOM_DATA_DIR", dir.join("profile"))
             .env_remove("CUTROOM_IDLE_MINUTES")
             .arg("--pro")

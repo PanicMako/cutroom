@@ -125,7 +125,7 @@ impl Studio {
             ),
             (sound, "Mix", Icon::Sound),
         ] {
-            p.rect_filled(track, 8, t.rail);
+            p.rect_filled(track, 2, t.rail);
             icon(p, pos2(r.left() + 8., track.center().y), 15., glyph, t.dim);
             p.text(
                 pos2(r.left() + 21., track.center().y),
@@ -155,7 +155,7 @@ impl Studio {
                     pos2(x, r.top() + 6.),
                     Align2::LEFT_CENTER,
                     value,
-                    regular(10.5),
+                    egui::FontId::monospace(11.),
                     t.dim,
                 );
             } else {
@@ -170,7 +170,7 @@ impl Studio {
             if rect.width() < 1. {
                 return;
             }
-            p.rect_filled(rect, 6, t.violet.gamma_multiply(0.19));
+            p.rect_filled(rect, 2, t.violet.gamma_multiply(0.19));
             if resp.hover_pos().is_some_and(|point| rect.contains(point)) {
                 hovered_cue = Some(text.to_owned());
             }
@@ -203,17 +203,17 @@ impl Studio {
                 .filter(|c| c.picture())
                 .find_map(|c| self.pictures.get(&c.media_id))
             {
-                image(ui, tex, rect, 9);
+                image(ui, tex, rect, 2);
             } else {
-                p.rect_filled(rect, 9, t.well);
+                p.rect_filled(rect, 2, t.well);
             }
             p.rect_filled(
                 rect,
-                9,
+                2,
                 Color32::from_black_alpha(if active { 18 } else { 72 }),
             );
             if active {
-                p.rect_stroke(rect, 9, Stroke::new(2.5, t.accent), StrokeKind::Inside);
+                p.rect_stroke(rect, 2, Stroke::new(2., t.accent), StrokeKind::Inside);
             }
             let text = beat_name(beat.role);
             let width = p
@@ -224,7 +224,7 @@ impl Studio {
             if rect.width() >= width + 9. {
                 let chip =
                     Rect::from_min_size(rect.left_bottom() + vec2(5., -24.), vec2(width, 19.));
-                p.rect_filled(chip, 10, Color32::from_black_alpha(175));
+                p.rect_filled(chip, 2, Color32::from_black_alpha(175));
                 p.text(
                     chip.center(),
                     Align2::CENTER_CENTER,
@@ -256,7 +256,7 @@ impl Studio {
             } else {
                 rgb("75DBBB")
             };
-            p.rect_filled(sound, 7, color.gamma_multiply(0.13));
+            p.rect_filled(sound, 2, color.gamma_multiply(0.13));
             for i in 0..bars {
                 let offset = i * peaks.len() / bars;
                 let until = ((i + 1) * peaks.len() / bars).max(offset + 1);

@@ -1,5 +1,10 @@
+//! One bundled Lucide set for every shell control.
 use crate::Palette;
-use egui::{Color32 as C, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, vec2};
+use egui::{
+    Color32 as C, ColorImage, Id, Painter, Pos2, Rect, Shape, Stroke, TextureHandle,
+    TextureOptions, Vec2, pos2, vec2,
+};
+include!(concat!(env!("OUT_DIR"), "/lucide.rs"));
 pub fn mark(p: &Painter, r: Rect, t: Palette) {
     p.rect_filled(r, (r.width() / 4.) as u8, t.accent);
     for points in [
@@ -17,6 +22,7 @@ pub fn mark(p: &Painter, r: Rect, t: Palette) {
         ));
     }
 }
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Icon {
     Studio,
@@ -52,6 +58,44 @@ pub enum Icon {
     Restart,
     Alert,
     Menu,
+    Help,
+    Library,
+    Keyboard,
+    History,
+    DockLeft,
+    Grip,
+    Layers,
+    Cut,
+    Select,
+    Type,
+    Zoom,
+    Move,
+    Crop,
+    Diamond,
+    Volume,
+    Send,
+    Undo,
+    Redo,
+    Download,
+    Trash,
+    Modules,
+    Start,
+    FileVideo,
+    FileAudio,
+    FileText,
+    Complete,
+    Monitor,
+    Sliders,
+    Left,
+    Right,
+    Reset,
+    Upload,
+    List,
+    Filter,
+    ZoomOut,
+    Fullscreen,
+    Record,
+    Scan,
 }
 impl Icon {
     pub fn persona(n: usize) -> Self {
@@ -65,241 +109,141 @@ impl Icon {
             Self::Animation,
         ][n]
     }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Studio => "panels-top-left",
+            Self::Video => "film",
+            Self::Motion => "spline",
+            Self::Photo => "image",
+            Self::Sound => "audio-lines",
+            Self::Vector => "pen-tool",
+            Self::Animation => "clapperboard",
+            Self::Plus => "plus",
+            Self::Down => "chevron-down",
+            Self::Arrow => "arrow-right",
+            Self::Back => "arrow-left",
+            Self::Check => "check",
+            Self::Close => "x",
+            Self::Agent => "messages-square",
+            Self::Folder => "folder-open",
+            Self::File => "file",
+            Self::Export => "arrow-up-from-line",
+            Self::Sun => "sun",
+            Self::Moon => "moon",
+            Self::Panel => "panel-right",
+            Self::Search => "search",
+            Self::Play => "play",
+            Self::Pause => "pause",
+            Self::Stop => "square",
+            Self::Hide => "eye-off",
+            Self::Clock => "clock",
+            Self::More => "ellipsis",
+            Self::Lock => "lock",
+            Self::Settings => "settings-2",
+            Self::Comment => "message-square",
+            Self::Restart => "refresh-cw",
+            Self::Alert => "triangle-alert",
+            Self::Menu => "menu",
+            Self::Help => "circle-help",
+            Self::Library => "library",
+            Self::Keyboard => "keyboard",
+            Self::History => "history",
+            Self::DockLeft => "panel-left",
+            Self::Grip => "grip-vertical",
+            Self::Layers => "layers",
+            Self::Cut => "scissors",
+            Self::Select => "mouse-pointer-2",
+            Self::Type => "type",
+            Self::Zoom => "zoom-in",
+            Self::Move => "move",
+            Self::Crop => "crop",
+            Self::Diamond => "diamond",
+            Self::Volume => "volume-2",
+            Self::Send => "send-horizontal",
+            Self::Undo => "undo-2",
+            Self::Redo => "redo-2",
+            Self::Download => "download",
+            Self::Trash => "trash-2",
+            Self::Modules => "package",
+            Self::Start => "folder-plus",
+            Self::FileVideo => "file-video",
+            Self::FileAudio => "file-audio",
+            Self::FileText => "file-text",
+            Self::Complete => "circle-check",
+            Self::Monitor => "monitor",
+            Self::Sliders => "sliders-horizontal",
+            Self::Left => "chevron-left",
+            Self::Right => "chevron-right",
+            Self::Reset => "rotate-ccw",
+            Self::Upload => "upload",
+            Self::List => "list-video",
+            Self::Filter => "list-filter",
+            Self::ZoomOut => "zoom-out",
+            Self::Fullscreen => "maximize-2",
+            Self::Record => "video",
+            Self::Scan => "scan-line",
+        }
+    }
 }
+
 pub fn icon(p: &Painter, center: Pos2, size: f32, what: Icon, color: C) {
-    let s = size / 24.;
-    let pt = |x: f32, y: f32| center + vec2(x - 12., y - 12.) * s;
-    let stroke = Stroke::new((s * 1.85).max(1.2), color);
-    let line = |xy: &[(f32, f32)]| {
-        p.add(Shape::line(
-            xy.iter().map(|&(x, y)| pt(x, y)).collect(),
-            stroke,
-        ));
+    if !p
+        .clip_rect()
+        .intersects(Rect::from_center_size(center, Vec2::splat(size)))
+    {
+        return;
+    }
+    let scale = p.pixels_per_point();
+    let px = (size * scale).round().max(1.) as usize;
+    let &(side, mask) = RASTERS.iter().min_by_key(|(s, _)| s.abs_diff(px)).unwrap();
+    let stride = side + 2;
+    let id = Id::unique(("Lucide", side));
+    let texture = p
+        .ctx()
+        .data(|d| d.get_temp::<TextureHandle>(id))
+        .unwrap_or_else(|| {
+            let image = ColorImage::new(
+                GRID.map(|n| n * stride),
+                mask.iter()
+                    .map(|&alpha| C::from_white_alpha(alpha))
+                    .collect(),
+            );
+            let sheet = p
+                .ctx()
+                .load_texture("Lucide", image, TextureOptions::LINEAR);
+            p.ctx().data_mut(|d| d.insert_temp(id, sheet.clone()));
+            sheet
+        });
+    let i = NAMES.binary_search(&what.name()).expect("licensed icon");
+    let x = 1 + i % GRID[0] * stride;
+    let y = 1 + i / GRID[0] * stride;
+    let uv_at = |x, y| {
+        pos2(
+            x as f32 / (GRID[0] * stride) as f32,
+            y as f32 / (GRID[1] * stride) as f32,
+        )
     };
-    let dot = |x, y, r| {
-        p.circle_filled(pt(x, y), s * r, color);
-    };
-    let circle = |x, y, r| {
-        p.circle_stroke(pt(x, y), s * r, stroke);
-    };
-    let rect = |x, y, w, h| {
-        p.rect_stroke(
-            Rect::from_min_size(pt(x, y), vec2(w, h) * s),
-            2,
-            stroke,
-            StrokeKind::Middle,
-        );
-    };
-    let triangle = |x: f32, y: f32, d: f32| {
-        p.add(Shape::convex_polygon(
-            vec![pt(x, y - d), pt(x + d * 1.55, y), pt(x, y + d)],
-            color,
-            Stroke::NONE,
-        ));
-    };
-    use Icon::*;
-    match what {
-        Studio => {
-            for x in [3., 14.] {
-                for y in [3., 14.] {
-                    rect(x, y, 7., 7.);
-                }
-            }
-        }
-        Video => {
-            rect(2., 5., 20., 14.);
-            triangle(10., 12., 3.6);
-        }
-        Motion => {
-            line(&[(2., 12.), (8., 12.)]);
-            line(&[(4., 7.), (10., 7.)]);
-            line(&[(4., 17.), (10., 17.)]);
-            line(&[(10., 12.), (16., 5.), (22., 12.), (16., 19.), (10., 12.)]);
-        }
-        Photo => {
-            rect(3., 3., 18., 18.);
-            circle(8., 8., 1.5);
-            line(&[(3., 18.), (9., 12.), (13., 16.), (17., 10.), (21., 14.)]);
-        }
-        Sound => {
-            for (x, r) in [(3., 3.), (7.5, 7.), (12., 10.), (16.5, 5.), (21., 2.)] {
-                line(&[(x, 12. - r), (x, 12. + r)]);
-            }
-        }
-        Vector => {
-            line(&[
-                (3., 3.),
-                (16., 6.),
-                (21., 16.),
-                (15., 21.),
-                (6., 16.),
-                (3., 3.),
-                (10., 10.),
-            ]);
-            circle(12., 12., 2.5);
-        }
-        Animation => {
-            circle(8., 12., 6.);
-            circle(16., 12., 6.);
-        }
-        Plus => {
-            line(&[(4., 12.), (20., 12.)]);
-            line(&[(12., 4.), (12., 20.)]);
-        }
-        Down => line(&[(6., 9.), (12., 15.), (18., 9.)]),
-        Arrow => {
-            line(&[(3., 12.), (21., 12.)]);
-            line(&[(14., 5.), (21., 12.), (14., 19.)]);
-        }
-        Back => line(&[(15., 5.), (8., 12.), (15., 19.)]),
-        Check => line(&[(3., 12.), (9., 18.), (21., 5.)]),
-        Close => {
-            line(&[(5., 5.), (19., 19.)]);
-            line(&[(5., 19.), (19., 5.)]);
-        }
-        Agent => {
-            line(&[
-                (10., 2.),
-                (12.6, 9.4),
-                (20., 12.),
-                (12.6, 14.6),
-                (10., 22.),
-                (7.4, 14.6),
-                (0., 12.),
-                (7.4, 9.4),
-                (10., 2.),
-            ]);
-            line(&[(19., 1.), (19., 7.)]);
-            line(&[(16., 4.), (22., 4.)]);
-        }
-        Folder => line(&[
-            (2., 6.),
-            (2., 20.),
-            (22., 20.),
-            (22., 7.),
-            (11., 7.),
-            (9., 4.),
-            (2., 4.),
-            (2., 7.),
-        ]),
-        File => {
-            line(&[
-                (5., 2.),
-                (15., 2.),
-                (20., 7.),
-                (20., 22.),
-                (5., 22.),
-                (5., 2.),
-            ]);
-            line(&[(9., 14.), (16., 14.)]);
-            line(&[(12.5, 10.5), (12.5, 17.5)]);
-        }
-        Export => {
-            line(&[(3., 14.), (3., 20.), (21., 20.), (21., 14.)]);
-            line(&[(12., 15.), (12., 2.)]);
-            line(&[(6., 8.), (12., 2.), (18., 8.)]);
-        }
-        Settings => {
-            for (x, y) in [(9., 5.), (16., 12.), (8., 19.)] {
-                line(&[(2., y), (x - 3., y)]);
-                line(&[(x + 3., y), (22., y)]);
-                circle(x, y, 2.7);
-            }
-        }
-        Sun => {
-            circle(12., 12., 5.);
-            for i in 0..8 {
-                let v = egui::Vec2::angled(i as f32 * std::f32::consts::FRAC_PI_4);
-                p.line_segment([center + v * s * 8., center + v * s * 11.], stroke);
-            }
-        }
-        Moon => {
-            let mut pts = vec![];
-            for i in 0..=15 {
-                let a = (-95. + i as f32 * 18.).to_radians();
-                pts.push(center + egui::Vec2::angled(a) * 8.5 * s);
-            }
-            p.add(Shape::line(pts, stroke));
-            line(&[(11., 3.5), (6., 8.), (5., 12.), (7., 17.), (12., 20.5)]);
-        }
-        Panel => {
-            rect(2., 4., 20., 16.);
-            line(&[(15., 4.), (15., 20.)]);
-        }
-        Search => {
-            circle(10., 10., 7.);
-            line(&[(15., 15.), (22., 22.)]);
-        }
-        Play => triangle(6., 12., 8.),
-        Pause => {
-            for x in [7., 15.] {
-                p.rect_filled(Rect::from_min_size(pt(x, 5.), vec2(3., 14.) * s), 1, color);
-            }
-        }
-        Stop => {
-            p.rect_filled(Rect::from_center_size(center, vec2(13., 13.) * s), 2, color);
-        }
-        Hide => {
-            line(&[
-                (2., 12.),
-                (6., 7.),
-                (12., 5.),
-                (18., 7.),
-                (22., 12.),
-                (18., 17.),
-                (12., 19.),
-                (6., 17.),
-                (2., 12.),
-            ]);
-            circle(12., 12., 3.);
-            line(&[(3., 3.), (21., 21.)]);
-        }
-        Clock => {
-            circle(12., 12., 9.);
-            line(&[(12., 6.), (12., 12.), (16., 14.)]);
-        }
-        More => {
-            for x in [5., 12., 19.] {
-                dot(x, 12., 1.6);
-            }
-        }
-        Lock => {
-            rect(4., 10., 16., 11.);
-            line(&[
-                (8., 10.),
-                (8., 6.),
-                (10., 3.),
-                (14., 3.),
-                (16., 6.),
-                (16., 10.),
-            ]);
-            dot(12., 15., 1.4);
-        }
-        Comment => {
-            line(&[
-                (3., 3.),
-                (21., 3.),
-                (21., 17.),
-                (11., 17.),
-                (5., 21.),
-                (5., 17.),
-                (3., 17.),
-                (3., 3.),
-            ]);
-        }
-        Restart => {
-            line(&[(3., 4.), (3., 10.), (9., 10.)]);
-            circle(12., 12., 8.);
-        }
-        Alert => {
-            circle(12., 12., 9.);
-            line(&[(12., 6.), (12., 13.)]);
-            dot(12., 17., 1.);
-        }
-        Menu => {
-            for y in [6., 12., 18.] {
-                line(&[(3., y), (21., y)]);
-            }
+    let uv = Rect::from_min_max(uv_at(x, y), uv_at(x + side, y + side));
+    let point = |n: f32| (n * scale - px as f32 * 0.5).round() / scale;
+    let rect = Rect::from_min_size(
+        pos2(point(center.x), point(center.y)),
+        Vec2::splat(px as f32 / scale),
+    );
+    p.image(texture.id(), rect, uv, color);
+}
+#[test]
+fn every_lucide_tile_has_transparent_space_and_ink_at_all_scales() {
+    assert_eq!(NAMES.len(), 71);
+    for &(side, pixels) in RASTERS {
+        let stride = side + 2;
+        for (i, name) in NAMES.iter().enumerate() {
+            let start = (i / GRID[0] * GRID[0] * stride + i % GRID[0]) * stride;
+            let rows = (0..stride).map(|y| {
+                let x = start + y * stride * GRID[0];
+                &pixels[x..x + stride]
+            });
+            assert!(rows.clone().all(|r| r[0] == 0 && r[stride - 1] == 0));
+            assert!(rows.flatten().any(|&a| a > 160), "{name} at {side}");
         }
     }
 }

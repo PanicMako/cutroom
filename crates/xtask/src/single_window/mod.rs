@@ -128,6 +128,7 @@ pub fn check() -> Result<()> {
     )?;
     println!("Checking {} in {}", craft_host::BACKEND, dir.display());
     let mut process = Command::new(ui::executable("shell"))
+        .args(ui::review_args())
         .env("CUTROOM_DATA_DIR", dir.join("profile"))
         .env_remove("CUTROOM_PANE_PICKER")
         .env_remove("CUTROOM_IDLE_MINUTES")
@@ -152,6 +153,12 @@ pub fn check() -> Result<()> {
     ensure!(
         data["owned_sheet"] == true,
         "Missing native file sheet ownership check."
+    );
+    let checking = image::open(dir.join("checking.png"))?.to_rgb8();
+    ensure!(
+        ui::has_label(&data["shots"]["checking"], &checking, "Checking documents")
+            && ui::has_label(&data["shots"]["checking"], &checking, "Cancel"),
+        "Missing document guard during clean reopen."
     );
     let expected = [
         "studio",

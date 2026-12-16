@@ -44,6 +44,9 @@ impl Changes {
             *report = self.report.take();
         }
     }
+    pub fn changed(&self, index: usize) -> bool {
+        self.original.contains_key(&index)
+    }
     pub fn pending(&self) -> Option<Pending> {
         self.original
             .keys()
@@ -70,7 +73,7 @@ impl Studio {
         let t = self.t;
         let count = self.plans.len();
         ui.horizontal(|ui| {
-            ui.label(heading("Storyboards", 25., t.text));
+            ui.label(heading("Storyboards", 16., t.text));
             let versions = if count == 1 {
                 "1 version".into()
             } else {
@@ -118,7 +121,7 @@ impl Studio {
                 });
         } else {
             let left = (width * 0.42).clamp(360., 520.);
-            ui.spacing_mut().item_spacing.x = 16.;
+            ui.spacing_mut().item_spacing.x = 12.;
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(left);
@@ -132,7 +135,7 @@ impl Studio {
                 });
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.x = 7.;
+                    ui.spacing_mut().item_spacing.x = 8.;
                     ScrollArea::vertical()
                         .id_salt(("scenes", self.selected))
                         .show(ui, |ui| {
@@ -165,13 +168,13 @@ impl Studio {
         let p = ui.painter();
         p.rect(
             r,
-            20,
+            4,
             if active {
                 t.selected
             } else if response.hovered() {
-                t.well
+                t.hover
             } else {
-                t.card
+                t.panel
             },
             Stroke::new(
                 if response.has_focus() { 2. } else { 1. },
@@ -183,7 +186,10 @@ impl Studio {
             ),
             StrokeKind::Inside,
         );
-        let start = r.min + vec2(15., 20.);
+        if active {
+            p.vline(r.left() + 1., r.y_range(), Stroke::new(2., t.accent));
+        }
+        let start = r.min + vec2(12., 18.);
         p.text(start, Align2::LEFT_CENTER, id, bold(12.), t.strong);
         p.text(
             start + vec2(32., 0.),
@@ -196,7 +202,7 @@ impl Studio {
             pos2(r.right() - 15., start.y),
             Align2::RIGHT_CENTER,
             time,
-            regular(12.5),
+            regular(12.),
             t.muted,
         );
         let shots = if width >= 395. { 3 } else { 2 };
@@ -213,9 +219,9 @@ impl Studio {
                 .filter(|c| c.picture())
                 .find_map(|c| self.pictures.get(&c.media_id))
             {
-                image(ui, tex, thumb, 8);
+                image(ui, tex, thumb, 2);
             } else {
-                p.rect_filled(thumb, 8, t.well);
+                p.rect_filled(thumb, 2, t.well);
                 icon(p, thumb.center(), 16., Icon::Motion, t.strong);
             }
         }
@@ -288,50 +294,53 @@ impl Studio {
         let mut edited = false;
         let mut at = 0.;
         for (i, b) in plan.beats.iter_mut().enumerate() {
-            card(t, 12).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    let (thumb, _) = ui.allocate_exact_size(vec2(64., 40.), Sense::hover());
-                    if let Some(tex) = b
-                        .clips
-                        .iter()
-                        .filter(|c| c.picture())
-                        .find_map(|c| self.pictures.get(&c.media_id))
-                    {
-                        image(ui, tex, thumb, 10);
-                    } else {
-                        ui.painter().rect_filled(thumb, 10, t.well);
-                        icon(ui.painter(), thumb.center(), 20., Icon::Motion, t.strong);
+            egui::Frame::NONE
+                .fill(t.panel)
+                .inner_margin(8)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let (thumb, _) = ui.allocate_exact_size(vec2(64., 40.), Sense::hover());
+                        if let Some(tex) = b
+                            .clips
+                            .iter()
+                            .filter(|c| c.picture())
+                            .find_map(|c| self.pictures.get(&c.media_id))
+                        {
+                            image(ui, tex, thumb, 2);
+                        } else {
+                            ui.painter().rect_filled(thumb, 2, t.well);
+                            icon(ui.painter(), thumb.center(), 20., Icon::Motion, t.strong);
+                        }
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 3.;
+                            ui.label(heading(beat_name(b.role), 13., t.text));
+                            ui.label(label(
+                                format!(
+                                    "{}  –  {}",
+                                    crate::workspace::timecode(at),
+                                    crate::workspace::timecode(at + b.duration_s)
+                                ),
+                                12.,
+                                t.muted,
+                            ));
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if i + 1 < n && choice(ui, t, "Later", false) {
+                                change = Some((i, i + 1));
+                            }
+                            if i > 0 && choice(ui, t, "Earlier", false) {
+                                change = Some((i, i - 1));
+                            }
+                        });
+                    });
+                    for cue in &mut b.cues {
+                        edited |= field(ui, t, "Caption", &mut cue.text, 250);
                     }
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 3.;
-                        ui.label(heading(beat_name(b.role), 13., t.text));
-                        ui.label(label(
-                            format!(
-                                "{}  –  {}",
-                                crate::workspace::timecode(at),
-                                crate::workspace::timecode(at + b.duration_s)
-                            ),
-                            12.,
-                            t.muted,
-                        ));
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if i + 1 < n && choice(ui, t, "Later", false) {
-                            change = Some((i, i + 1));
-                        }
-                        if i > 0 && choice(ui, t, "Earlier", false) {
-                            change = Some((i, i - 1));
-                        }
-                    });
+                    for graphic in &mut b.motion_graphics {
+                        edited |= field(ui, t, "Title", &mut graphic.text, 240);
+                    }
                 });
-                for cue in &mut b.cues {
-                    edited |= field(ui, t, "Caption", &mut cue.text, 250);
-                }
-                for graphic in &mut b.motion_graphics {
-                    edited |= field(ui, t, "Title", &mut graphic.text, 240);
-                }
-            });
             at += b.duration_s;
         }
         if let Some((from, to)) = change {

@@ -37,7 +37,7 @@ pub fn options<T: Copy + PartialEq>(
 ) -> bool {
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(6., 5.);
+        ui.spacing_mut().item_spacing = vec2(4., 4.);
         row_title(ui, t, title);
         for &item in choices {
             if choice(ui, t, name(item), *value == item) {
@@ -92,7 +92,7 @@ impl Studio {
     pub fn brief(&mut self, ui: &mut Ui) {
         let t = self.t;
         ui.horizontal(|ui| {
-            ui.label(heading("Set the brief", 25., t.text));
+            ui.label(heading("Set the brief", 16., t.text));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let count = &mut self.brief.versions;
                 ui.spacing_mut().item_spacing.x = 4.;
@@ -183,10 +183,10 @@ impl Studio {
                 }
             });
         }
-        card(t, 16).show(ui, |ui| {
+        card(t, 12).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(6., 5.);
+                ui.spacing_mut().item_spacing = vec2(4., 4.);
                 row_title(ui, t, "Template");
                 for &builtin in Builtin::ALL {
                     if choice(
@@ -279,7 +279,7 @@ impl Studio {
                 });
             }
         });
-        card(t, 16).show(ui, |ui| {
+        card(t, 12).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 row_title(ui, t, "Style");
@@ -309,7 +309,7 @@ impl Studio {
             });
         });
         if self.lib.missing().next().is_some() {
-            card(t, 16).show(ui, |ui| {
+            card(t, 12).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 for l in self.lib.missing() {
                     ui.horizontal_wrapped(|ui| {
@@ -356,7 +356,7 @@ impl Studio {
         egui::ScrollArea::vertical()
             .max_height(355.)
             .show(ui, |ui| {
-                ui.label(heading("Templates", 15., t.text));
+                ui.label(heading("Templates", 14., t.text));
                 if saved.templates.is_empty() {
                     ui.label(label(
                         "Choose Save as template on a finished version to reuse it here.",
@@ -386,7 +386,7 @@ impl Studio {
                     });
                 }
                 line(ui, t);
-                ui.label(heading("Series kits", 15., t.text));
+                ui.label(heading("Series kits", 14., t.text));
                 if saved.series.is_empty() {
                     ui.label(label(
                         "Save a series kit to lock the look and pacing of future episodes.",
@@ -400,7 +400,7 @@ impl Studio {
                     }
                 }
                 line(ui, t);
-                ui.label(heading("Brand kits", 15., t.text));
+                ui.label(heading("Brand kits", 14., t.text));
                 for item in &saved.brands {
                     if choice(ui, t, &item.name, self.brief.look() == item) {
                         brand = Some(item.clone());

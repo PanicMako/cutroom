@@ -26,6 +26,8 @@ impl egui::DroppedFile for DropPath {
 
 #[derive(Debug, Clone, Copy)]
 enum Step {
+    DockProject,
+    StretchProject,
     ReopenClean,
     #[cfg(target_os = "macos")]
     OwnedSheet,
@@ -53,6 +55,7 @@ enum Step {
 }
 enum Input {
     Project(PathBuf),
+    Point(Pos2),
     Pointer(Pos2, bool),
     Text(&'static str),
     Key(Key, bool),
@@ -93,6 +96,52 @@ impl Smoke {
         use Step::*;
         let actions = VecDeque::from([
             Capture("welcome"),
+            Click("Menu"),
+            Capture("menu-file"),
+            Click("Edit"),
+            Capture("menu-edit"),
+            Shortcut(Key::ArrowRight),
+            Capture("menu-view"),
+            Click("Window"),
+            Capture("menu-window"),
+            Click("Help"),
+            Capture("menu-help"),
+            Shortcut(Key::Enter),
+            Capture("shortcuts"),
+            Shortcut(Key::Escape),
+            Click("Menu"),
+            Click("Help"),
+            Click("About Cutroom"),
+            Capture("about"),
+            Shortcut(Key::Escape),
+            Click("Menu"),
+            Click("Help"),
+            Click("Choose an agent…"),
+            Capture("choose-agent"),
+            Shortcut(Key::Escape),
+            Click("Project"),
+            Capture("project-dock"),
+            DockProject,
+            Capture("split-docks"),
+            StretchProject,
+            Capture("wide-dock"),
+            Click("Activity"),
+            Capture("activity-dock"),
+            Shortcut(Key::A),
+            Capture("collapsed-dock"),
+            Shortcut(Key::A),
+            Capture("restored-dock"),
+            Shortcut(Key::Comma),
+            Click("Reset layout"),
+            Click("Reduce motion"),
+            Capture("reduced"),
+            Click("Done"),
+            Shortcut(Key::A),
+            Capture("hidden-agent"),
+            Shortcut(Key::A),
+            Shortcut(Key::Comma),
+            Click("Reduce motion"),
+            Click("Done"),
             Click("Save to · projects"),
             Capture("save-location"),
             Shortcut(Key::Escape),
@@ -103,23 +152,23 @@ impl Smoke {
             Capture("studio"),
             Shortcut(Key::Comma),
             Capture("appearance"),
-            Click("Mint"),
+            Click("Teal"),
             Click("Done"),
-            Capture("mint"),
+            Capture("teal"),
             Shortcut(Key::Comma),
-            Click("Iris"),
+            Click("Violet"),
             Click("Done"),
-            Capture("iris"),
+            Capture("violet"),
             Shortcut(Key::Comma),
-            Click("Apricot"),
+            Click("Amber"),
             Click("Done"),
-            Capture("apricot"),
+            Capture("amber"),
             Shortcut(Key::Comma),
-            Click("Graphite"),
+            Click("Rose"),
             Click("Done"),
-            Capture("graphite"),
+            Capture("rose"),
             Shortcut(Key::Comma),
-            Click("Sky"),
+            Click("Blue"),
             Click("Done"),
             Size(980, 660),
             Capture("compact"),
@@ -168,10 +217,23 @@ impl Smoke {
             Capture("light"),
             Shortcut(Key::L),
             Drop,
+            Capture("indexing"),
             Capture("footage"),
+            Click("Talking head"),
+            Capture("talking-heads"),
+            Click("intro.mp4"),
+            Capture("selected-take"),
+            Click("Hide flagged"),
+            Capture("unflagged"),
+            Click("Show flagged"),
+            Click("All"),
             Click("Pro"),
             Tool(1),
             Capture("sources"),
+            Tool(4),
+            Click("Duck music"),
+            Capture("sound-settings"),
+            Click("Done"),
             Tool(0),
             Click("Simple"),
             Click("Review"),
@@ -220,6 +282,7 @@ impl Smoke {
             Capture("guide-versions"),
             Click("Go to Versions"),
             Click("Approve and preview"),
+            Capture("rendering"),
             Capture("review"),
             Workflow(2),
             Capture("back-to-versions"),
@@ -256,6 +319,7 @@ impl Smoke {
             Workflow(4),
             Capture("via-export-step"),
             Click("Export movies"),
+            Capture("exporting"),
             Capture("finished"),
             Click("Show exports"),
             Capture("viewer-wide"),
@@ -377,8 +441,13 @@ impl Smoke {
                 Shortcut(Key::Num3),
                 Capture("bundled-motion"),
                 Shortcut(Key::Comma),
-                Click("Iris"),
-                Click("Light"),
+                Click("Violet"),
+                Click(if std::env::var_os("CUTROOM_REVIEW_LIGHT").is_some() {
+                    "Dark"
+                } else {
+                    "Light"
+                }),
+                Click("Left"),
                 Click("Hide"),
                 Click("Subtitles only"),
                 Click("Done"),
@@ -422,6 +491,9 @@ impl Smoke {
         test.actions = VecDeque::from([
             Tool(1),
             Capture("quick-video"),
+            Click("V1  ·  0:15"),
+            Capture("cut-selection"),
+            Shortcut(Key::Escape),
             Click("Mute"),
             Click("Play"),
             Capture("quick-play"),
@@ -518,7 +590,10 @@ impl Smoke {
         let mut test = Self::new(dir);
         test.audit.enabled = true;
         test.actions = VecDeque::from([
+            DockProject,
+            StretchProject,
             ReopenClean,
+            Capture("checking"),
             Window(0, "studio"),
             Capture("studio"),
             Shortcut(Key::Num2),
@@ -648,6 +723,7 @@ impl Smoke {
                 .events
                 .push(egui::ViewportEvent::Close),
             Some(Input::Text(text)) => raw.events.push(Event::Text(text.into())),
+            Some(Input::Point(pos)) => raw.events.push(Event::PointerMoved(pos)),
             Some(Input::Pointer(pos, pressed)) => {
                 raw.events.push(Event::PointerMoved(pos));
                 raw.events.push(Event::PointerButton {
@@ -658,7 +734,7 @@ impl Smoke {
                 });
             }
             Some(Input::Key(key, pressed)) => {
-                let command = !matches!(key, Key::Escape | Key::V);
+                let command = !matches!(key, Key::Escape | Key::V | Key::ArrowRight | Key::Enter);
                 if pressed && command && self.audit.enabled && key != Key::O {
                     self.audit.started = Some(Instant::now());
                 }
@@ -666,7 +742,7 @@ impl Smoke {
                     command,
                     ctrl: command && !cfg!(target_os = "macos"),
                     mac_cmd: command && cfg!(target_os = "macos"),
-                    shift: key == Key::L,
+                    shift: matches!(key, Key::L | Key::A),
                     ..Default::default()
                 };
                 raw.events.push(Event::ModifiersChanged(if pressed {
@@ -746,9 +822,32 @@ impl Smoke {
                 _ => return self.finish(ui.ctx(), studio, Some("Window capture failed".into())),
             }
         }
+        let during = match self.actions.front() {
+            Some(Step::Capture("indexing")) => Some(crate::app::Busy::Index),
+            Some(Step::Capture("rendering")) => Some(crate::app::Busy::Render),
+            Some(Step::Capture("exporting")) => Some(crate::app::Busy::Export),
+            _ => None,
+        };
+        let checking = matches!(self.actions.front(), Some(Step::Capture("checking")));
+        if checking && self.input.is_empty() {
+            if studio.dialog != Some(crate::app::Dialog::Checking) {
+                return self.finish(
+                    ui.ctx(),
+                    studio,
+                    Some("Missed the document check on clean reopen".into()),
+                );
+            }
+            if !labels(ui)
+                .iter()
+                .any(|(label, _)| label == "Checking documents")
+            {
+                return;
+            }
+            self.settling = 0;
+        }
         if !self.input.is_empty()
-            || studio.busy.is_some()
-            || studio.dialog == Some(crate::app::Dialog::Checking)
+            || (studio.busy.is_some() && studio.busy != during)
+            || (!checking && studio.dialog == Some(crate::app::Dialog::Checking))
             || studio.store.updates.busy()
             || !studio.store.ready
         {
@@ -766,6 +865,34 @@ impl Smoke {
             return self.finish(ui.ctx(), studio, Some(format!("Timed out before {next:?}")));
         }
         match next {
+            Step::DockProject | Step::StretchProject => {
+                let Some((_, label)) = labels(ui).into_iter().find(|(title, _)| title == "Project")
+                else {
+                    return self.finish(ui.ctx(), studio, Some("Project tab unavailable".into()));
+                };
+                let (a, b) = if matches!(next, Step::DockProject) {
+                    (label.center(), egui::pos2(28., 220.))
+                } else {
+                    let Some(group) = studio.dock().group(crate::panels::Edge::Left) else {
+                        return self.finish(
+                            ui.ctx(),
+                            studio,
+                            Some("Project tab did not dock at the left".into()),
+                        );
+                    };
+                    (
+                        egui::pos2(f32::from(group.width), 250.),
+                        egui::pos2(318., 250.),
+                    )
+                };
+                self.input.push_back(Input::Point(a));
+                self.input.push_back(Input::Pointer(a, true));
+                for i in 1..=6 {
+                    self.input
+                        .push_back(Input::Point(a + (b - a) * (i as f32 / 6.)));
+                }
+                self.input.push_back(Input::Pointer(b, false));
+            }
             Step::ReopenClean => {
                 if self.changed.elapsed() > Duration::from_secs(60) {
                     return self.finish(
@@ -1063,7 +1190,9 @@ impl Smoke {
                 // long after the initiating click. Wait for the resulting
                 // dialog too, without resetting the operation timeout.
                 let last_transition = self.changed.max(self.dialog_changed);
-                if last_transition.elapsed().as_secs_f32() < ui.style().animation_time + 0.08 {
+                if !checking
+                    && last_transition.elapsed().as_secs_f32() < ui.style().animation_time + 0.08
+                {
                     return;
                 }
                 if name == "hook-preview"
@@ -1127,6 +1256,11 @@ impl Smoke {
                     })
                 });
                 let workspace = json!({
+                    "clip":studio.workspace.source.and_then(|i|studio.lib.media.get(i)).map(media_brain::Media::name),
+                    "bin":studio.filter,"clean":studio.clean,
+                    "native":raw_window_handle::HasWindowHandle::window_handle(frame).is_ok(),
+                    "task":studio.busy.map(|task|format!("{task:?}")),
+                    "modal":studio.dialog.map(|dialog|format!("{dialog:?}")),
                     "pane_pixels":studio.editors.compositor.presented(studio.persona)
                         .map(|r|crate::single_window::pixels(r,ui.ctx().pixels_per_point())),
                     "requested":studio.brief.versions, "selection":studio.selected,
@@ -1149,7 +1283,7 @@ impl Smoke {
                 });
                 let mut shot = json!({
                     "workflow":flow, "panel":studio.side,
-                    "toolbar":toolbar, "theme":studio.t.theme,
+                    "toolbar":toolbar, "accent":studio.t.choice, "reduced_motion":studio.t.reduced_motion, "panels":studio.dock(),
                     "edition":studio.narration.finished,
                     "voice_consent":studio.narration.request.recording.as_ref().is_some_and(|r|r.consent),
                     "can_render_voice":studio.plans.get(studio.selected).is_some_and(|plan|studio.narration.request.validate(plan).is_ok()),

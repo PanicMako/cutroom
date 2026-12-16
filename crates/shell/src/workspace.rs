@@ -5,6 +5,7 @@ pub(crate) mod covers;
 mod drafts;
 pub(crate) use drafts::Pending;
 mod inspector;
+mod rail;
 mod timeline;
 
 use crate::{
@@ -31,7 +32,7 @@ struct Draft {
 pub struct Workspace {
     drafts: HashMap<usize, Draft>,
     video_tool: inspector::VideoTool,
-    source: Option<usize>,
+    pub(crate) source: Option<usize>,
     wave: timeline::Waveform,
     pub artwork: artwork::Artwork,
     pub covers: covers::Covers,
@@ -152,7 +153,7 @@ impl Studio {
     pub fn workspace(&mut self, ui: &mut Ui) {
         let width = ui.available_width();
         let compact = width < 810. || ui.available_height() < 580.;
-        let gap = if compact { 11 } else { 17 };
+        let gap = 4;
         let mode = self.persona;
         Frame::NONE.inner_margin(Margin::same(gap)).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = gap as f32;
@@ -204,10 +205,10 @@ impl Studio {
         let width = ui.available_width();
         let pane = ui.available_rect_before_wrap();
         let right = (width * 0.31).clamp(226., 330.);
-        let (viewer, list) = split(pane, right, 14.);
+        let (viewer, list) = split(pane, right, 4.);
         panel(ui, t, viewer, "source-view", |ui| {
             ui.horizontal(|ui| {
-                ui.label(heading(TITLES[n], 20., t.text));
+                ui.label(heading(TITLES[n], 14., t.text));
                 pill(ui, "Source", t.strong);
             });
             if let Some(id) = id {
@@ -275,7 +276,7 @@ impl Studio {
         });
         panel(ui, t, list, "source-list", |ui| {
             ui.horizontal(|ui| {
-                ui.label(heading("Project media", 16., t.text));
+                ui.label(heading("Project media", 14., t.text));
                 pill(ui, &sources.len().to_string(), t.strong);
             });
             let copy = if self.revised_brief() {
@@ -305,11 +306,11 @@ impl Studio {
                         let on = id == Some(i);
                         if on || res.hovered() {
                             ui.painter()
-                                .rect_filled(r, 13, if on { t.selected } else { t.well });
+                                .rect_filled(r, 3, if on { t.selected } else { t.hover });
                         }
                         let thumb = Rect::from_min_size(r.min + vec2(6., 7.), vec2(58., 39.));
                         if let Some(tex) = self.pictures.get(&m.id) {
-                            image(ui, tex, thumb, 9);
+                            image(ui, tex, thumb, 2);
                         } else {
                             icon(ui.painter(), thumb.center(), 21., Icon::Sound, t.strong);
                         }
@@ -346,12 +347,9 @@ impl Studio {
     fn cut(&mut self, ui: &mut Ui, compact: bool) {
         let t = self.t;
         let mode = self.persona;
-        let gap = if compact { 10. } else { 15. };
-        let root = ui.available_rect_before_wrap();
+        let gap = 4.;
+        let mut root = ui.available_rect_before_wrap();
         let strip = if compact { 144. } else { 184. };
-        let top = Rect::from_min_max(root.min, root.max - vec2(0., strip + gap));
-        let track = Rect::from_min_max(pos2(root.left(), top.bottom() + gap), root.max);
-        let (viewer, inspector) = split(top, (top.width() * 0.32).clamp(239., 332.), gap);
         let selected = self.selected;
         let ready = self.approved
             || (self.busy == Some(Busy::Render) && self.ready.contains(&self.plans[selected].id));
@@ -366,6 +364,10 @@ impl Studio {
             ui.ctx().request_repaint();
         }
         let active = draft.working.beat_at(self.player.time).unwrap_or_default();
+        self.cut_rail(ui, &mut root, &draft, active);
+        let top = Rect::from_min_max(root.min, root.max - vec2(0., strip + gap));
+        let track = Rect::from_min_max(pos2(root.left(), top.bottom() + gap), root.max);
+        let (viewer, inspector) = split(top, (top.width() * 0.32).clamp(239., 332.), gap);
         if ready {
             let path = self.preview_file(&draft.original);
             self.player
@@ -376,11 +378,7 @@ impl Studio {
         let mut revert = false;
         panel(ui, t, viewer, "cut-player", |ui| {
             ui.horizontal(|ui| {
-                ui.label(heading(
-                    TITLES[mode],
-                    if compact { 15. } else { 18. },
-                    t.text,
-                ));
+                ui.label(heading(TITLES[mode], 14., t.text));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let title = format!(
                         "{}  ·  {}",
@@ -453,7 +451,7 @@ impl Studio {
                 _ => "Mixer",
             };
             ui.horizontal(|ui| {
-                ui.label(heading(tool, 16., t.text));
+                ui.label(heading(tool, 14., t.text));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if glyph(ui, t, Icon::Clock, "Edit history") {
                         self.dialog = Some(Dialog::History);
@@ -669,7 +667,7 @@ fn panel(
 ) {
     ui.painter().rect(
         rect,
-        22,
+        0,
         t.panel,
         Stroke::new(1., t.edge),
         StrokeKind::Inside,
@@ -677,16 +675,16 @@ fn panel(
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .id_salt(id)
-            .max_rect(rect.shrink(15.))
+            .max_rect(rect.shrink(12.))
             .layout(Layout::top_down(Align::Min)),
     );
     child.set_clip_rect(rect.shrink(8.).intersect(ui.clip_rect()));
-    child.spacing_mut().item_spacing = vec2(7., 8.);
+    child.spacing_mut().item_spacing = vec2(8., 4.);
     content(&mut child);
 }
 fn screen(ui: &Ui, t: Palette, rect: Rect, texture: Option<&egui::TextureHandle>, glyph: Icon) {
     let p = ui.painter();
-    p.rect_filled(rect, 16, if t.light { t.well } else { t.rail });
+    p.rect_filled(rect, 0, t.monitor);
     if let Some(tex) = texture {
         let aspect = tex.aspect_ratio();
         let w = rect.width().min(rect.height() * aspect);
@@ -694,7 +692,7 @@ fn screen(ui: &Ui, t: Palette, rect: Rect, texture: Option<&egui::TextureHandle>
             ui,
             tex,
             Rect::from_center_size(rect.center(), vec2(w, w / aspect)),
-            13,
+            0,
         );
     } else {
         icon(p, rect.center(), 44., glyph, t.strong);
@@ -703,7 +701,7 @@ fn screen(ui: &Ui, t: Palette, rect: Rect, texture: Option<&egui::TextureHandle>
 fn badge(ui: &Ui, rect: Rect, text: &str) {
     let r = Rect::from_min_size(rect.min + vec2(9., 9.), vec2(107., 25.));
     ui.painter()
-        .rect_filled(r, 13, Color32::from_black_alpha(199));
+        .rect_filled(r, 3, Color32::from_black_alpha(199));
     ui.painter().text(
         r.center(),
         Align2::CENTER_CENTER,

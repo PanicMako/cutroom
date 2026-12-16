@@ -19,6 +19,15 @@ pub enum Destination {
     Selected(PathBuf),
 }
 
+/// Abbreviate only a complete home directory prefix in displayed paths.
+pub(crate) fn display_path(path: &Path) -> String {
+    static HOME: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let home = HOME.get_or_init(|| directories::BaseDirs::new().map(|d| d.home_dir().to_owned()));
+    if let Some(relative) = home.as_ref().and_then(|home| path.strip_prefix(home).ok()) {
+        return Path::new("~").join(relative).display().to_string();
+    }
+    path.display().to_string()
+}
 fn standard_folder(video: Option<&Path>, documents: Option<&Path>, home: &Path) -> PathBuf {
     video
         .or(documents)
@@ -49,7 +58,7 @@ impl Destination {
     pub fn display(&self) -> String {
         self.path().map_or_else(
             || "Choose where to save new projects".to_owned(),
-            |path| path.to_string_lossy().into_owned(),
+            display_path,
         )
     }
     /// Run on the import or folder-picker worker, including for network volumes.
@@ -142,19 +151,19 @@ impl Studio {
         let mut picker = None;
         if let Some(project) = &self.project {
             ui.horizontal(|ui| {
-                ui.label(heading("Current edit", 15., t.text));
+                ui.label(heading("Current edit", 14., t.text));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if button(ui, t, "Show folder", Some(Icon::Folder), Kind::Secondary).clicked() {
                         reveal = Some(project.root.clone());
                     }
                 });
             });
-            ui.add(egui::Label::new(label(project.root.to_string_lossy(), 12., t.muted)).wrap());
+            ui.add(egui::Label::new(label(display_path(&project.root), 12., t.muted)).wrap());
             ui.add_space(6.);
             line(ui, t);
         }
         ui.horizontal(|ui| {
-            ui.label(heading("Save new projects to", 15., t.text));
+            ui.label(heading("Save new projects to", 14., t.text));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if button(ui, t, "Change folder", Some(Icon::Folder), Kind::Chip).clicked() {
                     picker = Some(Picker::Destination);
@@ -185,7 +194,7 @@ impl Studio {
         });
         ui.add_space(5.);
         ui.horizontal(|ui| {
-            ui.label(heading("Recent projects", 15., t.text));
+            ui.label(heading("Recent projects", 14., t.text));
             if !self.preferences.recent().is_empty() {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ghost(ui, t, "Clear list") {
@@ -203,7 +212,7 @@ impl Studio {
         {
             empty = false;
             let name = root.file_stem().unwrap_or_default().to_string_lossy();
-            let parent = root.parent().unwrap_or(root).to_string_lossy();
+            let parent = display_path(root.parent().unwrap_or(root));
             card(t, 12).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
@@ -211,7 +220,7 @@ impl Studio {
                         ui.set_width(ui.available_width() - 102.);
                         ui.spacing_mut().item_spacing.y = 4.;
                         ui.add(egui::Label::new(heading(name.as_ref(), 14., t.text)).truncate());
-                        ui.add(egui::Label::new(label(parent.as_ref(), 12., t.dim)).truncate())
+                        ui.add(egui::Label::new(label(&parent, 12., t.dim)).truncate())
                             .on_hover_text(root.to_string_lossy());
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

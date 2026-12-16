@@ -1,13 +1,9 @@
-use crate::{
-    app::{Busy, Studio},
-    worker::Picker,
-};
+use crate::app::{Busy, Studio};
 use egui::{
     Align, Align2, Color32, Frame, Layout, Margin, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui,
-    pos2, vec2,
+    vec2,
 };
 use mcp_hub::Action;
-use media_brain::Bin;
 use ui_kit::*;
 
 pub(crate) fn beat_name(role: planner::Role) -> &'static str {
@@ -28,17 +24,16 @@ pub(crate) fn beat_name(role: planner::Role) -> &'static str {
 impl Studio {
     pub fn studio(&mut self, ui: &mut Ui) {
         let t = self.t;
-        let root = ui.available_rect_before_wrap();
         if self.project.is_none() || self.busy == Some(Busy::Index) {
             self.empty(ui);
             return;
         }
         egui::Panel::bottom("studio-footer")
-            .exact_size(65.)
+            .exact_size(44.)
             .frame(
                 Frame::NONE
-                    .fill(t.bg)
-                    .inner_margin(Margin::symmetric(26, 0)),
+                    .fill(t.panel)
+                    .inner_margin(Margin::symmetric(12, 0)),
             )
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
@@ -49,7 +44,21 @@ impl Studio {
                     }
                     if self.busy.is_some() {
                         ui.spinner();
-                        ui.label(label(&self.progress.0, 13., t.muted));
+                        ui.scope(|ui| {
+                            ui.set_max_width((ui.available_width() - 200.).max(80.));
+                            ui.add(
+                                egui::Label::new(label(&self.progress.0, 13., t.muted)).truncate(),
+                            );
+                        });
+                    } else if self.step == 4
+                        && let Some(p) = &self.project
+                    {
+                        if button(ui, t, "Show project", Some(Icon::Folder), Kind::Ghost)
+                            .on_hover_text(p.root.display().to_string())
+                            .clicked()
+                        {
+                            self.reveal(p.root.clone());
+                        }
                     } else {
                         ui.label(label(
                             match self.step {
@@ -103,10 +112,14 @@ impl Studio {
                     });
                 });
             });
-        let margin = if root.width() > 840. { 30 } else { 20 };
+        let margin = 12;
         Frame::NONE
-            .inner_margin(Margin::symmetric(margin, 20))
+            .inner_margin(Margin::same(margin))
             .show(ui, |ui| {
+                if self.step == 0 {
+                    self.footage(ui);
+                    return;
+                }
                 if self.step == 2 {
                     self.versions(ui);
                     return;
@@ -115,7 +128,6 @@ impl Studio {
                     .auto_shrink([false, false])
                     .id_salt(("step", self.step))
                     .show(ui, |ui| match self.step {
-                        0 => self.footage(ui),
                         1 => {
                             ui.add_enabled_ui(self.busy.is_none(), |ui| self.brief(ui));
                         }
@@ -123,458 +135,6 @@ impl Studio {
                         _ => self.export(ui),
                     });
             });
-    }
-    fn empty(&mut self, ui: &mut Ui) {
-        let t = self.t;
-        let screen = ui.max_rect();
-        let w = (screen.width() - 84.).clamp(520., 936.);
-        let pad = (screen.width() - w) * 0.5;
-        let x = screen.left() + pad;
-        let y = screen.top() + ((screen.height() - 560.) * 0.25).clamp(25., 65.);
-        let drop = Rect::from_min_size(
-            pos2(x, y + 62.),
-            vec2(
-                w,
-                (screen.height() - y + screen.top() - 220.).clamp(292., 424.),
-            ),
-        );
-        let c = drop.center();
-        let painter = ui.painter().clone();
-        painted_label(
-            ui,
-            pos2(x, y + 16.),
-            Align2::LEFT_CENTER,
-            "Start an edit",
-            bold(28.),
-            t.text,
-        );
-        let mut right = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(Rect::from_min_size(
-                    pos2(drop.right() - 338., y),
-                    vec2(338., 36.),
-                ))
-                .layout(Layout::right_to_left(Align::Center)),
-        );
-        right.add_enabled_ui(self.busy.is_none(), |ui| {
-            if button(ui, t, "Open project", Some(Icon::Folder), Kind::Secondary).clicked() {
-                self.bus.pick(Picker::Open);
-            }
-            if !self.preferences.recent().is_empty()
-                && button(ui, t, "Recent projects", Some(Icon::Clock), Kind::Ghost).clicked()
-            {
-                self.dialog = Some(crate::app::Dialog::Projects);
-            }
-        });
-        let hovered = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
-        painter.rect_filled(drop, 30, if hovered { t.selected } else { t.panel });
-        // A soft pool of accent light keeps the drop target visible on wide displays.
-        let glow = drop.shrink(2.);
-        let tint = if hovered { t.selected } else { t.panel };
-        let spread = vec2((drop.width() * 0.45).min(330.), drop.height() * 0.47);
-        for step in (1..=36).rev() {
-            let r = step as f32 / 36.;
-            painter.add(egui::epaint::EllipseShape::filled(
-                glow.center() - vec2(0., 8.),
-                spread * r,
-                tint.lerp_to_gamma(t.strong, (1. - r).powi(2) * 0.125),
-            ));
-        }
-        let outline = drop.shrink(1.);
-        let points = rounded(outline, 30.);
-        painter.extend(egui::Shape::dashed_line(
-            &points,
-            Stroke::new(
-                1.3,
-                if hovered {
-                    t.strong
-                } else {
-                    t.edge.lerp_to_gamma(t.dim, 0.42)
-                },
-            ),
-            6.,
-            6.,
-        ));
-        if self.busy == Some(Busy::Index) {
-            ui.put(
-                Rect::from_center_size(c - vec2(0., 66.), vec2(38., 38.)),
-                egui::Spinner::new().color(t.strong),
-            );
-            painted_label(
-                ui,
-                c - vec2(0., 8.),
-                Align2::CENTER_CENTER,
-                "Indexing footage",
-                bold(23.),
-                t.text,
-            );
-            painted_label(
-                ui,
-                c + vec2(0., 29.),
-                Align2::CENTER_CENTER,
-                &self.progress.0,
-                regular(14.),
-                t.muted,
-            );
-            let bar = Rect::from_center_size(c + vec2(0., 69.), vec2(w.min(430.) - 44., 6.));
-            painter.rect_filled(bar, 4, t.edge);
-            painter.rect_filled(
-                Rect::from_min_size(bar.min, vec2(bar.width() * self.progress.1, 6.)),
-                4,
-                t.accent,
-            );
-            return;
-        }
-        let mut location = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(Rect::from_min_size(
-                    drop.min + vec2(18., 14.),
-                    vec2(195., 32.),
-                ))
-                .layout(Layout::left_to_right(Align::Center)),
-        );
-        let folder = &self.preferences.destination;
-        let name = folder
-            .path()
-            .and_then(|path| path.file_name())
-            .and_then(|name| name.to_str());
-        let title = name
-            .map(|name| format!("Save to · {name}"))
-            .filter(|text| {
-                !text.contains(['\n', '\r'])
-                    && ui
-                        .painter()
-                        .layout_no_wrap(text.clone(), regular(12.5), t.text)
-                        .size()
-                        .x
-                        <= 143.
-            })
-            .unwrap_or_else(|| "Save location".to_owned());
-        if named_button(
-            &mut location,
-            t,
-            &title,
-            Some(Icon::Folder),
-            Kind::Chip,
-            "Save location",
-        )
-        .on_hover_text(folder.display())
-        .clicked()
-        {
-            self.dialog = Some(crate::app::Dialog::Projects);
-        }
-        let mut language = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(Rect::from_min_size(
-                    pos2(drop.right() - 213., drop.top() + 14.),
-                    vec2(195., 32.),
-                ))
-                .layout(Layout::right_to_left(Align::Center)),
-        );
-        let mode = crate::appearance::speech_name(self.preferences.speech);
-        if button(
-            &mut language,
-            t,
-            &format!("Speech · {mode}"),
-            Some(Icon::Down),
-            Kind::Chip,
-        )
-        .on_hover_text("Choose a spoken language or use local subtitles")
-        .clicked()
-        {
-            self.dialog = Some(crate::app::Dialog::Speech);
-        }
-        illustration(ui, c - vec2(0., 83.), t);
-        painted_label(
-            ui,
-            c + vec2(0., 4.),
-            Align2::CENTER_CENTER,
-            if hovered {
-                "Release to add footage"
-            } else {
-                "Drop your footage here"
-            },
-            bold(24.),
-            t.text,
-        );
-        painted_label(
-            ui,
-            c + vec2(0., 40.),
-            Align2::CENTER_CENTER,
-            "Video, audio, photos and an optional script",
-            regular(14.),
-            t.muted,
-        );
-        let mut buttons = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(Rect::from_center_size(c + vec2(0., 95.), vec2(284., 38.)))
-                .layout(Layout::left_to_right(Align::Center)),
-        );
-        if button(
-            &mut buttons,
-            t,
-            "Choose files",
-            Some(Icon::File),
-            Kind::Primary,
-        )
-        .clicked()
-        {
-            self.bus.pick(Picker::Files);
-        }
-        if button(
-            &mut buttons,
-            t,
-            "Choose folder",
-            Some(Icon::Folder),
-            Kind::Secondary,
-        )
-        .clicked()
-        {
-            self.bus.pick(Picker::Folder);
-        }
-        let demo = Rect::from_min_size(pos2(x, drop.bottom() + 24.), vec2(w, 90.));
-        painter.rect(
-            demo,
-            24,
-            t.card,
-            Stroke::new(1., t.edge),
-            StrokeKind::Inside,
-        );
-        let thumb = Rect::from_min_size(demo.min + vec2(14., 14.), vec2(110., 62.));
-        painter.rect_filled(thumb, 15, rgb("13273D"));
-        painter.circle_filled(thumb.center() - vec2(0., 4.), 16., rgb("FFCA47"));
-        for n in 0..4 {
-            let y = thumb.center().y + n as f32 * 4.;
-            painter.line_segment(
-                [
-                    pos2(thumb.center().x - 20., y),
-                    pos2(thumb.center().x + 20., y),
-                ],
-                Stroke::new(2., rgb("13273D")),
-            );
-        }
-        let title = pos2(thumb.right() + 20., demo.center().y - 12.);
-        painted_label(
-            ui,
-            title,
-            Align2::LEFT_CENTER,
-            "Try a sample project",
-            bold(15.),
-            t.text,
-        );
-        painted_label(
-            ui,
-            title + vec2(0., 25.),
-            Align2::LEFT_CENTER,
-            if w > 750. {
-                "Edit a product launch with eleven clips and a short script."
-            } else {
-                "A product launch with a short script."
-            },
-            regular(13.),
-            t.muted,
-        );
-        let mut open = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(demo.shrink2(vec2(20., 5.)))
-                .layout(Layout::right_to_left(Align::Center)),
-        );
-        if button(&mut open, t, "Try demo", Some(Icon::Play), Kind::Secondary).clicked() {
-            self.import(vec![project::demo()]);
-        }
-    }
-    fn footage(&mut self, ui: &mut Ui) {
-        let t = self.t;
-        ui.horizontal(|ui| {
-            ui.label(heading("Your footage", 25., t.text));
-            pill(ui, &format!("{} files", self.lib.media.len()), t.strong);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if button(ui, t, "Open project", Some(Icon::Folder), Kind::Ghost).clicked() {
-                    self.bus.pick(Picker::Open);
-                }
-                if button(ui, t, "Add script", Some(Icon::File), Kind::Secondary).clicked() {
-                    self.bus.pick(Picker::Script);
-                }
-            });
-        });
-        ui.add_space(9.);
-        ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(18., 18.), Sense::hover());
-            icon(ui.painter(), r.center(), 18., Icon::Search, t.dim);
-            let search = ui.add(
-                egui::TextEdit::singleline(&mut self.query)
-                    .hint_text("Search all transcripts")
-                    .desired_width((ui.available_width() - 220.).clamp(160., 440.)),
-            );
-            if std::mem::take(&mut self.find_take) {
-                search.request_focus();
-                search.scroll_to_me(Some(Align::Center));
-            }
-            if search.changed() {
-                self.matches.clear();
-                if !self.query.trim().is_empty()
-                    && let Some(brain) = &self.brain
-                {
-                    self.bus.search(brain.address.clone(), self.query.clone());
-                }
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if button(
-                    ui,
-                    t,
-                    if self.clean {
-                        "Show flagged"
-                    } else {
-                        "Hide flagged"
-                    },
-                    Some(Icon::Hide),
-                    if self.clean {
-                        Kind::Active
-                    } else {
-                        Kind::Ghost
-                    },
-                )
-                .clicked()
-                {
-                    self.clean = !self.clean;
-                }
-            });
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(5., 5.);
-            if choice(ui, t, "All", self.filter.is_none()) {
-                self.filter = None;
-            }
-            for bin in [
-                Bin::TalkingHead,
-                Bin::BRoll,
-                Bin::ScreenRecording,
-                Bin::Music,
-                Bin::Graphic,
-                Bin::Photo,
-            ] {
-                let n = self.lib.media.iter().filter(|m| m.bin == bin).count();
-                if n > 0
-                    && choice(
-                        ui,
-                        t,
-                        &format!("{}  {n}", bin.label()),
-                        self.filter == Some(bin),
-                    )
-                {
-                    self.filter = Some(bin);
-                }
-            }
-        });
-        if let Some(gap) = self.lib.missing().next() {
-            card(t, 12).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    pill(ui, &format!("Line {} needs a shot", gap.number), t.warning);
-                    ui.label(label(&gap.text, 13., t.muted));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ghost(ui, t, "Choose in brief") {
-                            self.step = 1;
-                        }
-                    });
-                });
-            });
-        }
-        ui.add_space(4.);
-        let space = 12.;
-        let columns = ((ui.available_width() + space) / 205.)
-            .floor()
-            .clamp(2., 5.) as usize;
-        let w = (ui.available_width() - space * (columns - 1) as f32) / columns as f32;
-        let list = self
-            .lib
-            .media
-            .iter()
-            .filter(|m| {
-                (!self.clean || m.flags.is_empty())
-                    && self.filter.is_none_or(|b| m.bin == b)
-                    && (self.query.is_empty()
-                        || self.matches.iter().any(|h| h.media_id == m.id)
-                        || m.name().to_lowercase().contains(&self.query.to_lowercase()))
-            })
-            .collect::<Vec<_>>();
-        if list.is_empty() {
-            ui.label(label(
-                "No matching clips. Try another phrase or clear a filter.",
-                14.,
-                t.dim,
-            ));
-        }
-        for row in list.chunks(columns) {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = space;
-                for m in row {
-                    let (r, resp) = ui.allocate_exact_size(vec2(w, w * 0.51 + 54.), Sense::hover());
-                    let top = Rect::from_min_size(r.min, vec2(w, w * 0.51));
-                    let p = ui.painter();
-                    p.rect_filled(r, 19, t.card);
-                    if let Some(tex) = self.pictures.get(&m.id) {
-                        image(ui, tex, top, 16);
-                    } else {
-                        p.rect_filled(top, 16, t.well);
-                        icon(
-                            p,
-                            top.center(),
-                            32.,
-                            if m.bin == Bin::Music {
-                                Icon::Sound
-                            } else {
-                                Icon::Photo
-                            },
-                            t.strong,
-                        );
-                    }
-                    if m.probe.duration > 0. {
-                        let badge = Rect::from_min_size(top.max - vec2(48., 26.), vec2(41., 19.));
-                        p.rect_filled(badge, 12, Color32::from_black_alpha(176));
-                        p.text(
-                            badge.center(),
-                            Align2::CENTER_CENTER,
-                            duration(m.probe.duration),
-                            bold(11.),
-                            Color32::WHITE,
-                        );
-                    }
-                    if !m.flags.is_empty() {
-                        let b = top.min + vec2(18., 18.);
-                        p.circle_filled(b, 11., t.ink);
-                        icon(p, b, 16., Icon::Alert, rgb("FFBF7A"));
-                    }
-                    let clip = p.with_clip_rect(r.intersect(ui.clip_rect()).shrink(3.));
-                    let origin = pos2(r.left() + 12., top.bottom() + 16.);
-                    clip.text(origin, Align2::LEFT_CENTER, m.name(), bold(13.), t.text);
-                    let detail = if let Some(h) = self.matches.iter().find(|h| h.media_id == m.id) {
-                        format!("{}  {}", duration(h.at), h.text)
-                    } else if !m.flags.is_empty() {
-                        m.flags
-                            .iter()
-                            .map(|f| f.replace('_', " "))
-                            .collect::<Vec<_>>()
-                            .join(" · ")
-                    } else {
-                        m.bin.label().into()
-                    };
-                    clip.text(
-                        origin + vec2(0., 20.),
-                        Align2::LEFT_CENTER,
-                        detail,
-                        regular(11.5),
-                        if m.flags.is_empty() { t.dim } else { t.warning },
-                    );
-                    resp.on_hover_text(format!(
-                        "{}\n{}\n{}",
-                        m.name(),
-                        m.description,
-                        m.transcript()
-                    ));
-                }
-            });
-        }
     }
     fn review(&mut self, ui: &mut Ui) {
         let t = self.t;
@@ -586,7 +146,7 @@ impl Studio {
         }
         let compare = self.player.compare && self.plans.len() > 1;
         ui.horizontal(|ui| {
-            ui.label(heading("Review cuts", 25., t.text));
+            ui.label(heading("Review cuts", 16., t.text));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.plans.len() > 1 && choice(ui, t, "Compare", compare) {
                     self.player.compare = !compare;
@@ -668,9 +228,9 @@ impl Studio {
                         t.text,
                     ));
                     let (r, resp) = ui.allocate_exact_size(vec2(w, w * 9. / 16.), Sense::click());
-                    ui.painter().rect_filled(r, 18, Color32::BLACK);
+                    ui.painter().rect_filled(r, 0, t.monitor);
                     if ready && let Some(tex) = &self.player.frames[slot] {
-                        image(ui, tex, r, 18);
+                        image(ui, tex, r, 0);
                     } else {
                         ui.painter().text(
                             r.center(),
@@ -755,7 +315,7 @@ impl Studio {
                 vec2((b.duration_s / length) as f32 * timeline.width() - 2., 36.),
             );
             ui.painter()
-                .rect_filled(r, 10, if i % 2 == 0 { t.selected } else { t.well });
+                .rect_filled(r, 3, if i % 2 == 0 { t.selected } else { t.card });
             let name = beat_name(b.role);
             let text = ui.painter().layout_no_wrap(name.into(), bold(12.), t.text);
             if text.size().x + 8. <= r.width() {
@@ -787,6 +347,108 @@ impl Studio {
         }
         self.review_comment(ui, length);
     }
+    /// Show the planned framing on a cached source thumbnail. This is a
+    /// composition guide, never a claim that graphics have already rendered.
+    fn framing_guide(&self, ui: &mut Ui, full: bool) {
+        use planner::Aspect;
+        let t = self.t;
+        let Some(plan) = self.plans.get(self.selected) else {
+            return;
+        };
+        let source = plan
+            .beats
+            .iter()
+            .flat_map(|beat| &beat.clips)
+            .filter(|c| c.picture() && c.track != planner::Track::Overlay)
+            .find_map(|c| {
+                let media = self.lib.media.iter().find(|m| m.id == c.media_id)?;
+                Some((c, media, self.pictures.get(&c.media_id)?))
+            });
+        let Some((clip, media, tex)) = source else {
+            return;
+        };
+        let mut formats = vec![plan.target.aspect];
+        if full {
+            formats.extend(
+                [Aspect::Wide, Aspect::Portrait, Aspect::Square]
+                    .into_iter()
+                    .filter(|&a| a != plan.target.aspect),
+            );
+        }
+        let sizes: Vec<_> = formats.iter().map(|a| a.dimensions(false)).collect();
+        let ratio: f32 = sizes.iter().map(|(w, h)| *w as f32 / *h as f32).sum();
+        let height =
+            ((ui.available_width() - 32. - 8. * formats.len() as f32) / ratio).clamp(72., 156.);
+        let native = (media.probe.width.max(1), media.probe.height.max(1));
+        let mut sample = clip.clone();
+        sample.out_s = sample.out_s.min(sample.in_s + clip.speed / plan.target.fps);
+        ui.label(heading("Framing guide", 14., t.text));
+        Frame::NONE.fill(t.panel).inner_margin(12).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.;
+                for (&aspect, &(w, h)) in formats.iter().zip(&sizes) {
+                    let s = height / h as f32;
+                    ui.vertical(|ui| {
+                        ui.set_width(w as f32 * s);
+                        let (r, res) =
+                            ui.allocate_exact_size(vec2(w as f32 * s, height), Sense::hover());
+                        let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+                        p.rect_filled(r, 0, t.monitor);
+                        if let Some(key) = render_farm::framing::keys(
+                            &media.visual,
+                            &sample,
+                            (w, h),
+                            native,
+                            plan.target.fps,
+                        )
+                        .first()
+                        {
+                            let center = r.min + vec2(key.x as f32, key.y as f32) * s;
+                            let size = vec2(native.0 as f32, native.1 as f32)
+                                * s
+                                * (key.scale as f32 / 100.);
+                            p.image(
+                                tex.id(),
+                                Rect::from_center_size(center, size),
+                                Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                                Color32::WHITE,
+                            );
+                        }
+                        res.on_hover_text(format!("{}   ·   {w} × {h}", media.name()));
+                        ui.horizontal(|ui| {
+                            ui.label(heading(aspect.slug().replace('x', ":"), 12., t.text));
+                            if r.width() > 136. {
+                                ui.label(label(format!("{w} × {h}"), 11., t.dim));
+                            }
+                        });
+                    });
+                }
+                if ui.available_width() > 174. {
+                    ui.add_space(4.);
+                    ui.vertical(|ui| {
+                        ui.label(heading(plan.strategy.title(), 13., t.text));
+                        ui.label(label(
+                            format!(
+                                "{}  ·  {:.0} LUFS",
+                                crate::workspace::timecode(plan.duration()),
+                                plan.target.loudness_lufs
+                            ),
+                            12.,
+                            t.dim,
+                        ));
+                        ui.add_space(4.);
+                        ui.label(label(
+                            "Source thumbnail only. Captions and graphics appear in your movies.",
+                            12.,
+                            t.muted,
+                        ));
+                    });
+                }
+            });
+        });
+    }
+
     fn export(&mut self, ui: &mut Ui) {
         let t = self.t;
         ui.label(heading(
@@ -795,7 +457,7 @@ impl Studio {
             } else {
                 "Export your cuts"
             },
-            25.,
+            16.,
             t.text,
         ));
         let finished = self.report.is_some();
@@ -808,29 +470,21 @@ impl Studio {
             14.,
             t.muted,
         ));
+        let full = self
+            .report
+            .as_ref()
+            .map_or(self.brief.full_pack, |r| r.pack.full);
         ui.horizontal_wrapped(|ui| {
             ui.add_enabled_ui(!finished && self.busy.is_none(), |ui| {
                 ui.checkbox(&mut self.brief.full_pack, "Full export pack");
             });
-            let full = self
-                .report
-                .as_ref()
-                .map_or(self.brief.full_pack, |r| r.pack.full);
             if full {
-                for (name, aspect) in [("16:9", 16. / 9.), ("9:16", 9. / 16.), ("1:1", 1.)] {
-                    let (r, _) = ui.allocate_exact_size(vec2(32., 28.), Sense::hover());
-                    let height = if aspect > 1. { 16. } else { 24. };
-                    ui.painter().rect_stroke(
-                        Rect::from_center_size(r.center(), vec2(height * aspect, height)),
-                        5,
-                        Stroke::new(1.5, t.strong),
-                        StrokeKind::Inside,
-                    );
-                    ui.label(heading(name, 13., t.text));
+                for name in ["16:9", "9:16", "1:1"] {
+                    pill(ui, name, t.muted);
                 }
-                ui.label(label("Subject-aware framing", 12.5, t.muted));
+                ui.label(label("Subject-aware framing", 12., t.dim));
             } else {
-                ui.label(label("Main format only", 13., t.muted));
+                ui.label(label("Main format only", 12., t.muted));
             }
         });
         if !self.plans.is_empty() {
@@ -869,6 +523,10 @@ impl Studio {
                 self.show_exports();
             }
         });
+        if !finished {
+            ui.add_space(4.);
+            self.framing_guide(ui, self.brief.full_pack);
+        }
         if finished && self.covers.len() == 3 {
             let width = ((ui.available_width() - 18.) / 3.).min(320.);
             let mut chosen = None;
@@ -876,11 +534,11 @@ impl Studio {
                 for (index, tex) in self.covers.iter().enumerate() {
                     let (r, click) =
                         ui.allocate_exact_size(vec2(width, width * 9. / 16.), Sense::click());
-                    image(ui, tex, r, 18);
+                    image(ui, tex, r, 0);
                     if click.hovered() {
                         ui.painter().rect_stroke(
                             r,
-                            18,
+                            3,
                             Stroke::new(2., t.strong),
                             StrokeKind::Inside,
                         );
@@ -900,13 +558,14 @@ impl Studio {
             }
         }
         ui.add_space(8.);
-        card(t, 18).show(ui, |ui| {
+        ui.label(heading("Delivery", 14., t.text));
+        Frame::NONE.fill(t.panel).inner_margin(12).show(ui, |ui| {
             ui.set_width(ui.available_width());
             for plan in &self.plans {
                 let (w, h) = plan.target.aspect.dimensions(false);
                 ui.horizontal(|ui| {
                     pill(ui, &plan.id.to_uppercase(), t.strong);
-                    ui.label(heading(plan.strategy.title(), 14., t.text));
+                    ui.label(heading(plan.strategy.title(), 13., t.text));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(label(
                             format!(
@@ -952,81 +611,13 @@ impl Studio {
             }
         });
         if let Some(p) = &self.project {
-            ui.add_space(10.);
+            ui.add_space(8.);
             ui.label(heading("Project location", 14., t.text));
-            ui.label(label(p.root.display().to_string(), 13., t.dim));
-            if button(ui, t, "Show project", Some(Icon::Folder), Kind::Secondary).clicked() {
-                self.reveal(p.root.clone());
-            }
+            ui.add(
+                egui::Label::new(label(crate::projects::display_path(&p.root), 12., t.dim))
+                    .truncate(),
+            )
+            .on_hover_text(p.root.display().to_string());
         }
     }
-}
-fn rounded(r: Rect, rad: f32) -> Vec<egui::Pos2> {
-    let mut points = vec![];
-    let inner = r.shrink(rad);
-    for (i, c) in [
-        inner.right_top(),
-        inner.right_bottom(),
-        inner.left_bottom(),
-        inner.left_top(),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        for n in 0..=12 {
-            let a = (i as f32 - 1. + n as f32 / 12.) * std::f32::consts::FRAC_PI_2;
-            points.push(c + egui::Vec2::angled(a) * rad);
-        }
-    }
-    points.push(points[0]);
-    points
-}
-fn illustration(ui: &Ui, c: egui::Pos2, t: Palette) {
-    let p = ui.painter();
-    for i in -9..=9 {
-        for j in -3..=3 {
-            let alpha = (1. - i32::abs(i) as f32 / 10.) * 0.35;
-            p.circle_filled(
-                c + vec2(i as f32 * 17., j as f32 * 15.),
-                1.1,
-                t.dim.gamma_multiply(alpha),
-            );
-        }
-    }
-    for (center, angle, color, n) in [
-        (c + vec2(-43., 5.), -0.22, rgb("BCA9FF"), 0),
-        (c + vec2(42., 6.), 0.18, rgb("FAC07D"), 1),
-        (c - vec2(0., 7.), -0.015, t.accent, 2),
-    ] {
-        let rot = egui::emath::Rot2::from_angle(angle);
-        let points = rounded(Rect::from_center_size(center, vec2(78., 58.)), 14.)
-            .into_iter()
-            .map(|pt| center + rot * (pt - center))
-            .collect();
-        p.add(egui::Shape::convex_polygon(
-            points,
-            color,
-            Stroke::new(3., t.panel),
-        ));
-        if n == 0 {
-            let point = |x, y| center + rot * vec2(x, y);
-            p.circle_filled(point(-18., -10.), 5.5, t.ink);
-            p.add(egui::Shape::convex_polygon(
-                vec![point(-31., 17.), point(-14., -1.), point(6., 17.)],
-                t.ink,
-                Stroke::NONE,
-            ));
-        } else if n == 1 {
-            icon(p, center + vec2(12., 0.), 29., Icon::Sound, t.ink);
-        } else {
-            p.rect_stroke(
-                Rect::from_center_size(center, vec2(61., 40.)),
-                9,
-                Stroke::new(1.6, t.ink),
-                StrokeKind::Inside,
-            );
-            icon(p, center + vec2(2., 0.), 26., Icon::Play, t.ink);
-        }
-    }
-    icon(p, c + vec2(61., -34.), 19., Icon::Agent, t.strong);
 }

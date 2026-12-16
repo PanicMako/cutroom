@@ -607,7 +607,7 @@ impl Studio {
         let fg = color(&kit.foreground, t.text);
         let detail = color(&kit.accent, t.accent);
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 86.), Sense::hover());
-        ui.painter().rect_filled(r, 18, bg);
+        ui.painter().rect_filled(r, 2, bg);
         let p = ui.painter().with_clip_rect(r.shrink(10.));
         let text = if kit.intro.trim().is_empty() {
             "Your opening title"
@@ -832,7 +832,7 @@ impl Studio {
             let preview = self.creative.preview.as_ref().filter(|p| p.index == index);
             ui.horizontal_top(|ui| {
                 let (rect, click) = ui.allocate_exact_size(vec2(298., 168.), Sense::click());
-                ui.painter().rect_filled(rect, 18, egui::Color32::BLACK);
+                ui.painter().rect_filled(rect, 0, t.monitor);
                 let player = &mut self.creative.player;
                 if let Some(video) = preview {
                     player.update(3.);
@@ -844,7 +844,7 @@ impl Studio {
                         3.,
                     );
                     if let Some(tex) = &player.frames[0] {
-                        image(ui, tex, rect, 18);
+                        image(ui, tex, rect, 0);
                     }
                     if player.playing {
                         ui.ctx().request_repaint();
@@ -853,11 +853,11 @@ impl Studio {
                         player.playing = !player.playing;
                     }
                 } else if let Some(tex) = self.pictures.get(&hook.media_id) {
-                    image(ui, tex, rect, 18);
+                    image(ui, tex, rect, 0);
                 }
                 ui.add_space(5.);
                 ui.vertical(|ui| {
-                    ui.label(heading(&hook.title, 17., t.text));
+                    ui.label(heading(&hook.title, 14., t.text));
                     ui.label(label(&hook.reason, 13., t.muted));
                     if let Some(m) = self.lib.by_id(&hook.media_id) {
                         ui.label(label(

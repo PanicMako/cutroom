@@ -94,7 +94,7 @@ impl Sheet {
             Sense::click_and_drag(),
         );
         let p = ui.painter();
-        p.rect_filled(outer, 16, t.rail);
+        p.rect_filled(outer, 0, t.monitor);
         let scale = ((outer.width() - 28.) / SIZE[0] as f32)
             .min((outer.height() - 28.) / SIZE[1] as f32)
             .max(0.05);
@@ -405,17 +405,84 @@ impl Studio {
         } else {
             App::Vector
         };
-        let rect = ui.available_rect_before_wrap();
-        let (canvas, inspector) = split(rect, (rect.width() * 0.30).clamp(236., 324.), 15.);
+        let mut rect = ui.available_rect_before_wrap();
+        let mut rail = rail::Rail::new(ui, t, &mut rect);
+        let (canvas, inspector) = split(rect, (rect.width() * 0.30).clamp(236., 324.), 4.);
         let sheet = &mut self.workspace.artwork.sheets[usize::from(animated)];
         let mut save = false;
         let mut undo = false;
         let before = sheet.model.clone();
+        let wait = self
+            .busy
+            .is_some()
+            .then_some("Finish the current task first.");
+        if animated {
+            for (n, glyph, title) in [
+                (0., Icon::Left, "Go to start keyframe"),
+                (1., Icon::Right, "Go to end keyframe"),
+            ] {
+                if rail.tool(glyph, title, Some(sheet.time == n && !sheet.play), wait) {
+                    sheet.time = n;
+                    sheet.play = false;
+                }
+            }
+            if rail.tool(
+                if sheet.play { Icon::Pause } else { Icon::Play },
+                "Play or pause scene",
+                Some(sheet.play),
+                wait,
+            ) {
+                if sheet.time >= 1. {
+                    sheet.time = 0.;
+                }
+                sheet.play = !sheet.play;
+            }
+        } else {
+            if rail.tool(
+                Icon::Layers,
+                "Bring layer to front",
+                None,
+                wait.or((sheet.selection + 1 == sheet.model.layers.len())
+                    .then_some("This is the front layer.")),
+            ) {
+                let layer = sheet.model.layers.remove(sheet.selection);
+                sheet.model.layers.push(layer);
+                sheet.selection = sheet.model.layers.len() - 1;
+            }
+            if rail.tool(
+                Icon::Plus,
+                "Duplicate layer",
+                None,
+                wait.or((sheet.model.layers.len() >= 64).then_some("Remove a layer first.")),
+            ) {
+                let mut copy = sheet.model.layers[sheet.selection].clone();
+                copy.center[0] = (copy.center[0] + 24.).min(1280.);
+                copy.center[1] = (copy.center[1] + 24.).min(720.);
+                sheet.model.layers.push(copy);
+                sheet.selection = sheet.model.layers.len() - 1;
+            }
+            if rail.tool(
+                Icon::Trash,
+                "Remove selected layer",
+                None,
+                wait.or((sheet.model.layers.len() == 1).then_some("Keep at least one layer.")),
+            ) {
+                sheet.model.layers.remove(sheet.selection);
+                sheet.selection = sheet.selection.min(sheet.model.layers.len() - 1);
+            }
+        }
+        rail.group();
+        undo |= rail.tool(
+            Icon::Undo,
+            "Undo last change",
+            None,
+            wait.or(sheet.undo.is_empty().then_some("No earlier change.")),
+        );
         let mut load_logo = false;
         let mut reveal = None;
         panel(ui, t, canvas, "drawing", |ui| {
             ui.horizontal(|ui| {
-                ui.label(heading(TITLES[n], 18., t.text));
+                ui.label(heading(TITLES[n], 14., t.text));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     pill(ui, "1280 × 720", t.strong);
                 });
@@ -426,12 +493,12 @@ impl Studio {
             ui.horizontal(|ui| {
                 ui.label(heading(
                     if animated { "Movement" } else { "Shape" },
-                    16.,
+                    14.,
                     t.text,
                 ));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_enabled_ui(!sheet.undo.is_empty() && self.busy.is_none(), |ui| {
-                        undo = ghost(ui, t, "Undo");
+                        undo |= ghost(ui, t, "Undo");
                     });
                 });
             });

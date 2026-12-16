@@ -59,20 +59,12 @@ fn purpose(n: usize) -> &'static str {
 }
 fn editor_icon(ui: &mut Ui, t: Palette, n: usize, size: f32) {
     let (r, _) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
-    let color = match n {
-        2 | 6 => t.violet,
-        3 => t.warning,
-        4 if t.light => ui_kit::rgb("167564"),
-        4 => ui_kit::rgb("75DBBB"),
-        _ => t.strong,
-    };
-    ui.painter().rect_filled(r, 12, color.gamma_multiply(0.13));
     icon(
         ui.painter(),
         r.center(),
-        size * 0.58,
+        size.min(20.),
         Icon::persona(n),
-        color,
+        t.muted,
     );
 }
 impl Bus {
@@ -309,7 +301,7 @@ impl Studio {
     pub fn tool_offer(&mut self, ui: &mut Ui) {
         let t = self.t;
         ui.horizontal(|ui| {
-            ui.label(heading("Your tools", 17., t.text));
+            ui.label(heading("Your tools", 14., t.text));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if choice(ui, t, "Done", true) {
                     self.store.first_run = false;
@@ -405,7 +397,7 @@ impl Studio {
             ui.add_space(6.);
         }
         if let Some((app, op)) = self.store.confirm.clone() {
-            ui.label(heading(format!("{} {app:?}?", op.label()), 18., t.text));
+            ui.label(heading(format!("{} {app:?}?", op.label()), 14., t.text));
             let text = "This removes the installed files. Your projects and settings stay on this computer.";
             ui.label(label(text, 14., t.muted));
             ui.horizontal(|ui| {
@@ -441,7 +433,7 @@ impl Studio {
                             ui.set_max_width(340.);
                             ui.spacing_mut().item_spacing.y = 2.;
                             ui.horizontal(|ui| {
-                                ui.label(heading(PERSONAS[n], 15., t.text));
+                                ui.label(heading(PERSONAS[n], 14., t.text));
                             });
                             let note = match row.version.as_ref() {
                                 Some(version) => format!(
@@ -574,7 +566,7 @@ impl Studio {
     fn store_agents(&mut self, ui: &mut Ui) {
         let t = self.t;
         if let Some(id) = self.store.remove_agent.clone() {
-            ui.label(heading("Remove this adapter?", 17., t.text));
+            ui.label(heading("Remove this adapter?", 14., t.text));
             ui.label(label(
                 "Your own CLI and its login stay on this computer.",
                 13.,

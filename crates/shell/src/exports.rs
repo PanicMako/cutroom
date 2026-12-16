@@ -175,7 +175,7 @@ impl Viewer {
         let (r, click) = ui.allocate_exact_size(vec2(w, w * 9. / 16.), Sense::click());
         self.screen = Some(r);
         self.ruler = None;
-        ui.painter().rect_filled(r, 18, Color32::BLACK);
+        ui.painter().rect_filled(r, 0, t.monitor);
         let Some((path, info)) = &self.delivery.movie else {
             let text = if self.pending.is_some() {
                 "Opening movie…"
@@ -197,7 +197,7 @@ impl Viewer {
         player.time = player.time.min(total);
         player.request(bus, 0, self.active * 4 + self.format, path.clone(), total);
         if let Some(tex) = &player.frames[0] {
-            image(ui, tex, r, 18);
+            image(ui, tex, r, 0);
         }
         click.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Button, true, "Play or pause the finished cut")
@@ -285,7 +285,7 @@ impl Viewer {
             .show(ui, |ui| {
                 ui.label(heading(&post.title, 16., t.text));
                 ui.label(label(&post.description, 13., t.muted));
-                ui.label(label(post.hashtags.join(" "), 12.5, t.strong));
+                ui.label(label(post.hashtags.join(" "), 12., t.strong));
                 line(ui, t);
                 ui.label(heading("Chapters", 13., t.text));
                 let active = post

@@ -481,7 +481,7 @@ impl Studio {
                     .filter(|n| n.version == plan.id)
                 {
                     empty = false;
-                    card(t, 14).show(ui, |ui| {
+                    card(t, 12).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal_wrapped(|ui| {
                             if choice(ui, t, &format!("{:.2} s", note.at_s), false) {
@@ -600,7 +600,7 @@ impl Studio {
 fn changes(ui: &mut Ui, t: Palette, diff: &Diff) {
     ui.label(label(&diff.summary, 13., t.muted));
     for change in &diff.changes {
-        ui.label(heading(&change.field, 12.5, t.text));
+        ui.label(heading(&change.field, 12., t.text));
         ui.columns(2, |cols| {
             for (column, heading_text, text) in
                 [(0, "Before", &change.before), (1, "After", &change.after)]

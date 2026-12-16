@@ -43,20 +43,28 @@ See [upstream notes](UPSTREAM_NOTES.md) for pinned editor tools.
 
 ## Review and export
 
-The desktop starts in Simple mode. Switch to Pro to show installed editors in the
-shared toolbar. The sliders button or Cmd/Ctrl+, opens Appearance. Choose Sky,
-Mint, Iris, Apricot or Graphite, then Dark or Light. Cmd/Ctrl+Shift+L changes
-the color mode. **Agent panel → Hide** gives the preview more room. Cutroom
-remembers the theme, panel visibility and Simple or Pro selection on this
-device. Enabled editors warm in the background and keep their own documents inside Cutroom.
+The desktop starts in Simple mode. Switch to Pro to see enabled editors in
+one switcher. The document button opens the project or available documents.
+Use the adjacent version tabs to change cuts without switching workspaces.
+**Menu → View → Appearance** or Cmd/Ctrl+, offers Dark and Light with a
+separate accent and a **Reduce motion** setting. Cmd/Ctrl+Shift+L switches
+the color mode. Enabled editors warm in the background and retain their
+own document controls and colors.
+
+Agent, Project and Activity can share a dock or occupy opposite sides.
+Drag a tab to the other edge and drag a divider to change its width.
+Double-click a tab to collapse the group. Choose **Menu → Window** to open
+a panel or reset this workspace. Cmd/Ctrl+Shift+A toggles the agent panel.
+Cmd/Ctrl+/ shows shortcuts. Cmd/Ctrl+Shift+O reaches Projects even while
+the editor handles Cmd/Ctrl+O itself.
 
 1. Drop a shoot or choose **Try demo**. Use the transcript search to find words
    inside clips. **Hide flagged** filters the view without deleting files.
 2. In Brief, choose a platform and a preset. Brand kit accepts a local logo and
    a cube LUT. Hook lab renders a three-second audition. Script can assemble a
    draft from recorded lines. Give each missing line its own treatment.
-3. Pick a storyboard card to see its scenes, titles and captions. On a narrower
-   window use the version numbers above the current card. **Earlier** and
+3. Pick a storyboard row to see its scenes, titles and captions. On a narrower
+   window use the version numbers above the current storyboard. **Earlier** and
    **Later** move a scene. **Reset version** removes that cut's pending edits.
    **Approve and preview** saves the storyboards and begins rendering. The
    first cut is playable while others finish.
@@ -67,7 +75,9 @@ device. Enabled editors warm in the background and keep their own documents insi
 5. **Mix and match** copies the opening beat, middle beats and ending beat from
    the versions you select. The middle supplies the music bed. Undo also works
    for a mix. **Pick** and **Reject** adjust the local My style profile.
-6. Export defaults to the complete pack in the desktop app. **Save as template**
+6. Export defaults to the complete pack in the desktop app. The framing guide
+   applies the first shot's camera transform to its source thumbnail. Play
+   the finished movies to check the actual composite, titles and captions. **Save as template**
    keeps the structure, pacing, caption and brand choices. **Save series kit**
    locks the series look. Reuse them from **My templates** in another brief.
    A new script, changed source or interrupted planning pass requires fresh

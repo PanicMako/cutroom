@@ -563,7 +563,7 @@ impl Studio {
                     {
                         let (rect, _) =
                             ui.allocate_exact_size(egui::vec2(132., 74.), egui::Sense::hover());
-                        ui_kit::image(ui, tex, rect, 12);
+                        ui_kit::image(ui, tex, rect, 2);
                     }
                     if ui_kit::choice(ui, t, &title, i == selected) {
                         self.dialog = None;

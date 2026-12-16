@@ -22,7 +22,7 @@ use ui_kit::{PERSONAS, Palette};
 
 // A fast press and release can arrive in the same frame. Read the modifier
 // snapshot on the press, including Shift for redo, even if all keys are up now.
-fn shortcut(ctx: &Context, key: Key, shift: bool) -> bool {
+pub(crate) fn shortcut(ctx: &Context, key: Key, shift: bool) -> bool {
     ctx.input(|input| {
         input.events.iter().any(|event| {
             matches!(
@@ -128,6 +128,7 @@ pub enum Dialog {
     Mix,
     History,
     Appearance,
+    Shortcuts,
     Speech,
     Projects,
     Agents,
@@ -143,6 +144,7 @@ pub struct Studio {
     pub store: crate::modules::Store,
     pub t: Palette,
     pub preferences: crate::appearance::Preferences,
+    pub docks: crate::panels::Docks,
     pub toolbar: Option<ui_kit::Toolbar>,
     pub workflow: Option<ui_kit::Workflow>,
     pub pro: bool,
@@ -150,6 +152,7 @@ pub struct Studio {
     pub persona: usize,
     pub step: usize,
     pub dialog: Option<Dialog>,
+    pub previous_focus: Option<Option<egui::Id>>,
     pub live: bool,
     pub available: Vec<usize>,
     pub project: Option<Project>,
@@ -207,7 +210,7 @@ impl Studio {
             ctx: ctx.clone(),
             tx,
         };
-        let (mut preferences, t, layout) =
+        let (mut preferences, t, layout, docks) =
             crate::appearance::Preferences::open(bus.clone(), args.light);
         t.apply(ctx);
         if let Some(path) = args.output {
@@ -240,10 +243,12 @@ impl Studio {
             toolbar: None,
             workflow: None,
             pro: args.pro || layout.pro,
-            side: !layout.panel_hidden,
+            side: docks.0[0].visible(crate::panels::Tab::Agent),
+            docks,
             persona: 0,
             step: 0,
             dialog: None,
+            previous_focus: None,
             live: false,
             available: vec![0],
             store: Default::default(),
@@ -504,6 +509,7 @@ impl Studio {
             self.player.suspend();
         }
         self.persona = persona;
+        self.side = self.dock().visible(crate::panels::Tab::Agent);
         self.dialog = None;
         if persona != 0 && !self.editors.on_demand && !self.workspace.has_draft(self.selected) {
             self.editors.full = Some(persona);
@@ -819,7 +825,7 @@ impl Studio {
             }
             Message::Agent(event) => self.agent_event(event),
             Message::Approve(text, tx) => {
-                self.side = true;
+                self.show_tab(crate::panels::Tab::Agent);
                 self.dialog = None;
                 self.approval = Some((text, tx));
             }
@@ -995,31 +1001,16 @@ impl Studio {
         if self.dialog.is_some() {
             return;
         }
+        if self.command_shortcuts(ctx) {
+            return;
+        }
         if self.busy.is_none() && shortcut(ctx, Key::O, false) {
             self.dialog = Some(Dialog::Projects);
             return;
         }
         let redo = shortcut(ctx, Key::Z, true);
-        if self.uses_player()
-            && self.approved
-            && !self.revised_brief()
-            && !self.workspace.has_draft(self.selected)
-            && self.dialog.is_none()
-            && !ctx.egui_wants_keyboard_input()
-            && (redo || shortcut(ctx, Key::Z, false))
-            && self.review.revisions.get(self.selected).is_some_and(|r| {
-                if redo {
-                    r.redo.is_some()
-                } else {
-                    !r.changes.is_empty()
-                }
-            })
-        {
-            self.review_edit(crate::review::Edit::Restore(if redo {
-                planner::review::Direction::Redo
-            } else {
-                planner::review::Direction::Undo
-            }));
+        if !ctx.egui_wants_keyboard_input() && (redo || shortcut(ctx, Key::Z, false)) {
+            self.restore_edit(redo);
         }
         let keys = [
             Key::Num1,

@@ -75,3 +75,7 @@ package-offline *options: fixtures
 
 workspace-check: fixtures
     cargo run -p xtask -- workspace-check
+
+# Requires the patched desktop editors, an active desktop and Pillow.
+design-check: fixtures
+    python3 scripts/review-ui.py

@@ -16,9 +16,7 @@ fn labels_fit_the_shortcut_range_and_are_unique() {
     assert_eq!(STEPS.last(), Some(&"Export"));
 }
 
-mod empty;
 mod glyph;
-pub use empty::tool_art;
 mod theme;
 mod toolbar;
 mod widgets;
@@ -31,6 +29,7 @@ pub use workflow::*;
 pub use toolbar::*;
 
 /// Rasterized from the configured SVG at build time, shared by installers and the window.
+pub const DEMO_STRIP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/launch-strip.rgba"));
 pub const APP_ICON: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/app-icon.png"));
 pub const WINDOW_ICON: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/window-icon.png"));
 

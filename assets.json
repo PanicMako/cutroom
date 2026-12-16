@@ -26,5 +26,21 @@
     "files": "docs/screenshots/review/references/affinity-*.webp",
     "source": "docs/DESIGN.md#primary-references",
     "license": "Copyright of the respective owners. Reduced excerpts for interface review only. Excluded from application assets."
+  },
+  "launch_strip": {
+    "files": "assets/launch-strip.png",
+    "source": "Cutroom original generated launch-demo footage, 0.35 s frames from intro, calendar, focus, sunrise, orbit (crates/xtask/src/fixtures/art.rs). No audio.",
+    "license": "CC0-1.0"
+  },
+  "devanagari": {
+    "name": "Noto Sans Devanagari",
+    "version": "2.007",
+    "source": "https://github.com/google/fonts/tree/main/ofl/notosansdevanagari",
+    "sha256": "14ec4af41f27482216d1c2229f417ff9b1425e1babb014e57d1d40d03229853e",
+    "files": "assets/fonts/NotoSansDevanagari.ttf",
+    "license": "OFL-1.1",
+    "notices": [
+      "assets/fonts/Noto-OFL.txt"
+    ]
   }
 }

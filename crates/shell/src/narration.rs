@@ -33,7 +33,7 @@ impl Studio {
         let seconds = plan.duration();
         let version = plan.id.to_uppercase();
         if let Some(path) = self.narration.finished.clone() {
-            ui.label(heading("Your edition is ready", 19., t.text));
+            ui.label(heading("Your edition is ready", 16., t.text));
             ui.label(label(
                 "The original movie and dialogue are still available.",
                 14.,
@@ -75,7 +75,7 @@ impl Studio {
             t.muted,
         ));
         ui.add_space(5.);
-        card(t, 16).show(ui, |ui| {
+        card(t, 12).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 if button(
