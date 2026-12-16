@@ -31,6 +31,8 @@ The host worker sends a numbered turn containing bounds and input. The guest pai
 
 Both devices must support the chosen exchange on the same GPU. A missing feature, unsupported driver, wrong sender, stale picture or oversize allocation fails closed. There is no pixel streaming over the control connection. The shared-surface channel never sends an editor command. All application intents go through [craft-adapter](../crates/craft-adapter/) and the CLI, MCP bridge or authenticated public control endpoint.
 
+Vulkan submits two command buffers together. The first uses wgpu to initialize the attachment and transition the image. The second records the native transfer and ownership barriers. wgpu 30 rejects mixing both encoding APIs on a single encoder. The queue submission must stay atomic because the shell can sample an existing texture on the same queue.
+
 ## Input, sheets and focus
 
 - Mouse, captured drags, precision scrolling, zoom, rotation, touch, modifiers, keyboard, IME composition, clipboard and file drops are routed against the last presented pane. Keep the shell's persona and settings shortcuts. While a host popup, file sheet or modal owns input, it takes priority over the guest. Route cursor shapes, copy and paste requests, and IME rectangles back to the host.
@@ -49,6 +51,7 @@ Live preview sends the selected storyboard to a clean blank Video project throug
 
 ## Acceptance evidence
 
+- `cargo test --locked -p cutroom-pane --lib -- --nocapture` includes two independent processes and devices. It compares a distinct RGBA pattern on every frame across three odd widths, rejects replay and missing resize handles, and checks the retained host textures after the guest exits. On Linux the test prints the chosen external-memory type. Use `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` with the validation layers installed for additional diagnostics. A Mesa software adapter can advertise the DMA-BUF extension while only offering opaque descriptors to the current process.
 - `just editor-probes` generates temporary documents, exercises all six MCP bridges, checks hide, show, resize and actual texture pixels, and tests the guest close handler. Animation's control endpoint has no screenshot operation, so inspect its imported texture directly.
 - `cargo xtask single-window-check` launches a real native shell with private data. A separate observer enumerates CGWindowList and NSRunningApplication on macOS, EnumWindows and native window styles on Windows, or X11 EWMH client lists or a Wayland compositor tree on Linux. X11 needs an EWMH manager such as Openbox. Native Wayland enumeration requires Sway or Hyprland. Unsupported compositors fail the check. The renderer itself does not depend on those inspection tools.
 - Each checkpoint requires a stable host window, six distinct editor processes and zero editor windows or Dock/taskbar entries. The harness exercises project reopening, all personas, a pointer tool selection followed by a keyboard change, resize, crash and recovery. The Mac test also opens and cancels Video's file sheet and checks its AppKit parent. Switch time runs from the incoming shortcut to GPU screenshot completion. This does not measure display scanout.

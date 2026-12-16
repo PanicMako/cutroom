@@ -57,7 +57,7 @@ If in-place installation is unavailable, open the verified download folder and f
 
 ## Storage and trust
 
-- [The lock](../modules/index.toml) pins each repository, stable tag, immutable commit and CLI archive digest. Each archive's `module.toml` lists its origin, semantic version, shell API range, embedding tiers, intents and icon. The suffix `+cutroom.3` identifies the in-pane integration revision.
+- [The lock](../modules/index.toml) pins each repository, stable tag, immutable commit and CLI archive digest. Each archive's `module.toml` lists its origin, semantic version, shell API range, embedding tiers, intents and icon. The suffix `+cutroom.4` identifies the integration revision with the Vulkan first-frame fix.
 - A minisign signature authenticates `index.json`. The index lists each target's URL, length and SHA-256. Installation checks the metadata inside the archive, paths, executable architecture, API compatibility, licenses, attribution and the command catalog. See [catalog validation](../crates/module-manager/src/catalog.rs).
 - The compiled public key comes from `CUTROOM_INDEX_PUBLIC_KEY` or the checked-in development key. A runtime `CUTROOM_INDEX_URL` overrides only the address. HTTPS and absolute local file URLs are supported. HTTP is limited to numeric loopback addresses for testing. The highest authenticated revision persists per publisher after removal or a mirror change.
 - The historical development catalog in `modules` describes an earlier macOS arm64 release. Its signing key was discarded. Older desktop builds without tier 3 cannot be installed. Use [the build guide](CI.md#standalone-builds) for a current signed local catalog.

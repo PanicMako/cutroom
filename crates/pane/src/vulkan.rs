@@ -348,6 +348,11 @@ impl Import {
                 },
             }),
         );
+        // wgpu 30 forbids mixing native commands and tracked commands on
+        // one encoder. Submit both buffers together so no other queue user
+        // can sample the image between its transition and the Vulkan copy.
+        let transition = encoder.finish();
+        let mut transfer = gpu.device.create_command_encoder(&Default::default());
         // SAFETY: wgpu records the image transition and retains the texture.
         // The external buffer is exclusively owned during this turn. All
         // recorded commands finish before returning its ownership to the peer.
@@ -356,7 +361,7 @@ impl Import {
                 .as_hal::<Vulkan>()
                 .context("Missing Vulkan image.")?
                 .raw_handle();
-            encoder.as_hal_mut::<Vulkan, _, _>(|raw| -> Result<()> {
+            transfer.as_hal_mut::<Vulkan, _, _>(|raw| -> Result<()> {
                 let cmd = raw.context("Missing Vulkan encoder.")?.raw_handle();
                 let access = if publish {
                     vk::AccessFlags::TRANSFER_WRITE
@@ -426,7 +431,7 @@ impl Import {
                 Ok(())
             })?;
         }
-        gpu.wait(gpu.queue.submit([encoder.finish()]))
+        gpu.wait(gpu.queue.submit([transition, transfer.finish()]))
     }
     pub fn copy_to(&self, gpu: &Gpu, local: &Texture) -> Result<()> {
         self.copy(gpu, local, false)

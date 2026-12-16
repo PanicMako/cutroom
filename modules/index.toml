@@ -1,7 +1,7 @@
 # Verified stable release tags. A change of commit requires an adapter contract run.
 shell_api = "0.1.0"
 # Advance this when an integration patch or payload changes at the same pin.
-bundle_revision = 3
+bundle_revision = 4
 
 [modules.video]
 repo = "storytold/filmcraft"

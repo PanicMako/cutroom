@@ -81,6 +81,9 @@ impl Broker {
     }
 
     fn handle(&self, mut stream: TcpStream, nonce: &str, wake: &dyn Fn()) -> Result<()> {
+        // On Darwin accept inherits O_NONBLOCK. Read the entire sheet
+        // request with a deadline even when it arrives in several packets.
+        stream.set_nonblocking(false)?;
         stream.set_read_timeout(Some(Duration::from_secs(2)))?;
         stream.set_write_timeout(Some(Duration::from_secs(2)))?;
         let (key, request): (String, Request) =
@@ -109,6 +112,34 @@ impl Broker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_sheet_request_can_arrive_in_separate_packets() -> Result<()> {
+        use std::io::Write;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let mut client = TcpStream::connect(listener.local_addr()?)?;
+        client.set_read_timeout(Some(Duration::from_secs(3)))?;
+        let (peer, _) = listener.accept()?;
+        // Darwin inherits the listening socket's status on accept.
+        peer.set_nonblocking(true)?;
+        let mut bytes = vec![];
+        send(&mut bytes, &("key", Request::default()))?;
+        client.write_all(&bytes[..3])?;
+        let worker = thread::spawn(move || {
+            let broker = Broker::default();
+            broker.handle(peer, "key", &|| {
+                broker.take().unwrap().respond(vec!["clip.mov".into()]);
+            })
+        });
+        thread::sleep(Duration::from_millis(50));
+        client.write_all(&bytes[3..])?;
+        worker.join().unwrap()?;
+        assert_eq!(
+            read::<Vec<PathBuf>>(&mut BufReader::new(client))?,
+            [PathBuf::from("clip.mov")]
+        );
+        Ok(())
+    }
+
     #[test]
     fn only_authenticated_sheets_get_a_reply_and_shutdown_cancels() -> Result<()> {
         let broker = Arc::new(Broker::default());

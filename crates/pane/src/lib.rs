@@ -22,6 +22,9 @@ mod native;
 #[path = "dx12.rs"]
 mod native;
 
+#[cfg(test)]
+mod process_test;
+
 pub mod dialog;
 #[cfg(feature = "guest")]
 pub mod guest;
