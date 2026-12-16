@@ -21,6 +21,23 @@ STEPS = ("summary", "get_brief", "get_plan", "validate_plan", "write_plan", "get
 FINISH = "Saved the lower third."
 
 
+def validation_result(provider, body, turn):
+    """Locate the actual validate_plan result even if later messages are appended."""
+    if provider == "claude":
+        for message in reversed(body["messages"]):
+            if message.get("role") != "user":
+                continue
+            for part in message.get("content", []):
+                if (isinstance(part, dict) and part.get("type") == "tool_result"
+                        and part.get("tool_use_id") == f"toolu_{turn}" and not part.get("is_error")):
+                    return part
+    else:
+        for item in reversed(body["input"]):
+            if item.get("type") == "function_call_output" and item.get("call_id") == f"call_{turn}":
+                return item
+    raise ValueError("Missing response to validate_plan")
+
+
 def tool_args(name, previous):
     if name == "get_plan":
         return {"id": "v1"}
@@ -90,16 +107,17 @@ def reply(provider, body, turn):
     if 0 <= turn < len(STEPS):
         name = STEPS[turn]
         service = "index" if name == "summary" else "project"
+        previous = validation_result(provider, body, turn - 1) if name == "write_plan" else None
         if provider == "claude":
             tool = f"mcp__cutroom-{service}__{name}"
             if tool not in tools:
                 raise ValueError("Missing Claude tool")
-            step = tool, tool_args(name, body["messages"][-1])
+            step = tool, tool_args(name, previous)
         else:
             namespace = f"mcp__cutroom_{service}"
             if name not in {t["name"] for t in tools[namespace]["tools"]}:
                 raise ValueError("Missing Codex tool")
-            step = namespace, name, tool_args(name, body["input"][-1])
+            step = namespace, name, tool_args(name, previous)
     events = claude_events if provider == "claude" else codex_events
     parts = []
     for n, (event, fields) in enumerate(events(body["model"], turn, step)):

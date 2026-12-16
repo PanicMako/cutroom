@@ -2,7 +2,7 @@
 import json
 import unittest
 
-from check_acp_transport import STEPS, reply, tool_args
+from check_acp_transport import STEPS, reply, tool_args, validation_result
 
 
 class AdapterResponses(unittest.TestCase):
@@ -26,8 +26,18 @@ class AdapterResponses(unittest.TestCase):
                 namespace = f"mcp__cutroom_{service}"
                 tools = ([{"name": tool}] if provider == "claude"
                          else [{"name": namespace, "tools": [{"name": name}]}])
-                previous = [{"text": json.dumps({"validation_id": "example"})}]
-                request = dict(model="test", tools=tools, input=previous, messages=previous)
+                result = json.dumps({"validation_id": "example"})
+                unrelated = json.dumps({"validation_id": "unrelated"})
+                messages = [
+                    {"role": "user", "content": [{"type": "tool_result", "tool_use_id": f"toolu_{turn - 1}",
+                                                  "content": result}]},
+                    {"role": "system", "content": unrelated},
+                ]
+                items = [
+                    {"type": "function_call_output", "call_id": f"call_{turn - 1}", "output": result},
+                    {"type": "function_call_output", "call_id": "call_other", "output": unrelated},
+                ]
+                request = dict(model="test", tools=tools, input=items, messages=messages)
                 advance, stream = reply(provider, request, turn)
                 self.assertTrue(advance)
                 events = [json.loads(line[6:]) for line in stream.splitlines() if line.startswith(b"data: ")]
@@ -40,3 +50,12 @@ class AdapterResponses(unittest.TestCase):
                     args = events[2]["delta"]
                 if name == "write_plan":
                     self.assertEqual(json.loads(args), {"validation_id": "example"})
+
+    def test_validate_result_must_belong_to_the_expected_call(self):
+        body = {"messages": [{"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_3", "is_error": True},
+            {"type": "tool_result", "tool_use_id": "toolu_7"},
+        ]}], "input": [{"type": "function_call_output", "call_id": "call_7"}]}
+        for provider in ("claude", "codex"):
+            with self.assertRaises(ValueError):
+                validation_result(provider, body, 3)

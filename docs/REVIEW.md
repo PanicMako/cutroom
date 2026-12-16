@@ -24,6 +24,7 @@ The original audit found separate floating editors, five pastel finishes, agent-
 | `out/e2e-real/launch-demo-5.cutroom/history.jsonl` and `out/redesign/authored-real4.log` | Five Codex-authored plans and the measured difference from the offline planner. Check `detail.planning` on the writes. The timed chat test is in `out/redesign/codex-chat1.log`. |
 | `out/redesign/finder-acp.log` and `out/redesign/registry-acceptance1.log` | Both real adapters negotiated ACP v1 and listed tools. Only Codex had a usable login. The earlier Claude M7 run predates direct plan authorship. |
 | `out/redesign/r4-acp-gate1.log` and `out/redesign/acp-transport-registry-r4a.log` | Installed and freshly downloaded adapters read the cut, validated the change, requested one edit approval and wrote a lower third from 4.00 to 4.50 seconds. The provider responses came from a local fixture. |
+| `out/redesign/r4-matching-tools1.log` and `out/redesign/r4-batch-replay6.log` | Both adapters also replayed five existing plans through the packaged CLI. Each completed 17 tool calls, ten movie checks and three layered covers. This proves transport and rendering with simulated replies. Only the earlier live Codex session proves original model choices. |
 | `out/redesign/weekly-matrix1.log` and `out/redesign/dmg-rollback-final1.log` | Six native editor builds and temporary signed installs on this host, plus upgrade and rollback with the actual small DMG. The other five runner environments and public publication remain unverified. |
 
 ## Checks that matter most
