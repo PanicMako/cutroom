@@ -1,0 +1,30 @@
+{
+  "icons": {
+    "name": "Lucide",
+    "version": "0.468.0",
+    "source": "https://registry.npmjs.org/lucide-static/-/lucide-static-0.468.0.tgz",
+    "archive_sha256": "d87c47325f0b2ac3ad2d6f056889da32b8f1216eafe4ed6534bc02786effe8cc",
+    "files": "assets/icons/*.svg",
+    "license": "ISC AND MIT",
+    "attribution": "Lucide Contributors, with portions from Feather by Cole Bemis",
+    "notices": [
+      "assets/icons/LICENSE",
+      "assets/icons/LICENSE-Feather"
+    ]
+  },
+  "fonts": {
+    "name": "Inter",
+    "version": "4.1",
+    "source": "https://github.com/rsms/inter/tree/v4.1",
+    "files": "assets/fonts/Interface-*.ttf",
+    "license": "OFL-1.1",
+    "notices": [
+      "assets/fonts/OFL.txt"
+    ]
+  },
+  "documentation": {
+    "files": "docs/screenshots/review/references/affinity-*.webp",
+    "source": "docs/DESIGN.md#primary-references",
+    "license": "Copyright of the respective owners. Reduced excerpts for interface review only. Excluded from application assets."
+  }
+}

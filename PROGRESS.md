@@ -214,3 +214,14 @@ The default tools draw inside the native egui and wgpu window. Background indexi
 8. Improve tracking for multiple subjects, pointer changes, scrolling and desktop clutter. Let users correct tracking points visually.
 9. Expand real-agent compatibility checks and show when an agent's rationale differs from the validated plan.
 10. Evaluate upstream-supported shared surfaces for Wayland and the other desktops, including input, dialogs and safe shutdown.
+
+## Single-window redesign
+
+The preceding M0–M12 table describes the earlier build. Its floating dock, five finishes and agent-directed rule plans do not count towards the new acceptance checks. The following entries track the redesign separately.
+
+### Phase 1 · Research and design · passed locally
+
+- Read the specification, hard rules, earlier plan, product, architecture, embedding and final-status notes. Searched the web, reviewed the Designer, Photo and Publisher 2 visual references, the October 2025 launch and unified product materials, Affinity lessons, independent criticism, Resolve pages and the Final Cut interface. [DESIGN.md](docs/DESIGN.md) records 30 source links, the measurement notes, tokens, inventory, wireframes, screen migration and review procedure. Research used published stills, lesson outlines and launch material. Video playback and exact Affinity animation timings are unverified.
+- `just patch-check && just editor-probes` passed on macOS arm64. All six desktop processes used disposable projects and profiles. Five returned GPU screenshots via the adapter. Animation has a different source layout and no control screenshot, so a local probe used `Endpoint::editor` with its documented `--screenshot … --open motion` startup option. See `out/redesign/reference-capture.log`, `out/redesign/reference/*.png` (five 1970 × 1290, one 3200 × 1878) and the [review excerpts](docs/screenshots/review/references/).
+- Phase 1 specifies deliverables without a named command. `python3 out/redesign/design-audit.py` passed. It checked local links, component and screen coverage, all six clean source checkouts and theme paths, nonblank captures, five Affinity excerpts, identical Lucide archive bytes for 71 icons, the 24-unit grid and both licence notices. `out/redesign/design-audit.log` records the six capture fingerprints. No application code changed.
+- **Conflicts and choices.** Rules 1 and 4 prevent repainting or removing a dependency’s own visible chrome to match the shell or hide a mark. Options were to edit the editor or leave it intact and keep all shell surfaces and product assets independent. Chose the latter. Review excerpts exclude third-party product marks where relevant. Rule 14 excludes downloading platform videos. Used the publisher’s stills and textual walkthroughs instead. The new specification supersedes the older tier 1 fallback. A standalone editor interface is never an acceptable substitute for an embedded workspace.
