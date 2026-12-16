@@ -29,6 +29,9 @@ acp-ui-check: fixtures
     cargo run -p xtask -- acp-check --native
 acp-registry-check cli="dist/Cutroom.app/Contents/MacOS/cutroom-cli":
     cargo xtask acp-registry-check {{quote(cli)}}
+acp-transport-check *options: fixtures
+    cargo build --locked --release -p mcp-hub
+    CUTROOM_PYTHON="{{python}}" cargo xtask acp-transport-check {{options}}
 real-chat-check agent="auto": fixtures
     cargo build --release -p mcp-hub
     cargo run -p xtask -- chat-check --real --agent {{quote(agent)}}

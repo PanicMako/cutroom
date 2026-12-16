@@ -6211,7 +6211,6 @@ name = "ui-kit"
 version = "0.1.0"
 dependencies = [
  "egui",
- "project",
  "resvg",
  "serde",
  "toml",

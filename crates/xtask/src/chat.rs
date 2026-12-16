@@ -10,6 +10,51 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+/// The regular test suite uses mock-agent. This opt-in protocol check uses
+/// real adapter executables, with a disposable home and no provider account.
+pub fn transport(registry: bool) -> Result<()> {
+    use anyhow::Context;
+    use std::{env, process::Command};
+    let scratch = tempfile::tempdir()?;
+    let registry = registry
+        .then(|| acp_client::Registry::load(scratch.path()))
+        .transpose()?;
+    let detected = if registry.is_none() {
+        acp_client::discover()?
+    } else {
+        Vec::new()
+    };
+    for id in ["codex", "claude"] {
+        let adapter = if let Some(catalog) = &registry {
+            let entry = catalog.entry(id).context("Missing registry adapter.")?;
+            println!("Testing {id} registry release {}", entry.version);
+            entry.install(scratch.path())?
+        } else {
+            detected
+                .iter()
+                .find(|d| d.id == id)
+                .and_then(|d| d.adapter.clone())
+                .with_context(|| format!("Install {id} or use --registry."))?
+        };
+        ensure!(
+            adapter.id == id && adapter.args.is_empty() && adapter.command.is_absolute(),
+            "Use the standard {id} adapter or run with --registry."
+        );
+        let python = env::var_os("CUTROOM_PYTHON").unwrap_or_else(|| "python3".into());
+        ensure!(
+            Command::new(python)
+                .arg(root().join("scripts/check_acp_transport.py"))
+                .arg(env::current_exe()?)
+                .arg(id)
+                .arg(adapter.command)
+                .status()?
+                .success(),
+            "The {id} adapter failed the local tool exercise."
+        );
+    }
+    Ok(())
+}
+
 pub fn connections(native: bool, tools: bool) -> Result<()> {
     let adapters = acp_client::discover()?;
     let mut checks = vec![];

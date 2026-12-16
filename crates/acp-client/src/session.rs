@@ -339,19 +339,49 @@ impl Process {
         }
     }
 }
-fn permission(params: &Value, servers: &[Server], notify: &mut impl FnMut(Event) -> bool) -> Value {
-    let call = &params["toolCall"];
-    let title = call["title"].as_str().unwrap_or("Agent action");
-    let kind = call["kind"].as_str().unwrap_or("other");
-    let tool = call["_meta"]["toolName"].as_str().unwrap_or(title);
-    let scoped = servers.iter().any(|s| {
-        tool.strip_prefix(&format!("mcp__{}__", s.name))
+/// The display title can be localized. Claude Code, for example, displays
+/// "cutroom-project: get_plan" and puts the actual MCP name in two fields.
+/// All supplied identities must agree. Older adapters only send a title.
+fn session_tool(call: &Value, servers: &[Server]) -> bool {
+    let meta = &call["_meta"];
+    let claude = &meta["claudeCode"];
+    let mut names = [
+        call.get("name"),
+        meta.get("toolName"),
+        claude.get("toolName"),
+    ]
+    .into_iter()
+    .flatten();
+    let Some(tool) = names.next().unwrap_or(&call["title"]).as_str() else {
+        return false;
+    };
+    if names.any(|v| v.as_str() != Some(tool)) {
+        return false;
+    }
+    servers.iter().any(|server| {
+        // A same-named server from the user's global or project config
+        // doesn't belong to Cutroom's dynamically attached tool set.
+        if let Some(origin) = claude.get("mcpServer")
+            && (origin["name"] != server.name || origin["source"] != "dynamic")
+        {
+            return false;
+        }
+        tool.strip_prefix(&format!("mcp__{}__", server.name))
             .is_some_and(|v| {
                 !v.is_empty()
                     && v.chars()
                         .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
             })
-    });
+    })
+}
+
+fn permission(params: &Value, servers: &[Server], notify: &mut impl FnMut(Event) -> bool) -> Value {
+    let call = &params["toolCall"];
+    let title = call["title"].as_str().unwrap_or("Agent action");
+    let kind = call["kind"].as_str().unwrap_or("other");
+    // Allowing one MCP invocation never bypasses its server-side grant
+    // or the host's separate approval for a mutation.
+    let scoped = session_tool(call, servers);
     let allowed = scoped && !matches!(kind, "delete" | "execute" | "move")
         || notify(Event::Permission {
             title: title.into(),
@@ -494,6 +524,46 @@ mod tests {
             assert!(problem.0.contains(phrase));
             assert!(!problem.0.contains("private details"));
         }
+    }
+
+    #[test]
+    fn claude_permissions_bind_the_structured_tool_to_the_dynamic_session_server() {
+        let servers = vec![Server::stdio("cutroom-project", "/mcp".into(), vec![])];
+        let tool = "mcp__cutroom-project__get_plan";
+        let call = json!({
+            "name":tool, "kind":"other", "title":"cutroom-project: get_plan",
+            "_meta":{"claudeCode":{"toolName":tool,
+                "mcpServer":{"name":"cutroom-project","source":"dynamic"}}}
+        });
+        let check = |call: Value| {
+            let request = json!({"toolCall":call, "options":[
+                {"optionId":"no","kind":"reject_once"},
+                {"optionId":"yes","kind":"allow_once"},
+                {"optionId":"always","kind":"allow_always"}
+            ]});
+            permission(&request, &servers, &mut |_| false)["optionId"].clone()
+        };
+        assert_eq!(check(call.clone()), "yes");
+        assert_eq!(check(json!({"name":tool})), "yes");
+        assert_eq!(
+            check(json!({"_meta":{"claudeCode":{"toolName":tool}}})),
+            "yes"
+        );
+        assert_eq!(check(json!({"_meta":{"toolName":tool}})), "yes");
+        for (path, value) in [
+            ("/name", "Bash"),
+            ("/kind", "execute"),
+            ("/_meta/claudeCode/toolName", "mcp__video__video.move"),
+            ("/_meta/claudeCode/mcpServer/name", "elsewhere"),
+            ("/_meta/claudeCode/mcpServer/source", "project"),
+        ] {
+            let mut invalid = call.clone();
+            *invalid.pointer_mut(path).unwrap() = json!(value);
+            assert_eq!(check(invalid), "no");
+        }
+        assert_eq!(check(json!({"title":tool,"name":null})), "no");
+        assert_eq!(check(json!({"title":tool,"name":"Bash"})), "no");
+        assert_eq!(check(json!({"title":"cutroom-project: get_plan"})), "no");
     }
 
     #[test]

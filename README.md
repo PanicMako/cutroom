@@ -122,6 +122,8 @@ target/release/cutroom-cli run --in /path/to/shoot --out /path/to/edits --agent 
 | `just e2e-real-agent` | Explicit external ACP session, which may incur provider charges |
 | `just acp-check` and `just acp-ui-check` | Test both Codex and Claude connections and native picker results without a model prompt |
 | `just acp-tools-check` | Verify that both real adapters discover all nine editing services without sending a model prompt |
+| `just acp-registry-check` | Install both adapters in a disposable profile and check them with the packaged CLI |
+| `just acp-transport-check` | Exercise a complete edit through Codex and Claude with local test responses. Add `--registry` for fresh adapters |
 | `just real-chat-check codex` or `just real-chat-check claude` | Verify one approved, timed edit using that provider. May incur charges |
 
 The checks requiring all editors use the complete development setup above. See [Progress](PROGRESS.md) for measured results, platform coverage and known gaps. [Architecture](docs/ARCHITECTURE.md) maps the crates. [Branding](branding.toml) controls the display name, colors and icon. The app credits its editor dependencies in About and retains their licenses and attribution in each bundle.

@@ -81,6 +81,12 @@ enum Task {
     AcpRegistryCheck {
         cli: PathBuf,
     },
+    /// Test both installed adapters with synthetic responses on loopback.
+    AcpTransportCheck {
+        /// Install current registry adapters into a disposable directory.
+        #[arg(long)]
+        registry: bool,
+    },
     UiSmoke,
     /// Re-read screenshots and metadata from a completed UI run.
     CheckUiCaptures {
@@ -152,6 +158,7 @@ fn main() -> anyhow::Result<()> {
         Task::EditCheck => edits::check(),
         Task::ChatCheck { real, agent } => chat::check(real, agent.as_deref()),
         Task::AcpCheck { native, tools } => chat::connections(native, tools),
+        Task::AcpTransportCheck { registry } => chat::transport(registry),
         Task::AcpRegistryCheck { cli } => installed::registry_check(&cli),
         Task::UiSmoke => ui::smoke(),
         Task::CheckUiCaptures { dir } => ui::check(&dir.canonicalize()?),
