@@ -104,6 +104,7 @@ pub enum Message {
     Inventory(crate::modules::Inventory),
     Picked(Picker, Vec<PathBuf>),
     Agents(Vec<Detected>),
+    AgentChecked(Detected, Option<acp_client::Connection>),
     Catalog(Vec<Entry>),
     Installed(Agent),
     Loaded(Box<Loaded>),
@@ -111,6 +112,9 @@ pub enum Message {
     Search(String, Vec<Hit>),
     Style(Box<StyleCard>),
     Agent(Event),
+    ChatTool(String, Option<bool>),
+    ChatFinished,
+    ChatReview(Box<(project::Settings, Brief, crate::review::Update)>),
     Approve(String, Sender<bool>),
     Storyboards(Vec<EditPlan>),
     BoardSaved(usize),
@@ -143,6 +147,10 @@ impl Bus {
             if let Err(error) = job(&bus) {
                 if cfg!(debug_assertions) && std::env::var_os("CUTROOM_DIAGNOSTICS").is_some() {
                     eprintln!("{what} {error:#}");
+                }
+                if let Some(problem) = error.downcast_ref::<acp_client::AgentProblem>() {
+                    bus.send(Message::Error(problem.to_string()));
+                    return;
                 }
                 let guidance = if error.is::<SpeechUnavailable>() {
                     "Local transcription stopped. Connect once to download the model or choose Subtitles only before importing a new edit."
@@ -516,47 +524,59 @@ impl EditTask {
     }
     pub fn run_agent(&self, bus: &Bus, action: Action) -> Result<()> {
         let p = &self.project;
-        let agent = if self.agent == "mock" {
-            Agent::new(
-                "mock",
-                "Scripted agent",
-                mcp_hub::sibling("mock-agent")?,
-                vec![],
-            )
-        } else {
-            acp_client::resolve(&self.agent)?
-        };
+        let agent = resolve_agent(&self.agent)?;
         let request = SessionRequest {
             project: p,
             agent: &agent,
             binary: &mcp_hub::sibling("cutroom-mcp")?,
             action,
         };
-        mcp_hub::run_with_editors(
+        mcp_hub::run_scoped(
             &self.manager,
             request,
             &self.editors,
             Some(self.queue.clone()),
+            Some(bus.approvals(&self.manager)),
             |event| {
-                if let Event::Permission { title, .. } = &event {
-                    let (tx, rx) = mpsc::channel();
-                    bus.send(Message::Approve(title.clone(), tx));
-                    let start = Instant::now();
-                    while !self.manager.stop.cancelled()
-                        && start.elapsed() < Duration::from_secs(300)
-                    {
-                        match rx.recv_timeout(Duration::from_millis(100)) {
-                            Ok(decision) => return decision,
-                            Err(mpsc::RecvTimeoutError::Disconnected) => return false,
-                            Err(_) => {}
-                        }
-                    }
-                } else {
-                    bus.send(Message::Agent(event));
-                }
+                // Reject ACP requests for direct file, terminal or external
+                // actions. A scoped edit has its own approval inside the hub.
+                bus.send(Message::Agent(event));
                 false
             },
         )?;
         Ok(())
+    }
+}
+
+pub fn resolve_agent(id: &str) -> Result<Agent> {
+    #[cfg(feature = "gpu-tests")]
+    if id == "mock" {
+        return Ok(Agent::new(
+            "mock",
+            "Scripted agent",
+            mcp_hub::sibling("mock-agent")?,
+            vec![],
+        ));
+    }
+    acp_client::resolve(id)
+}
+
+impl Bus {
+    pub fn approvals(&self, manager: &Manager) -> mcp_hub::Approval {
+        let bus = self.clone();
+        let stop = manager.stop.clone();
+        std::sync::Arc::new(move |title| {
+            let (tx, rx) = mpsc::channel();
+            bus.send(Message::Approve(title, tx));
+            let start = Instant::now();
+            while !stop.cancelled() && start.elapsed() < Duration::from_secs(300) {
+                match rx.recv_timeout(Duration::from_millis(100)) {
+                    Ok(decision) => return decision,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+                    Err(_) => {}
+                }
+            }
+            false
+        })
     }
 }

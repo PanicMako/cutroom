@@ -99,6 +99,7 @@ fn quick_shortcuts_remember_the_modifiers_at_key_down() {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Busy {
+    Chat,
     Editor,
     Hook,
     Review,
@@ -183,9 +184,11 @@ pub struct Studio {
     pub paused: bool,
     pub approval: Option<(String, Sender<bool>)>,
     pub agents: Vec<Detected>,
+    pub agent_checks: HashMap<String, crate::chat::AdapterStatus>,
     pub catalog: Vec<Entry>,
     pub agent: String,
     pub agent_query: String,
+    pub chat: crate::chat::Conversation,
     pub query: String,
     pub find_take: bool,
     pub matches: Vec<Hit>,
@@ -219,6 +222,8 @@ impl Studio {
             preferences.destination = crate::projects::Destination::Automatic(Some(path));
         }
         let checking = args.embed_check.is_some() || args.single_window_check.is_some();
+        let scripted = cfg!(feature = "gpu-tests")
+            && (args.smoke.is_some() || args.tools_check.is_some() || checking);
         let smoke = args
             .single_window_check
             .map(Smoke::single_window)
@@ -229,7 +234,14 @@ impl Studio {
                     .map(|dir| Smoke::defaults(dir, args.path.is_some()))
             })
             .or_else(|| args.smoke.map(Smoke::new));
-        let agent = if smoke.is_some() { "mock" } else { "rules" }.into();
+        let agent = if scripted {
+            "mock"
+        } else if preferences.agent == "rules" {
+            "rules"
+        } else {
+            "auto"
+        }
+        .into();
         let mut studio = Self {
             sheets: Default::default(),
             editors: crate::editors::Editors::new(
@@ -280,9 +292,11 @@ impl Studio {
             paused: false,
             approval: None,
             agents: vec![],
+            agent_checks: HashMap::new(),
             catalog: vec![],
             agent,
             agent_query: String::new(),
+            chat: Default::default(),
             query: String::new(),
             find_take: false,
             matches: vec![],
@@ -304,7 +318,7 @@ impl Studio {
             |bus| bus.inventory(None, None),
         );
         studio.bus.do_work(
-            "Agent discovery is unavailable. Use the local editor or refresh the agent list.",
+            "Agent discovery is unavailable. Choose Offline auto-edit or refresh the agent list.",
             |bus| {
                 bus.send(Message::Agents(acp_client::discover()?));
                 Ok(())
@@ -317,8 +331,10 @@ impl Studio {
     }
     pub fn agent_name(&self) -> &str {
         match self.agent.as_str() {
+            #[cfg(feature = "gpu-tests")]
             "mock" => "Scripted agent",
-            "rules" => "Local editor",
+            "rules" => crate::chat::OFFLINE,
+            "auto" => "Set up agent",
             id => self
                 .agents
                 .iter()
@@ -333,6 +349,7 @@ impl Studio {
         }
         let text = text.into();
         if self.notes.last() != Some(&text) {
+            self.chat.note(&text);
             self.notes.push(text);
         }
     }
@@ -345,7 +362,9 @@ impl Studio {
         self.manager = Manager::default();
         let bus = self.bus.clone();
         self.queue = Queue::new(move |event| bus.send(Message::Progress(event)));
-        self.note(text);
+        if job != Busy::Chat {
+            self.note(text);
+        }
     }
     pub fn import(&mut self, paths: Vec<PathBuf>) {
         self.request_import(Import::Files(paths));
@@ -376,6 +395,7 @@ impl Studio {
         self.switch(0);
         self.step = 0;
         self.notes.clear();
+        self.chat = Default::default();
         self.start(Busy::Index, "Organizing footage");
         self.bus.import(
             request,
@@ -388,6 +408,10 @@ impl Studio {
     }
     pub fn submit(&mut self, action: Action) {
         if self.busy.is_some() {
+            return;
+        }
+        if !self.agent_ready() {
+            self.dialog = Some(Dialog::Agents);
             return;
         }
         // Approval saves storyboard edits itself. Other actions may replace
@@ -692,32 +716,26 @@ impl Studio {
                 self.note(format!("Saved comment {number}. Checking this shot."));
             }
             Message::Reviewed(update) => {
-                let time = self.player.time;
-                let second = self.player.second;
-                let compare = self.player.compare;
-                if self.plans != update.plans || !self.approved {
-                    self.player.reset();
-                    self.player.time = time;
-                    self.player.second = second;
-                    self.player.compare = compare;
-                    self.workspace.discard_changed(&update.plans);
-                }
+                self.apply_review(*update);
                 self.busy = None;
-                self.review = update.review;
-                self.approved = update.ready;
-                self.report = update.report;
-                self.plans = update.plans;
-                self.selected = self.selected.min(self.plans.len().saturating_sub(1));
-                if !update.summary.is_empty() {
-                    self.note(update.summary);
-                }
             }
-            Message::Agents(agents) => self.agents = agents,
-            Message::Catalog(entries) => self.catalog = entries,
+            Message::Agents(agents) => self.discovered(agents),
+            Message::AgentChecked(agent, info) => self.agent_checked(agent, info),
+            Message::Catalog(entries) => {
+                self.catalog = entries
+                    .into_iter()
+                    .filter(|a| !matches!(a.id.as_str(), "mock" | "mock-agent" | "auto" | "rules"))
+                    .collect()
+            }
             Message::Installed(agent) => {
-                self.agent = agent.id;
+                // Installation is independent of consent to send project text.
+                // Keep the picker open so the user can test and select the adapter.
+                self.catalog.clear();
+                self.agent_query.clear();
+                self.agent_checks.remove(&agent.id);
+                self.status =
+                    "Adapter installed. Check the connection and choose Select to use it.".into();
                 self.busy = None;
-                self.dialog = None;
                 self.bus.do_work("Refresh the local agent list.", |bus| {
                     bus.inventory(None, None)?;
                     bus.send(Message::Agents(acp_client::discover()?));
@@ -825,7 +843,38 @@ impl Studio {
                 self.note("Reference measured. Only style metrics will be used.");
             }
             Message::Agent(event) => self.agent_event(event),
+            Message::ChatTool(name, status) => self.chat.tool(&name, status),
+            Message::ChatReview(change) => {
+                let (settings, brief, update) = *change;
+                if let Some(project) = &mut self.project {
+                    project.settings = settings;
+                }
+                let changed = self.plans != update.plans;
+                self.brief = brief;
+                self.apply_review(update);
+                self.remember_brief();
+                if changed {
+                    self.board_changes = Default::default();
+                    self.ready.clear();
+                    self.step = 2;
+                    self.status = "Review the changed storyboard in Versions.".into();
+                }
+            }
+            Message::ChatFinished => {
+                self.busy = None;
+                self.paused = false;
+                self.approval = None;
+                self.chat.finish();
+                if self.manager.stop.cancelled() {
+                    self.status = "Stopped. Your saved edits are still here.".into();
+                    self.note("Request stopped.");
+                }
+            }
             Message::Approve(text, tx) => {
+                if self.manager.stop.cancelled() || self.busy.is_none() {
+                    let _ = tx.send(false);
+                    return;
+                }
                 self.show_tab(crate::panels::Tab::Agent);
                 self.dialog = None;
                 self.approval = Some((text, tx));
@@ -887,6 +936,7 @@ impl Studio {
             }
             Message::Info(text) => self.status = text,
             Message::Error(text) => {
+                self.chat.finish();
                 if self.busy == Some(Busy::Plan) {
                     self.approved = false;
                     self.plans.clear();
@@ -929,14 +979,36 @@ impl Studio {
             }
         }
     }
+    fn apply_review(&mut self, update: crate::review::Update) {
+        let time = self.player.time;
+        let second = self.player.second;
+        let compare = self.player.compare;
+        if self.plans != update.plans || !self.approved {
+            self.player.reset();
+            self.player.time = time;
+            self.player.second = second;
+            self.player.compare = compare;
+            self.workspace.discard_changed(&update.plans);
+        }
+        self.review = update.review;
+        self.approved = update.ready;
+        self.report = update.report;
+        self.plans = update.plans;
+        self.selected = self.selected.min(self.plans.len().saturating_sub(1));
+        if !update.summary.is_empty() {
+            self.note(update.summary);
+        }
+    }
     fn agent_event(&mut self, event: Event) {
+        if self.busy == Some(Busy::Chat) {
+            if let Event::Message(text) = event {
+                self.chat.stream(&text, true);
+            }
+            return;
+        }
         match event {
             Event::Connected(name) => self.note(format!("{name} connected")),
-            Event::Message(s) => {
-                if !s.trim().is_empty() {
-                    self.note(s.trim());
-                }
-            }
+            Event::Message(s) => self.chat.stream(&s, false),
             Event::Tool { title, status } if status == "in_progress" || status == "pending" => {
                 let (fraction, verb) = match title.rsplit('.').next().unwrap_or("") {
                     "summary" => (0.12, "Checking media"),

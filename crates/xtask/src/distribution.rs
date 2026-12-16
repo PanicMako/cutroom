@@ -141,7 +141,6 @@ pub fn stage(dest: &Path, catalog: Option<PathBuf>) -> Result<()> {
         "cutroom-brain",
         "cutroom-index",
         "cutroom-mcp",
-        "mock-agent",
     ] {
         fs::copy(ui::executable(name), bin.join(format!("{name}{suffix}")))
             .with_context(|| format!("Build the release workspace to include {name}."))?;

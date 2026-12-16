@@ -21,7 +21,7 @@ LABELS = {"first": "First launch", "reopen": "Reopen", "studio": "Studio and app
           "tools": "Quick tools", "session": "Session, recovery and document safety",
           "editors": "Full editor panes"}
 REQUIRED = {
-    "first": "first-run bundled bundled-motion saved-appearance demo-ready",
+    "first": "first-run first-agent offline-choice bundled bundled-motion saved-appearance demo-ready",
     "reopen": "reopen playback recent-projects recent-open recent-empty",
     "studio": """welcome studio compact compact-animation menu-file menu-edit menu-window
                  menu-help menu-view shortcuts about choose-agent project-dock split-docks
@@ -30,6 +30,8 @@ REQUIRED = {
                  video motion photo sound vector animation modules manage session-settings
                  agent-store updates verified-updates indexing footage selected-take sources
                  sound-settings brief script inferred brand styles hooks hook-preview versions
+                 chat-draft chat-approval chat-refused chat-multiline chat-pending chat-stopped
+                 chat-second chat-edited chat-undo chat-restored chat-cleared
                  compact-versions board-guard rendering review commented history mix export
                  exporting finished viewer-square viewer-tall viewer-wide viewer-post voice
                  consent draft edition save-template library locked needs disabled enabled""",
@@ -37,7 +39,7 @@ REQUIRED = {
                 cut-selection quick-trim quick-picture quick-levels quick-cover edit-guard
                 graphic-guard small-tools light-tools""",
     "editors": "checking studio video motion photo sound vector animation resized restart recovered",
-    "session": """host recovered unminimized documents transcript switch-guard quit-guard
+    "session": """host live-approval live-edited recovered unminimized documents transcript switch-guard quit-guard
                   close-session saved-session running-session quick-after-idle""",
 }
 MODALS = set("""Pending Checking Unsaved Revert Cuts Documents Sound Narration Exports Brand

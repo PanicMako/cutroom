@@ -135,6 +135,82 @@ impl Agent {
         result
     }
     fn script(&mut self, out: &mut impl Write, prompt: &str) -> Result<()> {
+        if let Some((_, request)) = prompt.rsplit_once("\nUser request ") {
+            let message: String = serde_json::from_str(request)?;
+            let project = "cutroom-project";
+            self.call(out, "cutroom-index", "summary", json!({}))?;
+            self.call(out, project, "get_brief", json!({}))?;
+            let context: Value = serde_json::from_str(
+                prompt
+                    .split_once("\nContext data ")
+                    .unwrap()
+                    .1
+                    .split_once("\nUser request ")
+                    .unwrap()
+                    .0,
+            )?;
+            if message.starts_with("At the playhead in the selected storyboard") {
+                let version = &context["selected"];
+                self.call(out, project, "get_plan", json!({"id":version}))?;
+                let result=self.call(out,project,"validate_plan",json!({
+                    "revision":{"id":version,"changes":[{"op":"add_graphic","at_s":context["playhead_s"],"duration_s":0.5,"text":"Deep focus","kind":"lower_third"}]}
+                }))?;
+                self.call(
+                    out,
+                    project,
+                    "write_plan",
+                    json!({"validation_id":result["validation_id"]}),
+                )?;
+                self.call(out, project, "get_plan", json!({"id":version}))?;
+                return say(out, "The title has been saved.");
+            }
+            if message == "Undo the chat edit" {
+                self.call(out, project, "undo", json!({"id":"v2"}))?;
+                return say(out, "Restored the original cut.");
+            }
+            if message == "Trim the opening picture in Video" {
+                let timeline = self.call(out, "video", "video.timeline", json!({}))?;
+                ensure!(
+                    context["workspace"] == "Video"
+                        && context["open_document"] == "v1-preview.fcproj"
+                        && context["playhead_s"] == 1.5
+                        && context["playhead_s"] == timeline["playhead_s"]
+                        && context["selected_clips"] == timeline["selection"],
+                    "The chat used stale timeline context."
+                );
+                let clip = timeline["video"][0]["items"][0]["clip"]
+                    .as_u64()
+                    .context("Missing first clip.")?;
+                self.call(
+                    out,
+                    "video",
+                    "video.trim",
+                    json!({"clip":clip,"edge":"out","frames":-1}),
+                )?;
+                return say(out, "The timeline is ready for review.");
+            }
+            ensure!(
+                message == "Add a lower third to v2" || message == "Add a lower third\nto v2",
+                "Unexpected test question."
+            );
+            say(out, "Checking the ")?;
+            say(out, "second cut.")?;
+            let mut plan = self.call(out, project, "get_plan", json!({"id":"v2"}))?;
+            plan["beats"][0]["motion_graphics"].as_array_mut().context("Missing layers.")?.push(
+                json!({"kind":"lower_third","text":"A calmer morning","at_s":0.0,"duration_s":0.5}));
+            let validation = self.call(out, project, "validate_plan", json!({"plan":plan}))?;
+            let reply = self.call(
+                out,
+                project,
+                "write_plan",
+                json!({"validation_id":validation["validation_id"]}),
+            );
+            if reply.is_ok() {
+                say(out, "Added the ")?;
+                return say(out, "lower third.");
+            }
+            return say(out, "No edit was made.");
+        }
         if prompt.starts_with("Translate caption lines for review.") {
             // Scripted Spanish transcript for the offline launch shoot.
             let info = self.call(out, "cutroom-project", "get_caption_lines", json!({}))?;

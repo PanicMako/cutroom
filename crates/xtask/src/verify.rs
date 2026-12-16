@@ -278,6 +278,64 @@ pub(crate) fn check_movie(
     }
     Ok((plan, hash(&movie)?))
 }
+pub fn authorship(out: &Path) -> Result<()> {
+    let out = out.canonicalize()?;
+    let report: Report = serde_json::from_slice(&fs::read(out.join("report.json"))?)?;
+    let project = Project::open(safe(&out, &report.project)?)?;
+    ensure!(
+        !matches!(
+            report.agent.as_str(),
+            "" | "auto" | "mock" | "rules" | "mock-agent"
+        ) && report.agent == project.settings.agent
+            && report.versions == 5,
+        "Choose an authenticated external agent for all five edits."
+    );
+    let lib = Index::open(&project.root)?.load()?;
+    let brief = Brief::load(&project)?;
+    let baseline = planner::plan_versions(&lib, &brief)?;
+    let history = project.history()?;
+    let writes: Vec<_> = history
+        .iter()
+        .filter(|h| h["action"] == "write_plan")
+        .collect();
+    ensure!(
+        baseline.len() == 5
+            && writes.len() >= 5
+            && writes.iter().all(|h| {
+                let evidence = &h["detail"]["planning"];
+                h["actor"] == "agent"
+                    && evidence["source"] == "direct"
+                    && evidence["index_read"] == true
+                    && evidence["brief_read"] == true
+                    && evidence["validated"] == true
+                    && matches!(evidence["notation"].as_str(), Some("compact" | "full"))
+            }),
+        "Every version must be authored and validated directly, without rule candidates."
+    );
+    for rule in baseline {
+        let saved = planner::agent::read_plan(&project.root, &rule.id)?;
+        let row = writes
+            .iter()
+            .rev()
+            .find(|h| h["detail"]["id"] == rule.id)
+            .context("The agent did not write a requested version.")?;
+        let difference = planner::diversity(&saved, &rule);
+        ensure!(
+            row["detail"]["after"] == serde_json::to_value(&saved)?
+                && saved.strategy == rule.strategy
+                && difference > 0.,
+            "{} must differ in story order or picture choices, not only wording or timing.",
+            rule.id
+        );
+        println!(
+            "{} · {} · validated direct write · {} beats · structural distance from offline plan {difference:.3}",
+            report.agent,
+            saved.id,
+            saved.beats.len()
+        );
+    }
+    Ok(())
+}
 pub fn verify(out: &Path) -> Result<()> {
     let out = out.canonicalize()?;
     let bytes = fs::read(out.join("report.json"))?;

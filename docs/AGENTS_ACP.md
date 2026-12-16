@@ -1,95 +1,82 @@
-# Agents: ACP client, discovery and tools
+# Agents in Cutroom
 
-Cutroom ships no model. It is an **Agent Client Protocol (ACP) client** and uses whatever
-agent the user already has.
+Cutroom is an [Agent Client Protocol](https://agentclientprotocol.com/) client. It ships no model. Open **Agent** or press **Cmd/Ctrl + Shift + A**. The composer is shared across workspaces in the current project.
 
-## Discovery
-1. **PATH scan** on launch for known CLIs: `codex`, `claude`, `gemini`, `opencode`, `qwen`,
-   and any others listed in config.
-2. **ACP Registry**: fetch `https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json`
-   (cache it, refresh daily). Show the entries in "Add agent".
-3. Adapters for agents without native ACP: Codex through `@agentclientprotocol/codex-acp`
-   (or the registry's distribution), and Claude Code through
-   `@agentclientprotocol/claude-agent-acp`. Resolve the exact package names from the registry
-   at runtime. Don't hardcode them if the registry provides them.
-4. Auth stays with the agent's own CLI login. Cutroom never handles or stores tokens.
+## Choose a provider
 
-## Session
-- One ACP session per project task, with the working directory set to the project folder.
-- Cutroom passes MCP servers into the session:
-  - `cutroom-index`: search media, get the transcript, shots, flags, beats, keyframes (as image
-    paths for vision-capable agents).
-  - `cutroom-project`: read and write the brief, plans, comments and history; get the brand kit
-    and style cards.
-  - `cutroom-render`: render a preview or export, render a frame, get a job's status.
-  - The Craft MCP servers (`filmcraft-cli mcp --bridge …` when the app is open, headless
-    otherwise), with separate namespaces for Video, Motion, Photo, Sound, Vector
-    and Animation. Only available, enabled tools are passed to the agent.
-- Permissions: read-only tools are auto-allowed. Writes inside the project are allowed with
-  history. Deleting user media or anything outside the project needs explicit approval in the
-  agent panel.
+The desktop selects the first detected ACP adapter. Before sending any text, confirm the provider in **Choose an agent**. Your choice is saved in the local profile. A project cannot select a provider or opt you into sharing. A missing or disabled adapter returns you to setup. A recognized CLI without its adapter offers **Get adapter**. With no adapter, choose **Add agent**, install one, sign in through its CLI, then select it. **Offline auto-edit (no AI)** uses built-in editing rules without a login. It cannot answer chat messages.
 
-## Prompts (stored in `prompts/`, versioned)
-- `system.md`: role, the tool usage policy, "plan in EditPlan JSON, then build", never use
-  reference footage in edits, keep originals untouched.
-- `plan_versions.md`: given the brief, index summary, style cards and strategy list, return N
-  EditPlans that differ structurally, each with a one-line rationale.
-- `apply_comment.md`: given a comment with a timestamp plus the current plan, return a minimal
-  plan diff.
-- `hooks.md`, `script_from_footage.md`, `missing_shot_graphic.md`.
+### Codex and Claude Code
 
-## mock-agent
-A deterministic ACP agent (Rust) that answers the prompts above by calling the rule-based
-planner and the same MCP tools. It's used by `just e2e` and in CI.
+| Agent | Install or detect | Sign in locally | Select from the CLI |
+|---|---|---|---|
+| Codex | Choose Codex in the registry or put `codex-acp` on PATH | `codex login` | `--agent codex` |
+| Claude Code | Choose Claude in the registry or put `claude-agent-acp` on PATH. The `claude-code-acp` and `claude-acp` names also work. | `claude auth login` | `--agent claude` |
 
-## Running the client
+Install the provider’s CLI if the sign-in command isn't available. In **Menu → Help → Choose an agent**, press **Check connection** beside the provider. This starts its ACP adapter in an empty temporary folder and checks the CLI's sign-in status. It sends no project or prompt, opens no login window and leaves your selection unchanged. **Copy command** copies only the local sign-in command. After signing in, check again and choose **Select**.
 
-Build the workspace first so the chosen client can find its sibling `cutroom-mcp`
-and `mock-agent` executables. The shell and CLI launch a new ACP process for each task.
-The CLI defaults to the offline rule planner. Pass `--agent mock` for the offline ACP peer,
-`--agent auto` to select a real detected agent, or a specific CLI ID. Auto selection
-prefers a signed-in Codex CLI, then a signed-in Claude CLI, then a detected adapter
-without a separate login probe. External agents are an explicit choice. Their providers
-can receive text returned by the tools. No source media is attached to the prompt.
+**Adapter connected** means that ACP negotiation succeeded and a separate login check wasn't available. **CLI signed in** confirms the CLI's local status. Only a model request exercises subscription limits and the provider's network service. An explicitly selected provider never falls back to a different provider on failure.
 
-Run `cargo run -p acp-client --example discovery` to check availability without a prompt.
-The platform's application data directory contains `agents/registry.json`, which can
-be used offline and is refreshed daily. The signed-in CLI remains responsible for
-authentication. The adapter installer prefers a checksummed platform package. It also
-supports versioned registry npm distributions and uvx launch commands. Executables
-on PATH or in the application data folder's `agents/custom.json` can be used directly.
-The latter accepts an array of `id`, `name`, `command`, `args` objects. Only provide
-public launch options. Keep credentials in the agent's own login system.
+Only use agents you trust. Their providers can receive your messages, brief, transcripts, media names, project metadata and tool results. Cutroom sends no original footage as prompt attachments. Style references remain local and only their measurements are available. The agent CLI handles authentication. Never put credentials in launch arguments, project files or settings.
 
-On packaged Unix builds launched from Finder or a desktop menu, discovery also
-checks user-local tools, Bun, OpenCode, Volta, npm, Cargo and versioned NVM
-directories, plus Homebrew on macOS. The normal absolute PATH entries take
-precedence. Only the agent processes get this extra search path. The shell
-does not source a login script.
+Run `cargo run -p acp-client --example discovery` to see available adapters without prompting a model. Discovery checks PATH and the local agent profile. On Unix, Finder and desktop launches also check user-local tools, Bun, OpenCode, Volta, npm, Cargo, versioned NVM folders and Homebrew on macOS. Absolute PATH entries take precedence. Only agent processes receive the extended path. No login script runs.
 
-The full installation passes nine stdio server specifications to a session.
-The three core services are always present. A fresh two-editor package adds
-`video` and `motion`. Enabling all extras adds `photo`, `sound`, `vector` and
-`animation`. Each is an invocation
-of the hub restricted to one tool namespace and the canonical project directory.
-The editor servers proxy a subset of the adapter intents, with version IDs in place
-of arbitrary local paths. They expose no raw command dispatcher. Direct ACP file and
-terminal capabilities are disabled. Permission requests outside the scoped operations
-default to rejection in batch mode. The desktop can approve a request once. These
-restrictions govern requests through the client. An independently installed agent
-is a local executable and requires the same trust as running that CLI directly.
+**Add agent** uses the [ACP Registry](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json). The cache in `agents/registry.json` refreshes daily when queried. The installer prefers a checksummed platform archive and supports versioned npm and uvx distributions from the registry. To register an existing adapter, put an array of objects with `id`, `name`, `command` and `args` in your local `agents/custom.json`. Keep arguments public. Managed adapters can be disabled, re-enabled or removed. External executables survive removal.
 
-The default protocol version is 1. The optional `draft-v2` feature adds experimental
-version negotiation. Only v1 has been exercised end to end. The scriptable acceptance
-workflow checks the history written by the MCP servers as well as the artifacts.
-The real agent authors the rationales, directs the planning and render calls, and uses
-the same validated deterministic candidate generator as the offline planner. More
-detailed edits use `get_plan`, `validate_plan` and `write_plan`.
+## Ask for an edit
 
-When an editable document is already open, its stdio server forwards requests
-over a temporary local socket to the shell. The shell starts the upstream MCP
-bridge on demand and suppresses the tool that replaces an open document.
-Control credentials stay out of agent arguments and environment lists.
-The render server also uses this connection in the desktop so Stop and Pause
-control the active render queue. The selected preview in Live mode is assembled
-through the connected Video editor after approval.
+Open a project and type a question or edit request. **Enter** sends it and **Shift + Enter** inserts a line break. Try “Add the lower third Daylight at 0:04 in V2” or “Trim one frame from the opening picture in the open Video timeline.” Cutroom passes the selected version, playhead and workspace. The **Video playhead** label means Cutroom reads the position and selected clips from the linked timeline when you send. The latest six user and assistant messages provide follow-up context. Tool arguments and progress notes stay out of the conversation sent to the provider. **Clear chat**, changing agents and opening another project clear this context. Project history and edits remain.
+
+Responses stream into the panel. Tool rows show progress, success or failure. **Pause** holds further work and **Stop** cancels the turn, including pending approvals. An operation already applied remains available for review. Each chat write has a separate host-side decision. A change to the underlying cut, source version or review history can invalidate a pending decision. Read the latest cut before retrying. **Allow once** applies the indicated change. **Decline** blocks further changes in that turn. Reading the pending brief or asking a question before planning leaves project settings untouched. For a new cut, the approval includes the number of versions that will be saved.
+
+- Storyboard changes return to **Versions** for review before a new preview. Use **History** to undo a revision.
+- Live document changes remain open and unsaved. Inspect them inside Cutroom and use the editor’s Save or Undo.
+- Closed documents save through a temporary file after the source is checked again. The project records the previous file under `craft/history`. Existing movies stay unchanged until you republish.
+
+## Scope and protocol
+
+Each project task and chat turn gets a new ACP session and temporary MCP relays. Direct ACP file and terminal capabilities are disabled. Unrelated permission requests are declined. A locally installed agent is an executable with its own access to the computer. The client’s tool restrictions do not sandbox that executable.
+
+| Service | Scope |
+|---|---|
+| cutroom-index | Search, summary, transcript, shots, flags, beats, keyframe metadata and script coverage |
+| cutroom-project | Brief, authoring guide, plans, validation, styles, comments and version history |
+| cutroom-render | Status and only the preview or export that the user requested. Chat cannot start either operation |
+| video | Timeline, seek, trim, move, dissolve, color look and levels |
+| motion | Add editable text to a composition |
+| photo | Add a headline to a layered cover |
+| sound | Change a mix track’s level |
+| vector and animation | Inspect project designs |
+
+Only available editor namespaces are passed. A fresh installation has Video and Motion. With every editor installed, a session has nine namespaces. All editor tools map to typed public adapter intents. The host owns control credentials. It connects to an open editor over the bridge and removes the tool that could replace that document. Headless tools resolve version and asset IDs inside the project. An agent cannot choose arbitrary paths. Changes to a linked document while a decision is pending invalidate the edit.
+
+The default protocol is ACP v1. The optional `draft-v2` feature adds experimental negotiation. Only v1 has been exercised end to end.
+
+## Planning and verification
+
+[System instructions](../prompts/system.md), [batch planning](../prompts/plan_versions.md), [chat](../prompts/chat.md) and [comment editing](../prompts/apply_comment.md) are versioned. Storyboard and All request agent-authored decisions. The agent reads the index and brief, chooses its shots, takes, trims, ordering, graphics and music, then calls `validate_plan`. Compact notation uses aliases and recorded take timings from `authoring_guide`. Full EditPlan JSON is also accepted. Neither validation nor alias expansion chooses the shots.
+
+For small changes, chat also supports `validate_plan` with a `revision` object. Read the current cut using `get_plan`. Address clips, cues and beats with one-based numbers. When placing graphics, use absolute movie seconds. The host verifies that the document still matches the last read, validates the complete modified plan, then asks for approval when the agent sends `write_plan`. It preserves unedited fields exactly.
+
+```json
+{
+  "revision": {
+    "id": "v2",
+    "changes": [
+      {"op": "add_graphic", "kind": "lower_third", "text": "Deep focus", "at_s": 4, "duration_s": 0.5}
+    ]
+  }
+}
+```
+
+Failed validation identifies the field, beat where applicable, rule and suggested correction. Successful validation returns a one-use ID scoped to that session. `write_plan` accepts it or the identical plan and checks for intervening edits. The project history records the before and after states and `detail.planning` evidence. `plan_versions` and `prepare_versions` are optional rule-based starting points. Their use is recorded separately from direct authorship.
+
+The CLI defaults to `--agent auto`. It checks for a signed-in known CLI, then adapters without a separate login probe. Pass a specific agent ID to select one, or `--agent rules` for offline use. The desktop requests consent separately from this batch invocation.
+
+- `just e2e` builds the test-only scripted ACP peer and CLI feature. The peer is absent from installers and the picker. CI needs no agent credentials.
+- `just acp-check` initializes both local adapters and reports protocol, adapter version and CLI status without sending a prompt. `just acp-ui-check` also verifies the native picker, including consent, sign-in guidance and the visible results. These checks require both adapters.
+- `just acp-tools-check` verifies that both real adapters enumerate all nine MCP services, including the eight editing actions. It opens a temporary session with no prompt and a blank project. The relays block all tool calls during this check. Install the six editor CLIs first.
+- `just e2e-real-agent` uses a signed-in external adapter on the synthetic shoot and may incur provider charges. It checks the rendered files, all five direct writes and the structural distance of each saved edit from the corresponding offline plan.
+- `just chat-check` checks the timed title above through the scripted peer. `just real-chat-check` exercises the same change through a signed-in provider. Both operate only on a fresh synthetic fixture.
+- To test a specific provider, use `just real-chat-check codex` and `just e2e-real-agent codex`, or `just real-chat-check claude` and `just e2e-real-agent claude`. These send the synthetic project text to the chosen provider and can use paid capacity.
+- `just agent-test`, `just ui-smoke` and `just embed-check` exercise permissions, native document edits, the composer, approvals, cancellation, undo and the live bridge.

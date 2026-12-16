@@ -13,6 +13,7 @@ project.workspace = true
 media-brain.workspace = true
 style-lib.workspace = true
 unicode-segmentation.workspace = true
+serde_path_to_error = "0.1"
 
 [dev-dependencies]
 tempfile.workspace = true

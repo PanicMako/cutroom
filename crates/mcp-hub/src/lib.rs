@@ -17,15 +17,28 @@ fn rejects_ambiguous_tool_names() {
     }
 }
 
+mod access;
+mod chat;
+mod editor;
+pub(crate) use access::ToolIssue;
+pub use chat::{Chat, LinkedEditor, check_chat_tools, run_chat};
 #[cfg(feature = "translations")]
 mod captions;
+pub use access::{Activity, Approval};
+mod author;
 mod hub;
 #[cfg(feature = "translations")]
 pub use captions::{Translation, translate};
 mod process;
 mod relay;
+mod revision;
 mod tools;
 pub use hub::Hub;
-pub use process::{Action, SessionRequest, run_task, run_with_editors, servers, sibling};
+pub use process::{
+    Action, SessionRequest, run_scoped, run_task, run_with_editors, servers, sibling,
+};
 pub use relay::{TaskServers, forward};
 pub use tools::{capabilities, craft_name};
+
+#[cfg(test)]
+mod edit_tests;

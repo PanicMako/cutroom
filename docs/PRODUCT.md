@@ -28,10 +28,17 @@ group. Each workspace remembers its own layout. [Design](DESIGN.md) defines
 the dimensions, states and visual references.
 
 ### Agent panel (docked, collapsible)
-It streams the agent's messages and tool calls in plain language ("Cutting the intro to
-match the beat"), with Stop, Pause, and an approval prompt for destructive actions. A "Live
-mode" toggle switches to the Video tab so the user can watch the agent work on the real
-timeline (FilmCraft `--bridge` mode).
+Choose **Codex**, **Claude Code** or another installed [ACP adapter](AGENTS_ACP.md).
+Use **Check connection** to verify the adapter before choosing **Select**. Installing
+an adapter or opening a project leaves the current permission to share text unchanged.
+**Offline auto-edit (no AI)** uses local rules and needs no sign-in.
+
+Chat follows the selected cut between workspaces. Type a question or request an
+edit, then press Enter. Shift+Enter adds a line. The panel shows the current version
+and playhead, streaming replies and tool progress. Use **Pause** or **Stop** during
+a task. Review each proposed chat edit and choose **Allow once** or **Decline**.
+**Live** opens the real Video timeline in the same window. Chat uses its current
+playhead and selection. The edited document remains unsaved for review.
 
 ### Simple / Pro switch
 Simple starts with the guided Studio flow. Pro reveals the full switcher. Both modes

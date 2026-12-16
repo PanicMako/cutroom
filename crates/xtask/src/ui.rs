@@ -191,6 +191,42 @@ pub fn smoke() -> Result<()> {
         first.join("profile/modules-offered").is_file(),
         "First-run offer was not saved."
     );
+    let picker = &data["shots"]["first-agent"];
+    let picker_image = image::open(first.join("first-agent.png"))?.to_rgb8();
+    ensure!(
+        has_label(picker, &picker_image, "Offline auto-edit (no AI)")
+            && has_label(picker, &picker_image, "Add agent")
+            && !picker["labels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("Scripted agent")))
+            && picker["agent_confirmed"] == false
+            && picker["agent_selection"] == picker["first_adapter"].as_str().unwrap_or("auto"),
+        "The picker lost setup, selected a scripted provider or skipped consent."
+    );
+    if picker["first_adapter"].is_null() {
+        ensure!(
+            has_label(
+                picker,
+                &picker_image,
+                "Choose Add agent to install an ACP adapter. Sign in through its CLI, then select the agent here."
+            ),
+            "No-agent setup instructions were missing."
+        );
+    }
+    let preference: String = serde_json::from_slice(&fs::read(first.join("profile/agent.json"))?)?;
+    ensure!(
+        preference == "rules"
+            && data["shots"]["offline-choice"]["agent_selection"] == "rules"
+            && data["shots"]["offline-choice"]["agent_confirmed"] == true,
+        "The offline editor choice was not saved on this computer."
+    );
+    println!(
+        "Agent setup · first detected adapter or guidance · explicit offline selection · test peer absent"
+    );
     let sample = image::open(first.join("demo-ready.png"))?.to_rgb8();
     ensure!(
         has_label(&data["shots"]["demo-ready"], &sample, "Your footage")
@@ -622,6 +658,7 @@ pub fn check(dir: &Path) -> Result<()> {
     }
     let shots = &report["shots"];
     check_interaction(dir, shots)?;
+    check_chat(dir, shots)?;
     check_appearance(dir, shots)?;
     check_workflow(dir, shots)?;
     check_boards(dir, shots)?;
@@ -830,6 +867,92 @@ fn check_interaction(dir: &Path, shots: &Value) -> Result<()> {
     );
     println!(
         "Menu groups, keyboard navigation, panel ownership, resizing, motion, source selection and filtering verified"
+    );
+    Ok(())
+}
+fn check_chat(dir: &Path, shots: &Value) -> Result<()> {
+    for (name, expected) in [
+        ("chat-draft", &["Add a lower third to v2", "Send"][..]),
+        ("chat-multiline", &["Add a lower third\nto v2", "Send"][..]),
+        (
+            "chat-approval",
+            &[
+                "Review change",
+                "Decline",
+                "Allow once",
+                "Save the storyboard",
+            ][..],
+        ),
+        ("chat-refused", &["No edit was made.", "Send"][..]),
+        (
+            "chat-pending",
+            &["Review change", "Stop", "Save the storyboard"][..],
+        ),
+        ("chat-stopped", &["Request stopped.", "Send"][..]),
+        ("chat-cleared", &["Current task", "Send"][..]),
+        (
+            "chat-second",
+            &["Review change", "Decline", "Allow once"][..],
+        ),
+        ("chat-edited", &["Added the lower third.", "Send"][..]),
+        (
+            "chat-undo",
+            &["Review change", "Allow once", "Undo an edit"][..],
+        ),
+        (
+            "chat-restored",
+            &["Restored the original cut.", "Send", "Clear chat"][..],
+        ),
+    ] {
+        let image = image::open(dir.join(format!("{name}.png")))?.to_rgb8();
+        for text in expected {
+            ensure!(
+                has_label(&shots[name], &image, text),
+                "The chat panel lost {text} at {name}."
+            );
+        }
+    }
+    let proposal = shots["chat-approval"]["chat_approval"]
+        .as_str()
+        .context("Missing approval")?;
+    ensure!(
+        proposal.contains("V2")
+            && proposal.contains("A calmer morning")
+            && proposal.contains("0.00–0.50 s"),
+        "Approval lost its version, title or timing."
+    );
+    ensure!(
+        shots["chat-stopped"]["chat_stopped"] == true
+            && shots["chat-stopped"]["chat_approval"].is_null()
+            && shots["chat-stopped"]["task"].is_null()
+            && shots["chat-restored"]["chat_active"] == true
+            && shots["chat-cleared"]["chat_active"] == false,
+        "Stopping the edit or clearing the conversation failed."
+    );
+    let before = &shots["versions"]["chat_graphics"];
+    let mut edited = before.clone();
+    edited.as_array_mut().context("No v2 storyboard")?.push(serde_json::json!({"kind":"lower_third","text":"A calmer morning","at_s":0.0,"duration_s":0.5}));
+    for name in [
+        "chat-approval",
+        "chat-refused",
+        "chat-pending",
+        "chat-stopped",
+        "chat-second",
+        "chat-restored",
+        "chat-cleared",
+    ] {
+        ensure!(
+            &shots[name]["chat_graphics"] == before,
+            "Incorrect storyboard state at {name}."
+        );
+    }
+    ensure!(
+        shots["chat-edited"]["chat_graphics"] == edited
+            && shots["chat-undo"]["chat_graphics"] == edited,
+        "The approved graphic was not saved."
+    );
+    println!(
+        "Chat · sent by button and Enter · streamed text · denied, stopped, approved and undone via scoped MCP · cleared the conversation"
     );
     Ok(())
 }

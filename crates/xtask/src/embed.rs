@@ -132,7 +132,23 @@ pub fn check() -> Result<()> {
             "approved-plan",
             &["Approve and preview", "Versions", "Live"][..],
         ),
-        ("host", &["Video", "Timeline", "Agent"][..]),
+        (
+            "host",
+            &["Video", "Timeline", "Agent", "Video playhead"][..],
+        ),
+        (
+            "live-approval",
+            &[
+                "Review change",
+                "Trim the clip",
+                "Allow once",
+                "Video playhead",
+            ][..],
+        ),
+        (
+            "live-edited",
+            &["The timeline is ready for review.", "Video playhead"][..],
+        ),
         ("resized", &["Video", "Timeline"][..]),
         ("unminimized", &["Video", "Timeline"][..]),
         ("studio-return", &["Your footage", "Continue to brief"][..]),
@@ -221,6 +237,37 @@ pub fn check() -> Result<()> {
     );
     println!(
         "Idle sessions · protected the recovered edit, closed a saved editor and returned to quick tools without relaunching"
+    );
+    let edited = &records[2];
+    let approval = shots["live-approval"]["chat_approval"]
+        .as_str()
+        .context("Video did not request approval.")?;
+    ensure!(
+        approval.starts_with("Trim clip ")
+            && approval.contains("moving its end 1 frame earlier")
+            && approval.contains("v1-preview.fcproj")
+            && opened["playhead"] == 1.5
+            && opened["dirty"] == false
+            && edited["dirty"] == true
+            && edited["opening_frames"]
+                .as_u64()
+                .is_some_and(|n| Some(n + 1) == opened["opening_frames"].as_u64())
+            && opened["saved_timeline_hash"].is_string()
+            && edited["saved_timeline_hash"] == opened["saved_timeline_hash"]
+            && shots["live-edited"]["full"] == true
+            && shots["live-edited"]["editor_processes"] == 1
+            && project
+                .history()?
+                .iter()
+                .filter(|entry| entry["action"] == "video.trim"
+                    && entry["detail"]["live"] == true
+                    && entry["detail"]["approved"] == true)
+                .count()
+                == 1,
+        "The live composer lost its timeline, approval, unsaved edit or preserved source."
+    );
+    println!(
+        "Native chat · current Video playhead and selection · approved one-frame trim · saved file unchanged"
     );
     let warm = &records[4];
     let recovered = &records[5];
@@ -324,7 +371,7 @@ fn live_preview(dir: &std::path::Path, p: &project::Project, frames: u64) -> Res
                 binary: &ui::executable("cutroom-mcp"),
                 action: Action::Preview,
             },
-            &[ep],
+            std::slice::from_ref(&ep),
             Some(queue),
             |_| false,
         )?;
@@ -343,6 +390,61 @@ fn live_preview(dir: &std::path::Path, p: &project::Project, frames: u64) -> Res
         println!(
             "{} agent tools, {frames} frames assembled in the live editor",
             result.calls
+        );
+        let document = p.root.join("craft/film/v1-preview.fcproj");
+        let original = media_brain::hash(&document)?;
+        let requested = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let approvals = requested.clone();
+        ui.execute(craft_adapter::Intent::Seek(1.5))?;
+        ensure!(
+            ui.execute(craft_adapter::Intent::Timeline)?["playhead_s"] == 1.5,
+            "The active Video playhead was not read in seconds."
+        );
+        let chat = mcp_hub::run_chat(
+            &manager,
+            mcp_hub::Chat {
+                project: p,
+                draft_brief: None,
+                agent: &agent,
+                binary: &ui::executable("cutroom-mcp"),
+                message: "Trim the opening picture in Video",
+                previous: &[],
+                workspace: "Video",
+                selected: Some("v1"),
+                playhead_s: 0.,
+                unavailable: &[],
+                editors: &[mcp_hub::LinkedEditor {
+                    active: true,
+                    endpoint: ep,
+                    document: document.clone(),
+                }],
+                activity: Some(std::sync::Arc::new(|name, status| {
+                    println!("Chat · {name} {status:?}")
+                })),
+            },
+            std::sync::Arc::new(move |action| {
+                approvals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                action.starts_with("Trim clip ")
+                    && action.contains("moving its end 1 frame earlier")
+                    && action.contains("v1-preview.fcproj")
+            }),
+            |_| false,
+        )?;
+        let after = ui.execute(craft_adapter::Intent::Timeline)?;
+        let first = |s: &Value| s["video"][0]["items"][0]["durationFrames"].as_u64();
+        ensure!(
+            requested.load(std::sync::atomic::Ordering::Relaxed) == 1
+                && chat.calls >= 4
+                && first(&after).is_some_and(|n| Some(n + 1) == first(&sequence))
+                && ui.execute(craft_adapter::Intent::Inspect)?["dirty"] == true
+                && media_brain::hash(&document)? == original
+                && p.history()?.iter().any(|h| h["action"] == "video.trim"
+                    && h["detail"]["live"] == true
+                    && h["detail"]["approved"] == true),
+            "The approved chat edit did not reach the active timeline or saved it without asking."
+        );
+        println!(
+            "Chat trimmed one frame in the live timeline after one approval. The saved document is unchanged."
         );
         Ok(())
     })();

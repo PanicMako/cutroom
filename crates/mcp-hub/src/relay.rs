@@ -23,6 +23,39 @@ pub struct TaskServers {
     relays: Vec<Relay>,
 }
 impl TaskServers {
+    pub(crate) fn scoped(
+        root: &Path,
+        bin: &Path,
+        live: &[Endpoint],
+        queue: Option<render_farm::Queue>,
+        access: crate::access::Access,
+    ) -> Result<Self> {
+        let mut group = Self {
+            specs: servers(root, bin),
+            relays: vec![],
+        };
+        // Never fall back to writing a closed copy of a linked document
+        // while its editor is starting, recovering or otherwise unavailable.
+        group.specs.retain(|s| {
+            crate::tools::app(&s.name).is_none_or(|a| !access.unavailable.contains(&a))
+        });
+        for spec in &mut group.specs {
+            let mut hub = Hub::new(root, &spec.name)?;
+            hub.scope(access.clone());
+            if let Some(ep) = live.iter().find(|ep| craft_name(ep.app) == spec.name) {
+                hub.live(ep)?;
+            }
+            if spec.name == "cutroom-render"
+                && let Some(worker) = &queue
+            {
+                hub.render_queue(worker.clone());
+            }
+            let relay = Relay::start(hub)?;
+            spec.args = vec!["--relay".into(), relay.address.clone()];
+            group.relays.push(relay);
+        }
+        Ok(group)
+    }
     #[cfg(feature = "translations")]
     pub(crate) fn caption_task(
         root: &Path,

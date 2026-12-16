@@ -13,6 +13,7 @@ style-lib.workspace = true
 render-farm.workspace = true
 craft-adapter.workspace = true
 serde.workspace = true
+schemars.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
 clap.workspace = true
@@ -26,3 +27,6 @@ path = "src/main.rs"
 
 [features]
 translations = ["render-farm/translations"]
+
+[dev-dependencies]
+jsonschema.workspace = true

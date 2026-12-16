@@ -293,6 +293,7 @@ fn filmcraft_edit_and_roundtrip() -> Result<()> {
     run(s, ExportCaptions(&r.join("saved.srt")))?;
     assert!(fs::read_to_string(r.join("saved.srt"))?.contains("A new day"));
     run(s, Seek(0.5))?;
+    assert_eq!(run(s, Timeline)?["playhead_s"], 0.5);
     run(
         s,
         Frame {

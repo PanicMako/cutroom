@@ -1,4 +1,5 @@
 mod bundle;
+mod chat;
 mod distribution;
 mod edits;
 mod embed;
@@ -44,9 +45,31 @@ enum Task {
     VerifyOutputs {
         dir: PathBuf,
     },
+    /// Independently compare every saved agent decision with the offline planner.
+    VerifyAuthorship {
+        dir: PathBuf,
+    },
     /// Test a local offline installation using this build's trusted publisher.
     InstalledCheck {
         content: PathBuf,
+    },
+    /// Exercise a timed chat revision in an isolated synthetic project.
+    ChatCheck {
+        /// Explicitly allow an authenticated external ACP provider.
+        #[arg(long)]
+        real: bool,
+        /// Select a specific adapter for an authenticated check.
+        #[arg(long, requires = "real")]
+        agent: Option<String>,
+    },
+    /// Initialize the installed Codex and Claude adapters without sending a prompt.
+    AcpCheck {
+        /// Ensure both adapters request all nine sets of chat tools.
+        #[arg(long)]
+        tools: bool,
+        /// Also use both Check connection controls in a native test window.
+        #[arg(long)]
+        native: bool,
     },
     UiSmoke,
     /// Re-read screenshots and metadata from a completed UI run.
@@ -114,12 +137,15 @@ fn main() -> anyhow::Result<()> {
         Task::MakeFixtures => fixtures::build(),
         Task::E2eFull => full::exercise(),
         Task::EditCheck => edits::check(),
+        Task::ChatCheck { real, agent } => chat::check(real, agent.as_deref()),
+        Task::AcpCheck { native, tools } => chat::connections(native, tools),
         Task::UiSmoke => ui::smoke(),
         Task::CheckUiCaptures { dir } => ui::check(&dir.canonicalize()?),
         Task::WorkspaceCheck => ui::workspace_check(),
         Task::EmbedCheck => embed::check(),
         Task::SingleWindowCheck => single_window::check(),
         Task::VerifyOutputs { dir } => verify::verify(&dir),
+        Task::VerifyAuthorship { dir } => verify::authorship(&dir),
         Task::InstalledCheck { content } => installed::check(&content),
         Task::CiLocal => {
             let python = std::env::var_os("CUTROOM_PYTHON").unwrap_or_else(|| "python3".into());

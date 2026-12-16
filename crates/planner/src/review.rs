@@ -97,35 +97,7 @@ pub fn add_comment(
     at_s: f64,
     text: &str,
 ) -> Result<Comment> {
-    let _guard = lock(project)?;
-    let plan = read(project, version)?;
-    ensure!(
-        (0.0..plan.duration()).contains(&at_s),
-        "Choose a moment inside the edit."
-    );
-    let text = text.trim();
-    ensure!(
-        !text.is_empty() && text.chars().count() <= 2000,
-        "Enter a comment of up to 2,000 characters."
-    );
-    let mut items = comments(project)?;
-    let note = Comment {
-        id: items.len() as u64 + 1,
-        version: version.into(),
-        at_s,
-        text: text.into(),
-        resolved: false,
-        diff: None,
-    };
-    items.push(note.clone());
-    let path = project.scoped(Path::new("comments.json"))?;
-    save_json(&path, &items)?;
-    if let Err(error) = project.record(actor, "add_comment", json!(note)) {
-        items.pop();
-        save_json(&path, &items)?;
-        return Err(error);
-    }
-    Ok(note)
+    ReviewEdit::begin(project)?.add_comment(actor, version, at_s, text)
 }
 fn pending(project: &Project, id: u64) -> Result<(Comment, EditPlan)> {
     let note = comments(project)?
@@ -411,7 +383,20 @@ pub fn propose(project: &Project, lib: &Library, comment: u64) -> Result<Proposa
     Ok(Proposal { plan, diff })
 }
 
+/// Evidence of how a particular revision was created, recorded in the same
+/// transaction as the before and after plans. A draft reference is local to
+/// one MCP server and carries no credentials.
+#[derive(Clone, Debug, Serialize)]
+pub struct PlanEvidence {
+    pub source: &'static str,
+    pub index_read: bool,
+    pub brief_read: bool,
+    pub validated: bool,
+    pub notation: &'static str,
+}
+
 struct Write<'a> {
+    evidence: Option<&'a PlanEvidence>,
     actor: &'a str,
     action: &'a str,
     summary: &'a str,
@@ -433,8 +418,11 @@ fn save(
             changes: vec![],
         },
     };
-    let detail =
+    let mut detail =
         json!({"id":after.id,"before":before,"after":after,"diff":diff,"comment":op.comment});
+    if let Some(evidence) = op.evidence {
+        detail["planning"] = json!(evidence);
+    }
     let notes = comments(project)?;
     let mut updated = notes.clone();
     if let Some(number) = op.comment {
@@ -484,9 +472,50 @@ pub fn save_plan(
         before.as_ref(),
         plan,
         Write {
+            evidence: None,
             actor,
             action: "write_plan",
             summary,
+            comment: None,
+        },
+    )
+}
+
+/// Check the validated base again under the review lock. An old validation
+/// cannot silently replace a manual change made during an approval prompt.
+pub fn save_agent_plan(
+    project: &Project,
+    lib: &Library,
+    plan: &EditPlan,
+    base: Option<&EditPlan>,
+    evidence: &PlanEvidence,
+) -> Result<Diff> {
+    let _guard = lock(project)?;
+    plan.validate(lib)?;
+    let path = project.scoped(Path::new(&format!("plans/{}.json", plan.id)))?;
+    let before = path.exists().then(|| read(project, &plan.id)).transpose()?;
+    if before.as_ref() != base {
+        return Err(crate::PlanIssue::new(
+            "id",
+            "stale_base",
+            "The saved version changed. Read it again and validate a new plan.",
+        )
+        .into());
+    }
+    save(
+        project,
+        lib,
+        base,
+        plan,
+        Write {
+            actor: "agent",
+            action: "write_plan",
+            evidence: Some(evidence),
+            summary: if evidence.source == "prepare_versions" {
+                "Saved a prepared storyboard"
+            } else {
+                "Saved the validated storyboard"
+            },
             comment: None,
         },
     )
@@ -512,6 +541,7 @@ pub fn revise(
         Some(base),
         edited,
         Write {
+            evidence: None,
             actor: "user",
             action: "write_plan",
             summary,
@@ -528,41 +558,7 @@ pub fn resolve(
     summary: &str,
     actor: &str,
 ) -> Result<Diff> {
-    let _guard = lock(project)?;
-    let (note, before) = pending(project, id)?;
-    let index = before
-        .beat_at(note.at_s)
-        .context("This moment moved. Add a new comment at the playhead.")?;
-    ensure!(
-        !summary.trim().is_empty() && summary.chars().count() <= 240,
-        "Briefly describe the edit."
-    );
-    ensure!(
-        before.id == proposal.id
-            && before.target == proposal.target
-            && before.strategy == proposal.strategy
-            && before.beats.len() == proposal.beats.len()
-            && before
-                .beats
-                .iter()
-                .zip(&proposal.beats)
-                .enumerate()
-                .all(|(i, (a, b))| i == index || a == b)
-            && (before.beats[index] != proposal.beats[index] || before.music != proposal.music),
-        "The edit must address this moment or the mix. Refresh the storyboard and retry."
-    );
-    save(
-        project,
-        lib,
-        Some(&before),
-        proposal,
-        Write {
-            actor,
-            action: "resolve_comment",
-            summary,
-            comment: Some(id),
-        },
-    )
+    ReviewEdit::begin(project)?.resolve(lib, id, proposal, summary, actor)
 }
 
 pub fn history(project: &Project, version: &str) -> Result<History> {
@@ -616,36 +612,7 @@ pub fn restore(
     direction: Direction,
     actor: &str,
 ) -> Result<EditPlan> {
-    let _guard = lock(project)?;
-    let stack = history(project, version)?;
-    let (action, edits) = match direction {
-        Direction::Undo => ("undo", stack.undo),
-        Direction::Redo => ("redo", stack.redo),
-    };
-    let revision = edits
-        .last()
-        .context("There are no more edits in this direction.")?;
-    let (current, desired) = match direction {
-        Direction::Undo => (&revision.after, &revision.before),
-        Direction::Redo => (&revision.before, &revision.after),
-    };
-    ensure!(
-        read(project, version)? == *current,
-        "The storyboard has changed since this revision. Reopen the project before editing."
-    );
-    save(
-        project,
-        lib,
-        Some(current),
-        desired,
-        Write {
-            actor,
-            action,
-            summary: &revision.diff.summary,
-            comment: revision.comment,
-        },
-    )?;
-    Ok(desired.clone())
+    ReviewEdit::begin(project)?.restore(lib, version, direction, actor)
 }
 
 pub fn refresh_coverage(plan: &mut EditPlan, lib: &Library) {
@@ -711,31 +678,207 @@ pub fn mix_versions(
     sources: [&str; 3],
     actor: &str,
 ) -> Result<Proposal> {
-    let _guard = lock(project)?;
-    let before = read(project, version)?;
-    let [a, b, c] = sources;
-    let plan = mix(
-        lib,
-        version,
-        &read(project, a)?,
-        &read(project, b)?,
-        &read(project, c)?,
-    )?;
-    ensure!(
-        plan.beats != before.beats || plan.music != before.music,
-        "Choose different parts to make a new cut."
-    );
-    let diff = save(
-        project,
-        lib,
-        Some(&before),
-        &plan,
-        Write {
-            actor,
-            action: "mix_versions",
-            summary: &plan.rationale,
-            comment: None,
-        },
-    )?;
-    Ok(Proposal { plan, diff })
+    ReviewEdit::begin(project)?.mix_versions(lib, version, sources, actor)
+}
+
+/// A single review operation. Never hold a file lock while the user considers
+/// an edit. Recheck all referenced cuts, the discussion and the append-only
+/// history under the lock that will also protect the write.
+pub struct ReviewEdit<'p> {
+    project: &'p Project,
+    _guard: File,
+}
+impl<'p> ReviewEdit<'p> {
+    pub fn begin(project: &'p Project) -> Result<Self> {
+        Ok(Self {
+            project,
+            _guard: lock(project)?,
+        })
+    }
+
+    pub fn confirmed(
+        project: &'p Project,
+        versions: &[&str],
+        confirm: impl FnOnce(&[EditPlan]) -> Result<()>,
+    ) -> Result<Self> {
+        let capture = || -> Result<_> {
+            let plans = versions
+                .iter()
+                .map(|version| read(project, version))
+                .collect::<Result<Vec<_>>>()?;
+            let offset = project
+                .scoped(Path::new("history.jsonl"))?
+                .metadata()?
+                .len();
+            Ok((plans, comments(project)?, offset))
+        };
+        let original = {
+            let _guard = lock(project)?;
+            capture()?
+        };
+        confirm(&original.0)?;
+        let edit = Self::begin(project)?;
+        if original != capture()? {
+            return Err(crate::PlanIssue::new(
+                "id",
+                "stale_base",
+                "The cut or review history changed during approval. Read the latest edit and ask again.",
+            ).into());
+        }
+        Ok(edit)
+    }
+    pub fn add_comment(self, actor: &str, version: &str, at_s: f64, text: &str) -> Result<Comment> {
+        let project = self.project;
+        let plan = read(project, version)?;
+        ensure!(
+            (0.0..plan.duration()).contains(&at_s),
+            "Choose a moment inside the edit."
+        );
+        let text = text.trim();
+        ensure!(
+            !text.is_empty() && text.chars().count() <= 2000,
+            "Enter a comment of up to 2,000 characters."
+        );
+        let mut items = comments(project)?;
+        let note = Comment {
+            id: items.len() as u64 + 1,
+            version: version.into(),
+            at_s,
+            text: text.into(),
+            resolved: false,
+            diff: None,
+        };
+        items.push(note.clone());
+        let path = project.scoped(Path::new("comments.json"))?;
+        save_json(&path, &items)?;
+        if let Err(error) = project.record(actor, "add_comment", json!(note)) {
+            items.pop();
+            save_json(&path, &items)?;
+            return Err(error);
+        }
+        Ok(note)
+    }
+
+    pub fn resolve(
+        self,
+        lib: &Library,
+        id: u64,
+        proposal: &EditPlan,
+        summary: &str,
+        actor: &str,
+    ) -> Result<Diff> {
+        let project = self.project;
+        let (note, before) = pending(project, id)?;
+        let index = before
+            .beat_at(note.at_s)
+            .context("This moment moved. Add a new comment at the playhead.")?;
+        ensure!(
+            !summary.trim().is_empty() && summary.chars().count() <= 240,
+            "Briefly describe the edit."
+        );
+        ensure!(
+            before.id == proposal.id
+                && before.target == proposal.target
+                && before.strategy == proposal.strategy
+                && before.beats.len() == proposal.beats.len()
+                && before
+                    .beats
+                    .iter()
+                    .zip(&proposal.beats)
+                    .enumerate()
+                    .all(|(i, (a, b))| i == index || a == b)
+                && (before.beats[index] != proposal.beats[index] || before.music != proposal.music),
+            "The edit must address this moment or the mix. Refresh the storyboard and retry."
+        );
+        save(
+            project,
+            lib,
+            Some(&before),
+            proposal,
+            Write {
+                evidence: None,
+                actor,
+                action: "resolve_comment",
+                summary,
+                comment: Some(id),
+            },
+        )
+    }
+
+    pub fn restore(
+        self,
+        lib: &Library,
+        version: &str,
+        direction: Direction,
+        actor: &str,
+    ) -> Result<EditPlan> {
+        let project = self.project;
+        let stack = history(project, version)?;
+        let (action, edits) = match direction {
+            Direction::Undo => ("undo", stack.undo),
+            Direction::Redo => ("redo", stack.redo),
+        };
+        let revision = edits
+            .last()
+            .context("There are no more edits in this direction.")?;
+        let (current, desired) = match direction {
+            Direction::Undo => (&revision.after, &revision.before),
+            Direction::Redo => (&revision.before, &revision.after),
+        };
+        ensure!(
+            read(project, version)? == *current,
+            "The storyboard has changed since this revision. Reopen the project before editing."
+        );
+        save(
+            project,
+            lib,
+            Some(current),
+            desired,
+            Write {
+                evidence: None,
+                actor,
+                action,
+                summary: &revision.diff.summary,
+                comment: revision.comment,
+            },
+        )?;
+        Ok(desired.clone())
+    }
+
+    pub fn mix_versions(
+        self,
+        lib: &Library,
+        version: &str,
+        sources: [&str; 3],
+        actor: &str,
+    ) -> Result<Proposal> {
+        let project = self.project;
+        let before = read(project, version)?;
+        let [a, b, c] = sources;
+        let plan = mix(
+            lib,
+            version,
+            &read(project, a)?,
+            &read(project, b)?,
+            &read(project, c)?,
+        )?;
+        ensure!(
+            plan.beats != before.beats || plan.music != before.music,
+            "Choose different parts to make a new cut."
+        );
+        let diff = save(
+            project,
+            lib,
+            Some(&before),
+            &plan,
+            Write {
+                evidence: None,
+                actor,
+                action: "mix_versions",
+                summary: &plan.rationale,
+                comment: None,
+            },
+        )?;
+        Ok(Proposal { plan, diff })
+    }
 }

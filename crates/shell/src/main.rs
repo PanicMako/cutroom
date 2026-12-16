@@ -3,6 +3,7 @@ mod app;
 mod appearance;
 mod audio;
 mod brief;
+mod chat;
 mod chrome;
 mod commands;
 mod compositor;

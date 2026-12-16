@@ -161,7 +161,7 @@ impl Registry {
         fresh.or_else(|err| cached.ok_or(err))
     }
     pub fn entry(&self, id: &str) -> Option<&Entry> {
-        let key = match id {
+        let key = match canonical_id(id) {
             "codex" => "codex-acp",
             "claude" => "claude-acp",
             "qwen" => "qwen-code",
@@ -201,7 +201,7 @@ fn locate(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
 pub fn canonical_id(id: &str) -> &str {
     match id {
         "codex-acp" => "codex",
-        "claude-acp" => "claude",
+        "claude-acp" | "claude-agent-acp" | "claude-code-acp" => "claude",
         "qwen-code" => "qwen",
         v => v,
     }
@@ -226,7 +226,15 @@ pub fn discover_at(dirs: &[PathBuf], folder: &Path, extra: &[Agent]) -> Vec<Dete
             _ => "Qwen Code",
         };
         let adapter = installed(folder, id).or_else(|| {
-            locate(adapter, dirs).map(|path| {
+            let executable = locate(adapter, dirs).or_else(|| {
+                if id != "claude" {
+                    return None;
+                }
+                ["claude-code-acp", "claude-acp"]
+                    .into_iter()
+                    .find_map(|name| locate(name, dirs))
+            });
+            executable.map(|path| {
                 Agent::new(
                     id,
                     name,
@@ -265,21 +273,34 @@ pub fn discover_at(dirs: &[PathBuf], folder: &Path, extra: &[Agent]) -> Vec<Dete
     }
     for a in extra {
         let mut a = a.clone();
+        a.id = canonical_id(&a.id).into();
         if !a.command.is_absolute()
             && let Some(path) = a.command.to_str().and_then(|p| locate(p, dirs))
         {
             a.command = path;
         }
         if a.command.is_absolute() && executable(&a.command) {
+            let cli = found
+                .iter()
+                .find(|d| d.id == a.id)
+                .and_then(|d| d.cli.clone());
             found.retain(|d| d.id != a.id);
             found.push(Detected {
                 id: a.id.clone(),
-                cli: None,
+                cli,
                 adapter: Some(a),
             });
         }
     }
-    found.retain(|a| slug(&a.id) && !disabled(folder, &a.id));
+    found.retain(|a| {
+        slug(&a.id)
+            && !matches!(a.id.as_str(), "mock" | "mock-agent" | "rules" | "auto")
+            && !disabled(folder, &a.id)
+            && !a
+                .adapter
+                .as_ref()
+                .is_some_and(|a| a.command.file_stem().is_some_and(|n| n == "mock-agent"))
+    });
     found
 }
 pub fn discover() -> Result<Vec<Detected>> {
@@ -290,37 +311,79 @@ pub fn discover() -> Result<Vec<Detected>> {
         .unwrap_or_default();
     Ok(discover_at(&search::dirs(), &folder, &extra))
 }
+/// Canonical provider ids are also used by the updater, profile and command
+/// line. Only the provider CLI handles login. Never accept credentials here.
+pub fn login_command(id: &str) -> Option<&'static str> {
+    match canonical_id(id) {
+        "codex" => Some("codex login"),
+        "claude" => Some("claude auth login"),
+        _ => None,
+    }
+}
+
 pub fn authenticated(agent: &Detected) -> Option<bool> {
     let mut cmd = search::command(agent.cli.as_ref()?);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     match agent.id.as_str() {
-        "codex" => Some(cmd.args(["login", "status"]).status().ok()?.success()),
-        "claude" => Some(cmd.args(["auth", "status"]).status().ok()?.success()),
-        _ => None,
+        "codex" => cmd.args(["login", "status"]),
+        "claude" => cmd.args(["auth", "status"]),
+        _ => return None,
+    };
+    // Broken runtime shims should never leave a settings check hanging.
+    let mut child = cmd.spawn().ok()?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    loop {
+        match child.try_wait() {
+            Ok(Some(result)) => return result.code().map(|code| code == 0),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(35))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
     }
 }
 pub fn resolve(id: &str) -> Result<Agent> {
+    let id = canonical_id(id);
     let detected = discover()?;
     let selected = if id == "auto" {
+        let mut available = None;
+        for agent in &detected {
+            match authenticated(agent) {
+                Some(true) => {
+                    available = Some((agent, Some(true)));
+                    break;
+                }
+                None if agent.adapter.is_some() && available.is_none() => {
+                    available = Some((agent, None))
+                }
+                _ => {}
+            }
+        }
+        available
+    } else {
         detected
             .iter()
-            .find(|a| authenticated(a) == Some(true))
-            .or_else(|| {
-                detected
-                    .iter()
-                    .find(|a| authenticated(a).is_none() && a.adapter.is_some())
-            })
-    } else {
-        detected.iter().find(|a| a.id == id)
+            .find(|a| a.id == id)
+            .map(|a| (a, authenticated(a)))
     };
-    let selected = selected
-        .context("No signed-in agent was found. Sign in with an agent CLI and try again.")?;
-    ensure!(
-        authenticated(selected) != Some(false),
-        "Sign in with your selected agent's CLI and try again."
-    );
+    let (selected, signed_in) = selected
+        .ok_or(crate::AgentProblem("No usable ACP agent was found. Install an adapter and sign in, or choose offline auto-edit with --agent rules."))?;
+    if signed_in == Some(false) {
+        return Err(crate::AgentProblem(match selected.id.as_str() {
+            "codex" => "Codex is signed out. Run codex login in a terminal, then try again.",
+            "claude" => {
+                "Claude Code is signed out. Run claude auth login in a terminal, then try again."
+            }
+            _ => "Sign in with the selected agent’s CLI and try again.",
+        })
+        .into());
+    }
     if let Some(a) = &selected.adapter {
         return Ok(a.clone());
     }
@@ -432,10 +495,17 @@ fn install_npm(pkg: &Package, dir: &Path) -> Result<(PathBuf, Vec<String>)> {
         "Invalid adapter package."
     );
     let npm = locate("npm", &search::dirs()).context("Install Node.js to add this adapter.")?;
+    // npm otherwise walks up to an unrelated workspace (including the user's
+    // home directory) and can install there or enforce its devEngines.
+    fs::write(
+        dir.join("package.json"),
+        br#"{"name":"cutroom-adapter","private":true,"version":"0.0.0"}"#,
+    )?;
     let done = search::command(npm)
         .current_dir(dir)
+        .args(["install", "--prefix"])
+        .arg(dir)
         .args([
-            "install",
             "--ignore-scripts",
             "--no-audit",
             "--no-fund",
@@ -691,6 +761,34 @@ mod tests {
     use super::*;
     use std::io::Write;
     #[test]
+    fn discovery_excludes_test_peers_missing_adapters_reserved_ids_and_disabled_tools() -> Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let home = dir.path();
+        let mock = home.join(format!("mock-agent{}", env::consts::EXE_SUFFIX));
+        let executable = std::env::current_exe()?;
+        fs::copy(&executable, &mock)?;
+        fs::create_dir(home.join("disabled"))?;
+        fs::write(home.join("disabled/off"), [])?;
+        let agent = |id, command| Agent::new(id, "External agent", command, vec![]);
+        let configured = [
+            agent("real", executable.clone()),
+            agent("mock", executable.clone()),
+            agent("mock-agent", executable.clone()),
+            agent("rules", executable.clone()),
+            agent("auto", executable.clone()),
+            agent("off", executable),
+            agent("absent", home.join("absent")),
+            agent("alternate", mock),
+        ];
+        let found = discover_at(&[], home, &configured);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, "real");
+        assert_eq!(found[0].adapter.as_ref(), Some(&configured[0]));
+        Ok(())
+    }
+
+    #[test]
     fn registered_external_tools_are_leased_but_never_deleted() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let home = tmp.path().join("agents");
@@ -749,6 +847,45 @@ mod tests {
         let slots = discover_at(&[dir.path().into()], dir.path(), &[custom]);
         assert!(slots[0].adapter.is_some());
         assert_eq!(slots[2].id, "local");
+        Ok(())
+    }
+    #[test]
+    fn registry_and_path_spellings_select_the_same_two_acp_providers() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let install = |name: &str| -> Result<PathBuf> {
+            let file = temp
+                .path()
+                .join(format!("{name}{}", env::consts::EXE_SUFFIX));
+            fs::copy(env::current_exe()?, &file)?;
+            Ok(file)
+        };
+        let codex = install("codex")?;
+        let claude = install("claude")?;
+        let scan = || discover_at(&[temp.path().into()], temp.path(), &[]);
+        let cli_only = scan();
+        assert_eq!(cli_only.len(), 2);
+        assert!(cli_only.iter().all(|entry| entry.adapter.is_none()));
+        let codex_adapter = install("codex-acp")?;
+        for name in ["claude-agent-acp", "claude-code-acp", "claude-acp"] {
+            let path = install(name)?;
+            let detected = scan();
+            assert_eq!(detected.len(), 2);
+            for (item, id, cli, executable) in [
+                (&detected[0], "codex", &codex, &codex_adapter),
+                (&detected[1], "claude", &claude, &path),
+            ] {
+                assert_eq!(item.cli.as_ref(), Some(cli));
+                let agent = item.adapter.as_ref().unwrap();
+                assert_eq!(agent.id, id);
+                assert_eq!(&agent.command, executable);
+                assert!(agent.args.is_empty());
+            }
+            assert_eq!(canonical_id(name), "claude");
+            assert_eq!(login_command(name), Some("claude auth login"));
+            fs::remove_file(path)?;
+        }
+        assert_eq!(canonical_id("codex-acp"), "codex");
+        assert_eq!(login_command("codex-acp"), Some("codex login"));
         Ok(())
     }
     fn bundle(names: &[&str]) -> Result<(fs::File, Binary)> {

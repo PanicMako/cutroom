@@ -221,6 +221,18 @@ fn exercise(
         session.execute(Key("C"))?;
         until(|| Ok(query(&mut session)?["ui"]["tool"] == "Razor"))?;
     }
+    if matches!(step, Open | Resized) {
+        if step == Open {
+            session.execute(Seek(1.5))?;
+        }
+        let timeline = session.execute(Timeline)?;
+        proof["playhead"] = timeline["playhead_s"].clone();
+        proof["opening_frames"] = timeline["video"][0]["items"][0]["durationFrames"].clone();
+        proof["saved_timeline_hash"] = json!(media_brain::hash(
+            &root.join("craft/film/v1-preview.fcproj")
+        )?);
+        proof["dirty"] = session.execute(Inspect)?["dirty"].clone();
+    }
     if matches!(step, Resized | Restored) {
         ensure!(state["ui"]["tool"] == "Razor", "Tool state was lost.");
     }

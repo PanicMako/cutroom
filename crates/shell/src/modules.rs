@@ -243,7 +243,9 @@ impl Studio {
         self.busy = Some(Busy::Install);
         self.store.remove_agent = None;
         if self.agent == id && op != AgentAction::Enable {
-            self.agent = "rules".into();
+            self.agent = "auto".into();
+            self.preferences.set_agent(String::new());
+            self.chat = Default::default();
         }
         self.bus.do_work(
             "Could not change this agent. Finish its active task and retry.",

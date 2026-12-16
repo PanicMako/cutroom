@@ -14,3 +14,7 @@ media-brain.workspace = true
 serde_json.workspace = true
 acp-client.workspace = true
 mcp-hub.workspace = true
+
+[features]
+# Built only by the credential-free ACP acceptance recipe.
+test-agent = []

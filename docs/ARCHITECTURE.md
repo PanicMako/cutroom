@@ -49,8 +49,8 @@ helper compiles separately in the shell and each pinned desktop build.
 | `craft-host` | Supervises editors, health checks, file sheets, input and frame exchange |
 | `cutroom-pane` | Windowless eframe backend, IOSurface, D3D12 and Vulkan GPU exchange |
 | `module-manager` | Manifests, index, download/verify/install, compatibility, rollback |
-| `acp-client` | ACP client, registry discovery, agent install, sessions, permissions UI |
-| `mcp-hub` | Starts our MCP servers and proxies Craft MCP servers into sessions |
+| `acp-client` | ACP discovery, registry installs, handshake, CLI status, scoped sessions and permission responses |
+| `mcp-hub` | Per-task MCP relays, validation and approval, project edits and typed editor operations through craft-adapter |
 | `media-brain` | Daemon: proxies, transcripts, shots, audio analysis, quality flags, index |
 | `style-lib` | StyleCard extraction, blending, starter cards, the taste profile |
 | `planner` | The `EditPlan` schema, rule planner, agent planner, variant strategies |
@@ -94,6 +94,21 @@ application data. They stay local when a project is shared.
 `photo.thumbnail_from_frame`, `photo.apply_brand`, `photo.export_png`, `sound.music_bed`,
 `sound.sfx_at`, `ui.screenshot`.
 Each intent lists which app provides it, and whether it works headless or needs the GUI.
+
+## Chat and planning
+
+The local profile records the user's agent choice. Project metadata records who
+made an edit. The ACP client creates a new session per task with a set of named
+stdio services. Each service relays calls to Cutroom over a private local socket.
+The host owns the project root, permission decisions and editor credentials.
+The adapter CLI handles authentication. See [agent setup and verification](AGENTS_ACP.md).
+
+The agent reads the index and brief before saving a plan. Validation accepts
+full plans, explicit shot lists and targeted revisions. The returned identifier
+binds the proposed cut and previous state to one session. A write consumes that
+identifier and checks for intervening edits. History records the author, source
+of the decisions and the before and after states. The host requests user approval
+for each chat write. A read-only chat question leaves pending settings untouched.
 
 ## Threading
 The UI thread draws and submits requests. Worker threads and Tokio tasks

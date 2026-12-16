@@ -1,6 +1,6 @@
 # Cutroom
 
-Cutroom is a local-first video studio built in Rust with egui and wgpu. Turn a shoot into several editable cuts, compare them and export movies, subtitles, covers and posting copy. Start with the built-in rule planner or connect your own ACP agent.
+Cutroom is a local-first video studio built in Rust with egui and wgpu. Turn a shoot into several editable cuts, compare them and export movies, subtitles, covers and posting copy. Chat with your own ACP agent or use offline auto-edit without a login.
 
 ![Video quick tools with a preview, scene inspector, captions and audio aligned on one timeline](docs/screenshots/video.png)
 
@@ -22,7 +22,7 @@ Quit before replacing an existing copy. Keep your project folders and local prof
 
 On Linux, choose one installer format. To replace a deb with a newer build of the same version, use `sudo apt install --reinstall ./Cutroom-0.1.0-linux-aarch64.deb`. For Flatpak use `flatpak install --user --bundle --reinstall ./Cutroom-0.1.0-linux-aarch64.flatpak`. If the portable copy cannot mount, run `APPIMAGE_EXTRACT_AND_RUN=1 ./Cutroom-0.1.0-linux-aarch64.AppImage`. Full editors require a Vulkan driver with compatible external memory support. Native X11 and Wayland operation still needs verification. Install a desktop file-picker portal on minimal Linux desktops. The deb and AppImage also support Zenity. For Hindi titles and captions install `fonts-noto-core`.
 
-The standalone build includes the sample footage, media tools, Video and Motion. **Your tools** offers Photo and Sound on first launch. Use **+** in the toolbar whenever you want to add Vector, Animation or another editor. In the offline build all six are available from the app itself. A fresh profile can finish the demo without an account or network connection.
+The standalone build includes the sample footage, media tools, Video and Motion. **Your tools** offers Photo and Sound on first launch. Use **+** in the toolbar whenever you want to add Vector, Animation or another editor. In the offline build all six are available from the app itself. Choose **Offline auto-edit (no AI)** and **Subtitles only** to finish the demo without an account or network connection.
 
 To get the timeline shown above, choose **Try demo**, follow **Brief → Plan versions → Approve and preview**, then switch to **Pro → Video**. Turn on the other four tools in **+ → Editors** to see the complete toolbar.
 
@@ -51,6 +51,7 @@ Open **Menu → View → Appearance** for dark or light mode, an independent acc
 | Cmd/Ctrl + Shift + O | Open Projects from any workspace |
 | Cmd/Ctrl + Shift + E | Go to Export or the next required step |
 | Cmd/Ctrl + Shift + A | Toggle the agent panel |
+| Cmd/Ctrl + M | Minimize Cutroom, including when an editor has focus |
 | Cmd/Ctrl + Shift + M | Manage modules |
 | Cmd/Ctrl + / | See the keyboard shortcuts |
 | Cmd/Ctrl + Shift + L | Toggle light and dark mode |
@@ -59,9 +60,11 @@ Open **Menu → View → Appearance** for dark or light mode, an independent acc
 
 ## Privacy and updates
 
-The default **Local editor** uses deterministic rules. **Speech** on Drop or in Appearance selects English, Hindi, Auto-detect or Subtitles only for new edits. Choose Hindi for Devanagari captions. For exact wording, put `take.srt` beside `take.mp4`. [Local recognition](docs/MEDIA_BRAIN.md#local-transcription) downloads a verified model the first time it needs one. Subtitles only works without a download.
+Cutroom selects the first detected ACP adapter and asks before sending any project text. Choose **Offline auto-edit (no AI)** for built-in editing rules without a sign-in. **Speech** on Drop or in Appearance selects English, Hindi, Auto-detect or Subtitles only for new edits. Choose Hindi for Devanagari captions. For exact wording, put `take.srt` beside `take.mp4`. [Local recognition](docs/MEDIA_BRAIN.md#local-transcription) downloads a verified model the first time it needs one. Subtitles only works without a download.
 
-External [agents](docs/AGENTS_ACP.md) are opt-in and can share project text and transcripts with their providers. Sign in through the agent CLI. Use local style references you have permission to analyze. The [Style Library](docs/STYLE_LIBRARY.md) keeps derived measurements only.
+To use [Codex or Claude Code](docs/AGENTS_ACP.md#codex-and-claude-code), open **Menu → Help → Choose an agent**. Use **Get adapter** or **Add agent** if needed. Sign in from your terminal with `codex login` or `claude auth login`. Use **Check connection**, then **Select**. External agents can share project text and transcripts with their providers.
+
+In **Agent**, type “Add a lower third at 0:04 in V2” and press **Enter**. **Shift + Enter** adds a line. Review the proposed change before choosing **Allow once** or **Decline**. **Stop** cancels the request. **Clear chat** forgets the conversation and keeps your saved edits. Use local style references you have permission to analyze. The [Style Library](docs/STYLE_LIBRARY.md) keeps derived measurements only.
 
 Open **+ → Editors → Manage** to disable, reinstall, update, remove or roll back an editor. Projects and settings survive removal. **+ → Updates** checks the trusted catalog on demand. An offline copy checks its bundled catalog. Distribution builds with a configured publisher can download a verified installer for this computer. You decide when to install it. See [Modules](docs/MODULES.md) and [Releases](docs/CI.md).
 
@@ -112,5 +115,7 @@ target/release/cutroom-cli run --in /path/to/shoot --out /path/to/edits --agent 
 | `actionlint && just ci-local` | Host CI and the simulated release feed |
 | `just watch-check` | Real pinned Video build and isolated update rehearsal |
 | `just e2e-real-agent` | Explicit external ACP session, which may incur provider charges |
+| `just acp-check` and `just acp-ui-check` | Test both Codex and Claude connections and native picker results without a model prompt |
+| `just real-chat-check codex` or `just real-chat-check claude` | Verify one approved, timed edit using that provider. May incur charges |
 
 The checks requiring all editors use the complete development setup above. See [Progress](PROGRESS.md) for measured results, platform coverage and known gaps. [Architecture](docs/ARCHITECTURE.md) maps the crates. [Branding](branding.toml) controls the display name, colors and icon. The app credits its editor dependencies in About and retains their licenses and attribution in each bundle.

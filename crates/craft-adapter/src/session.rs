@@ -175,7 +175,7 @@ impl Session {
         event: &mut dyn FnMut(Option<&Value>) -> Result<()>,
     ) -> Result<Value> {
         let (name, params) = intent.encode(self.app)?;
-        let result = self
+        let mut result = self
             .dispatch(name, params, event)
             .with_context(|| format!("{:?} could not complete {name}", self.app))?;
         if matches!(intent, Intent::Import(_)) {
@@ -183,6 +183,17 @@ impl Session {
                 result["errors"].as_array().is_none_or(Vec::is_empty),
                 "Media import failed. Check that the file can be read."
             );
+        }
+        if matches!(intent, Intent::Timeline) && self.app == App::Video {
+            // A never-moved playhead is absent from a fresh sequence.
+            let ticks = result["playhead"].as_i64().unwrap_or_default();
+            result
+                .as_object_mut()
+                .context("Check the active Video timeline.")?
+                .insert(
+                    "playhead_s".into(),
+                    json!(ticks as f64 / crate::intent::VIDEO_TICKS_PER_SECOND),
+                );
         }
         if matches!(intent, Intent::CaptionTracks) {
             let mut tracks = result["tracks"]
@@ -196,7 +207,7 @@ impl Session {
                 {
                     for field in ["start", "end"] {
                         let ticks = cue[field].as_i64().context("Cannot read caption time.")?;
-                        cue[field] = json!(ticks as f64 / 254_016_000_000.);
+                        cue[field] = json!(ticks as f64 / crate::intent::VIDEO_TICKS_PER_SECOND);
                     }
                 }
             }

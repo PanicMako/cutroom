@@ -1,0 +1,303 @@
+//! Exercise the real chat transport with an isolated synthetic project. No
+//! provider messages, user project paths or tool arguments are printed.
+use crate::{root, ui};
+use acp_client::{Agent, Event, Manager};
+use anyhow::{Result, ensure};
+use mcp_hub::Chat;
+use planner::{Brief, Graphic, GraphicKind, agent::read_plan, review};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
+
+pub fn connections(native: bool, tools: bool) -> Result<()> {
+    let adapters = acp_client::discover()?;
+    let mut checks = vec![];
+    let mut missing = vec![];
+    for id in ["codex", "claude"] {
+        let Some(adapter) = adapters
+            .iter()
+            .find(|adapter| adapter.id == id && adapter.adapter.is_some())
+        else {
+            missing.push(id);
+            continue;
+        };
+        let info = Manager::default().check_connection(adapter)?;
+        ensure!(
+            info.protocol == acp_client::ACP_VERSION,
+            "{id} uses an incompatible protocol."
+        );
+        let state = match info.signed_in {
+            Some(true) => "CLI signed in",
+            Some(false) => "CLI sign-in required",
+            None => "CLI status unavailable",
+        };
+        if tools {
+            let entries = mcp_hub::check_chat_tools(
+                adapter.adapter.as_ref().unwrap(),
+                &ui::executable("cutroom-mcp"),
+            )?;
+            let names = entries
+                .values()
+                .flatten()
+                .map(String::as_str)
+                .collect::<Vec<_>>();
+            ensure!(
+                entries.len() == 9,
+                "Install all six editors to test the full tool catalog."
+            );
+            for name in [
+                "summary",
+                "get_brief",
+                "validate_plan",
+                "write_plan",
+                "video.trim",
+                "video.move",
+                "video.transition",
+                "video.color",
+                "video.level",
+                "motion.title",
+                "sound.level",
+                "photo.cover",
+            ] {
+                ensure!(names.contains(&name), "{id} did not discover {name}.");
+            }
+            ensure!(
+                !names.contains(&"export") && !names.contains(&"preview"),
+                "The chat probe exposed rendering."
+            );
+            println!(
+                "{id} · {} chat tools on {} MCP services · no prompt or tool call",
+                names.len(),
+                entries.len()
+            );
+        }
+        checks.push((adapter, info.clone()));
+        let version = info
+            .version
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "version unavailable".into());
+        println!(
+            "{id} · ACP v{} · adapter {version} · {state} · no prompt sent",
+            info.protocol
+        );
+    }
+    ensure!(
+        missing.is_empty(),
+        "Install the missing adapters in Choose an agent: {}",
+        missing.join(", ")
+    );
+    if native {
+        use std::{env, fs, process::Command};
+        ui::build_shell()?;
+        let dir = ui::fresh("acp-check")?;
+        let modules = tempfile::tempdir_in(&dir)?;
+        ui::default_bundle(modules.path(), true)?;
+        // Resolve the actual installed adapter filenames through PATH. No
+        // credentials or user registrations enter the disposable profile.
+        let mut path = vec![];
+        for (provider, _) in &checks {
+            let command = &provider.adapter.as_ref().unwrap().command;
+            path.push(command.parent().unwrap().to_owned());
+        }
+        path.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
+        println!("Native adapter checks in {}", dir.display());
+        ui::run(
+            Command::new(ui::executable("shell"))
+                .env("CUTROOM_CHECK_ACP", "1")
+                .env("CUTROOM_NATIVE_TEST", "1")
+                .env("CUTROOM_DATA_DIR", dir.join("profile"))
+                .env("CUTROOM_MODULE_DIR", modules.path())
+                .env_remove("CUTROOM_CLI_DIR")
+                .env("PATH", env::join_paths(path)?)
+                .args(ui::review_args())
+                .arg("--on-demand")
+                .arg("--default-check")
+                .arg(&dir)
+                .arg("--output")
+                .arg(dir.join("projects")),
+            100,
+        )?;
+        let data: serde_json::Value = serde_json::from_slice(&fs::read(dir.join("smoke.json"))?)?;
+        ensure!(
+            data["error"].is_null(),
+            "Adapter check failed: {}",
+            data["error"]
+        );
+        for (n, name) in ["codex-connection", "claude-connection"].iter().enumerate() {
+            let shot = &data["shots"][name];
+            let image = image::open(dir.join(format!("{name}.png")))?.to_rgb8();
+            ensure!(
+                shot["light"] == ui::light_review(),
+                "Wrong theme for {name}."
+            );
+            ensure!(
+                shot["native"] == true
+                    && shot["agent_confirmed"] == false
+                    && shot["agent_selection"] == "codex",
+                "{name} lost the native window or changed the provider or consent."
+            );
+            for text in ["Codex", "Claude Code", "Check connection"] {
+                ensure!(ui::has_label(shot, &image, text), "{name} obscured {text}.");
+            }
+            let results: Vec<_> = shot["labels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|label| label["text"].as_str())
+                .filter(|s| s.starts_with("ACP v1"))
+                .collect();
+            ensure!(
+                results.len() == n + 1,
+                "Missing or duplicate connection result in {name}."
+            );
+            for ((provider, info), row) in checks.iter().zip(results) {
+                let status = match info.signed_in {
+                    Some(true) => "CLI signed in",
+                    Some(false) => "Sign in required",
+                    None => "Adapter connected",
+                };
+                ensure!(
+                    info.version
+                        .as_ref()
+                        .is_none_or(|version| row.contains(&format!("Adapter {version}")))
+                        && row.ends_with(status)
+                        && ui::has_label(shot, &image, row),
+                    "{name} didn't display the verified {} version or sign-in result.",
+                    provider.id
+                );
+                if info.signed_in == Some(false) {
+                    let cmd = acp_client::login_command(&provider.id).unwrap();
+                    ensure!(
+                        ui::has_label(shot, &image, &format!("Run {cmd} in a terminal."))
+                            && ui::has_label(shot, &image, "Copy command"),
+                        "Missing local sign-in guidance."
+                    );
+                }
+            }
+        }
+        println!(
+            "Native picker · Codex and Claude connections visible · provider choice and consent unchanged"
+        );
+    }
+    Ok(())
+}
+pub fn check(real: bool, requested: Option<&str>) -> Result<()> {
+    let agent = if real {
+        let id = requested.unwrap_or("auto");
+        let chosen = acp_client::resolve(id)?;
+        ensure!(
+            id == "auto" || chosen.id == acp_client::canonical_id(id),
+            "Wrong ACP adapter."
+        );
+        chosen
+    } else {
+        Agent::new(
+            "mock",
+            "Scripted agent",
+            ui::executable("mock-agent"),
+            vec![],
+        )
+    };
+    let out = ui::fresh("chat-check")?;
+    let (project, library) = render_farm::import(
+        &root().join("fixtures/launch-demo"),
+        &out,
+        &agent.id,
+        &render_farm::Queue::default(),
+    )?;
+    let brief = Brief {
+        versions: 1,
+        ..Default::default()
+    };
+    brief.save(&project)?;
+    let before = planner::plan_versions(&library, &brief)?.remove(0);
+    review::save_plan(&project, &library, &before, "user", "Sample starting point")?;
+    let mut expected = before.clone();
+    let beat = expected.beat_at(4.).unwrap();
+    let start = expected.timeline().nth(beat).unwrap().0;
+    expected.beats[beat].motion_graphics.push(Graphic {
+        kind: GraphicKind::LowerThird,
+        text: "Deep focus".into(),
+        at_s: 4. - start,
+        duration_s: 0.5,
+    });
+    expected.validate(&library)?;
+    let questions = Arc::new(AtomicUsize::new(0));
+    let count = questions.clone();
+    let calls = Arc::new(Mutex::new(vec![]));
+    let tools = calls.clone();
+    let mut chunks = 0;
+    let completed = mcp_hub::run_chat(
+        &Manager::default(),
+        Chat {
+            project: &project,
+            draft_brief: None,
+            agent: &agent,
+            binary: &ui::executable("cutroom-mcp"),
+            message: "At the playhead in the selected storyboard add exactly one lower third with text Deep focus for 0.5 seconds. Keep all other decisions identical. Use a revision. Check your work and tell me when it is saved.",
+            previous: &[],
+            workspace: "Studio",
+            selected: Some("v1"),
+            playhead_s: 4.,
+            unavailable: &[],
+            editors: &[],
+            activity: Some(Arc::new(move |name, status| {
+                if status == Some(true) {
+                    tools.lock().unwrap().push(name);
+                }
+            })),
+        },
+        Arc::new(move |prompt| {
+            // This callback is available only for the isolated test project.
+            count.fetch_add(1, Ordering::SeqCst) == 0
+                && prompt.contains("Update V1")
+                && prompt.contains("Deep focus")
+        }),
+        |event| {
+            if matches!(event, Event::Message(ref s) if !s.trim().is_empty()) {
+                chunks += 1;
+            }
+            false
+        },
+    )?;
+    let calls = calls.lock().unwrap();
+    for required in [
+        "summary",
+        "get_brief",
+        "get_plan",
+        "validate_plan",
+        "write_plan",
+    ] {
+        ensure!(
+            calls.iter().any(|op| op == required),
+            "Missing successful chat tool {required}."
+        );
+    }
+    ensure!(
+        chunks > 0 && completed.calls >= 5 && questions.load(Ordering::SeqCst) == 1,
+        "Missing response or unexpected approvals."
+    );
+    ensure!(
+        read_plan(&project.root, "v1")? == expected,
+        "Unrelated edits or missing graphic."
+    );
+    let history = project.history()?;
+    let row = history.last().unwrap();
+    ensure!(
+        row["actor"] == "agent"
+            && row["action"] == "write_plan"
+            && row["detail"]["planning"]["validated"] == true
+            && row["detail"]["planning"]["source"] == "direct"
+            && row["detail"]["planning"]["notation"] == "revision",
+        "The chat edit did not use validated direct revision history."
+    );
+    println!(
+        "{} · {} ACP calls · {} message chunks · one approval · exact 4.00–4.50 s lower third · all other decisions identical · {}",
+        agent.name,
+        completed.calls,
+        chunks,
+        out.display()
+    );
+    Ok(())
+}

@@ -9,7 +9,7 @@ pub const KNOWN_AGENTS: [(&str, &str); 5] = [
 ];
 pub fn launch_args(executable: &str) -> Option<&'static [&'static str]> {
     match executable {
-        "codex-acp" | "claude-agent-acp" => Some(&[]),
+        "codex-acp" | "claude-agent-acp" | "claude-code-acp" | "claude-acp" => Some(&[]),
         "gemini" | "qwen" => Some(&["--acp"]),
         "opencode" => Some(&["acp"]),
         _ => None,

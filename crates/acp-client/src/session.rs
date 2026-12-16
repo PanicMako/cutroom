@@ -53,6 +53,62 @@ pub enum Event {
     Permission { title: String, kind: String },
     Finished(String),
 }
+/// Only these fixed messages may cross the UI boundary. ACP diagnostics can
+/// include private server output, command lines and account information.
+#[derive(Clone, Copy, Debug)]
+pub struct AgentProblem(pub(crate) &'static str);
+impl std::fmt::Display for AgentProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for AgentProblem {}
+impl AgentProblem {
+    fn from_response(err: &Value) -> Self {
+        let lower = err.to_string().to_ascii_lowercase();
+        let contains = |phrases: &[&str]| phrases.iter().any(|s| lower.contains(s));
+        Self(
+            if contains(&[
+                "rate limit",
+                "usage limit",
+                "too many requests",
+                "rate_limit",
+                "quota",
+                "credit",
+                "429",
+            ]) {
+                "The agent reached its usage limit. Try again later, choose another agent or use offline auto-edit."
+            } else if contains(&[
+                "network",
+                "timeout",
+                "timed out",
+                "disconnected",
+                "connection",
+                "stream closed",
+                "unavailable",
+                "503",
+            ]) {
+                "The agent lost its connection. Check the network and try again."
+            } else if contains(&["schema", "invalid tool", "mcp server", "function name"]) {
+                "The agent could not load its editing tools. Update its adapter and retry."
+            } else if matches!(err["code"].as_i64(), Some(-32000 | -32001))
+                || contains(&[
+                    "not logged in",
+                    "unauthorized",
+                    "authenticate",
+                    "login",
+                    "sign in",
+                    "401",
+                ])
+            {
+                "The agent needs a login. Sign in through its CLI and retry."
+            } else {
+                "The agent declined this task. Check the selected model and adapter, then retry."
+            },
+        )
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct Stop {
     cancel: Arc<AtomicBool>,
@@ -232,13 +288,7 @@ impl Process {
             last = Instant::now();
             if &message["id"] == id && message.get("method").is_none() {
                 if let Some(err) = message.get("error") {
-                    let code = err["code"].as_i64().unwrap_or_default();
-                    if code == -32000 || code == -32001 {
-                        bail!("The agent needs attention. Sign in with its CLI and retry.");
-                    }
-                    bail!(
-                        "The agent declined this request (ACP {code}). Check its configuration and retry."
-                    );
+                    return Err(AgentProblem::from_response(err).into());
                 }
                 return message
                     .get("result")
@@ -317,30 +367,99 @@ fn permission(params: &Value, servers: &[Server], notify: &mut impl FnMut(Event)
         json!({"outcome":"cancelled"})
     }
 }
+/// The adapter handshake does not open a project or submit a prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Connection {
+    pub protocol: u32,
+    pub version: Option<semver::Version>,
+    pub signed_in: Option<bool>,
+}
+
 impl Manager {
-    pub fn run(&self, task: Task<'_>, mut notify: impl FnMut(Event) -> bool) -> Result<Completed> {
-        ensure!(
-            !task.servers.is_empty()
-                && task
-                    .servers
-                    .iter()
-                    .all(|s| s.command.is_absolute() && s.env.is_empty()),
-            "Configure the project's local tool servers."
-        );
-        let _lease = crate::registry::session_lease(&task.agent.id)?;
-        let cwd = task.project.canonicalize()?;
-        let mut agent = Process::launch(task.agent, &cwd)?;
+    fn initialize(
+        &self,
+        agent: &mut Process,
+        notify: &mut impl FnMut(Event) -> bool,
+        servers: &[Server],
+    ) -> Result<Value> {
         let version = self.version.number();
-        let init=agent.exchange(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":version,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":project::BRAND.name,"version":env!("CARGO_PKG_VERSION")}}}),&self.stop,&mut notify,task.servers)?;
+        let init = agent.exchange(json!({
+            "jsonrpc":"2.0","id":1,"method":"initialize",
+            "params":{
+                "protocolVersion":version,
+                "clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},
+                "clientInfo":{"name":project::BRAND.name,"version":env!("CARGO_PKG_VERSION")}
+            }
+        }),&self.stop,notify,servers)?;
         ensure!(
             init["protocolVersion"] == version,
             "Install an agent that supports this ACP version."
         );
-        notify(Event::Connected(task.agent.name.clone()));
-        let new=agent.exchange(json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":cwd,"mcpServers":task.servers}}),&self.stop,&mut notify,task.servers)?;
+        Ok(init)
+    }
+    pub fn check_connection(&self, detected: &crate::Detected) -> Result<Connection> {
+        let adapter = detected
+            .adapter
+            .as_ref()
+            .context("Install the ACP adapter before testing it.")?;
+        let _lease = crate::registry::session_lease(&adapter.id)?;
+        let cwd = tempfile::tempdir()?;
+        let info = {
+            let mut child = Process::launch(adapter, cwd.path())?;
+            self.initialize(&mut child, &mut |_| false, &[])?
+        };
+        let version = info["agentInfo"]["version"]
+            .as_str()
+            .and_then(|s| semver::Version::parse(s).ok());
+        Ok(Connection {
+            protocol: self.version.number(),
+            version,
+            signed_in: crate::authenticated(detected),
+        })
+    }
+
+    fn start_session(
+        &self,
+        adapter: &Agent,
+        project: &Path,
+        servers: &[Server],
+        notify: &mut impl FnMut(Event) -> bool,
+    ) -> Result<(std::fs::File, Process, String)> {
+        ensure!(
+            !servers.is_empty()
+                && servers
+                    .iter()
+                    .all(|s| s.command.is_absolute() && s.env.is_empty()),
+            "Configure the project's local tool servers."
+        );
+        let lease = crate::registry::session_lease(&adapter.id)?;
+        let cwd = project.canonicalize()?;
+        let mut agent = Process::launch(adapter, &cwd)?;
+        self.initialize(&mut agent, notify, servers)?;
+        notify(Event::Connected(adapter.name.clone()));
+        let new=agent.exchange(json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":cwd,"mcpServers":servers}}),&self.stop,notify,servers)?;
         let id = new["sessionId"]
             .as_str()
             .context("The agent could not start a session. Check its login.")?;
+        Ok((lease, agent, id.to_owned()))
+    }
+
+    /// Start a temporary, prompt-free session. Keep the transport alive until
+    /// the caller observes the adapter listing its supplied MCP services.
+    pub fn check_tools<T>(
+        &self,
+        adapter: &Agent,
+        servers: &[Server],
+        observe: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let cwd = tempfile::tempdir()?;
+        let _session = self.start_session(adapter, cwd.path(), servers, &mut |_| false)?;
+        observe()
+    }
+
+    pub fn run(&self, task: Task<'_>, mut notify: impl FnMut(Event) -> bool) -> Result<Completed> {
+        let (_lease, mut agent, id) =
+            self.start_session(task.agent, task.project, task.servers, &mut notify)?;
         let response=agent.exchange(json!({"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":id,"prompt":[{"type":"text","text":task.prompt}]}}),&self.stop,&mut notify,task.servers)?;
         let reason = response["stopReason"]
             .as_str()
@@ -361,6 +480,22 @@ impl Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn provider_diagnostics_become_specific_safe_guidance() {
+        for (message, phrase) in [
+            ("429 quota", "usage limit"),
+            ("disconnected", "network"),
+            ("invalid tool schema", "editing tools"),
+            ("not logged in", "login"),
+            ("unexpected", "adapter"),
+        ] {
+            let problem =
+                AgentProblem::from_response(&json!({"message":message,"data":"private details"}));
+            assert!(problem.0.contains(phrase));
+            assert!(!problem.0.contains("private details"));
+        }
+    }
+
     #[test]
     fn permissions_are_session_scoped_and_never_allow_permanently() {
         let servers = vec![Server::stdio(

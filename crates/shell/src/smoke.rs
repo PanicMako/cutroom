@@ -36,12 +36,15 @@ enum Step {
     KillVideo,
     Capture(&'static str),
     Click(&'static str),
+    #[cfg(feature = "gpu-tests")]
+    CheckAdapter(&'static str),
     Workflow(usize),
     Tool(usize),
     Scrub(u8),
     Type(&'static str),
     Plus,
     Shortcut(Key),
+    NewLine,
     Probe(Check),
     SavedEditor,
     Retired,
@@ -61,6 +64,7 @@ enum Input {
     Pointer(Pos2, bool),
     Text(&'static str),
     Key(Key, bool),
+    NewLine(bool),
     QuitRequest,
     Drop,
     Recording,
@@ -81,6 +85,8 @@ pub struct Smoke {
     changed: Instant,
     dialog: Option<crate::app::Dialog>,
     dialog_changed: Instant,
+    #[cfg(feature = "gpu-tests")]
+    connection_rows: Vec<(String, Rect)>,
     done: bool,
     minimizing: Option<mpsc::Receiver<bool>>,
     minimized: bool,
@@ -266,6 +272,36 @@ impl Smoke {
             Click("Let Studio choose"),
             Click("Plan versions"),
             Capture("versions"),
+            Click("Ask about this cut…"),
+            Type("Add a lower third to v2"),
+            Capture("chat-draft"),
+            Click("Send"),
+            Capture("chat-approval"),
+            Click("Decline"),
+            Capture("chat-refused"),
+            Click("Ask about this cut…"),
+            Type("Add a lower third"),
+            NewLine,
+            Type("to v2"),
+            Capture("chat-multiline"),
+            Click("Send"),
+            Capture("chat-pending"),
+            Click("Stop"),
+            Capture("chat-stopped"),
+            Click("Ask about this cut…"),
+            Type("Add a lower third to v2"),
+            Shortcut(Key::Enter),
+            Capture("chat-second"),
+            Click("Allow once"),
+            Capture("chat-edited"),
+            Click("Ask about this cut…"),
+            Type("Undo the chat edit"),
+            Click("Send"),
+            Capture("chat-undo"),
+            Click("Allow once"),
+            Capture("chat-restored"),
+            Click("Clear chat"),
+            Capture("chat-cleared"),
             Click("V5"),
             Capture("last-version"),
             Size(980, 660),
@@ -412,6 +448,8 @@ impl Smoke {
             changed: Instant::now(),
             dialog: None,
             dialog_changed: Instant::now(),
+            #[cfg(feature = "gpu-tests")]
+            connection_rows: vec![],
             done: false,
             minimizing: None,
             minimized: false,
@@ -438,6 +476,12 @@ impl Smoke {
             VecDeque::from([
                 Capture("first-run"),
                 Click("Done"),
+                Click("Menu"),
+                Click("Help"),
+                Click("Choose an agent…"),
+                Capture("first-agent"),
+                Click(crate::chat::OFFLINE),
+                Capture("offline-choice"),
                 Click("Pro"),
                 Capture("bundled"),
                 Shortcut(Key::Num3),
@@ -459,6 +503,29 @@ impl Smoke {
                 Capture("demo-ready"),
             ])
         };
+        #[cfg(feature = "gpu-tests")]
+        if !reopen
+            && std::env::var_os("CUTROOM_CHECK_ACP").is_some()
+            && std::env::var_os("CUTROOM_DATA_DIR")
+                .is_some_and(|dir| Path::new(&dir).starts_with(&test.dir))
+        {
+            let i = test
+                .actions
+                .iter()
+                .position(|step| matches!(step, Capture("first-agent")))
+                .unwrap();
+            for (n, step) in [
+                CheckAdapter("Codex"),
+                Capture("codex-connection"),
+                CheckAdapter("Claude Code"),
+                Capture("claude-connection"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                test.actions.insert(i + 1 + n, step);
+            }
+        }
         // Installer verification uses a throwaway profile underneath the
         // requested test folder. Never install into a regular user profile.
         if !reopen
@@ -651,6 +718,12 @@ impl Smoke {
             Click("Approve and preview"),
             Probe(Open),
             Capture("host"),
+            Click("Ask about this cut…"),
+            Type("Trim the opening picture in Video"),
+            Click("Send"),
+            Capture("live-approval"),
+            Click("Allow once"),
+            Capture("live-edited"),
             Move,
             Probe(Moved),
             Resize,
@@ -734,6 +807,20 @@ impl Smoke {
                     button: egui::PointerButton::Primary,
                     pressed,
                     modifiers: Modifiers::default(),
+                });
+            }
+            Some(Input::NewLine(pressed)) => {
+                raw.events.push(Event::ModifiersChanged(if pressed {
+                    Modifiers::SHIFT
+                } else {
+                    Modifiers::NONE
+                }));
+                raw.events.push(Event::Key {
+                    key: Key::Enter,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: Modifiers::SHIFT,
                 });
             }
             Some(Input::Key(key, pressed)) => {
@@ -829,8 +916,25 @@ impl Smoke {
             Some(Step::Capture("indexing")) => Some(crate::app::Busy::Index),
             Some(Step::Capture("rendering")) => Some(crate::app::Busy::Render),
             Some(Step::Capture("exporting")) => Some(crate::app::Busy::Export),
+            Some(
+                Step::Capture(
+                    "chat-approval" | "chat-second" | "chat-undo" | "chat-pending"
+                    | "live-approval",
+                )
+                | Step::Click("Allow once" | "Decline" | "Stop"),
+            ) => Some(crate::app::Busy::Chat),
             _ => None,
         };
+        if during == Some(crate::app::Busy::Chat) && studio.approval.is_none() {
+            if self.changed.elapsed() > Duration::from_secs(15) {
+                return self.finish(
+                    ui.ctx(),
+                    studio,
+                    Some("The proposed change did not request approval.".into()),
+                );
+            }
+            return;
+        }
         let checking = matches!(self.actions.front(), Some(Step::Capture("checking")));
         if checking && self.input.is_empty() {
             if studio.dialog != Some(crate::app::Dialog::Checking) {
@@ -1159,6 +1263,27 @@ impl Smoke {
                     self.input.push_back(Input::Pointer(pos, pressed));
                 }
             }
+            #[cfg(feature = "gpu-tests")]
+            Step::CheckAdapter(name) => {
+                let painted = labels(ui);
+                let button = painted.iter().find(|(label, rect)| {
+                    label == "Check connection"
+                        && painted.iter().any(|(provider, other)| {
+                            provider == name && (other.center().y - rect.center().y).abs() < 8.
+                        })
+                });
+                let Some((_, bounds)) = button else {
+                    return self.finish(
+                        ui.ctx(),
+                        studio,
+                        Some(format!("Missing connection check for {name}")),
+                    );
+                };
+                for pressed in [true, false] {
+                    self.input
+                        .push_back(Input::Pointer(bounds.center(), pressed));
+                }
+            }
             Step::Click(name) => {
                 let Some((_, bounds)) = labels(ui).into_iter().find(|(text, _)| text == name)
                 else {
@@ -1181,6 +1306,10 @@ impl Smoke {
                     self.input.push_back(Input::Pointer(r.center(), pressed));
                 }
             }
+            Step::NewLine => {
+                self.input.push_back(Input::NewLine(true));
+                self.input.push_back(Input::NewLine(false));
+            }
             Step::Shortcut(key) => {
                 if key == Key::Num2 {
                     self.checks.switch = Some(Instant::now());
@@ -1193,6 +1322,40 @@ impl Smoke {
             Step::Drop => self.input.push_back(Input::Drop),
             Step::Recording => self.input.push_back(Input::Recording),
             Step::Capture(name) => {
+                #[cfg(feature = "gpu-tests")]
+                if matches!(name, "codex-connection" | "claude-connection") {
+                    let id = if name == "codex-connection" {
+                        "codex"
+                    } else {
+                        "claude"
+                    };
+                    let rows = labels(ui)
+                        .into_iter()
+                        .filter(|(text, _)| text.starts_with("ACP v"))
+                        .collect::<Vec<_>>();
+                    if !matches!(
+                        studio.agent_checks.get(id),
+                        Some(crate::chat::AdapterStatus::Connected(_))
+                    ) || rows.len() != if id == "codex" { 1 } else { 2 }
+                    {
+                        if self.changed.elapsed() > Duration::from_secs(25) {
+                            return self.finish(
+                                ui.ctx(),
+                                studio,
+                                Some(format!("The {id} ACP adapter did not connect.")),
+                            );
+                        }
+                        return;
+                    }
+                    // A result may add a login row and re-center the modal
+                    // after this frame. Match the eventual GPU readback to
+                    // stable, painted text bounds before checking contrast.
+                    if self.connection_rows != rows {
+                        self.connection_rows = rows;
+                        self.settling = 3;
+                        return;
+                    }
+                }
                 if name == "unsaved-retained" && self.changed.elapsed() < Duration::from_secs(14) {
                     return;
                 }
@@ -1272,6 +1435,13 @@ impl Smoke {
                     "bin":studio.filter,"clean":studio.clean,
                     "native":raw_window_handle::HasWindowHandle::window_handle(frame).is_ok(),
                     "task":studio.busy.map(|task|format!("{task:?}")),
+                    "agent_selection":studio.agent,
+                    "agent_confirmed":studio.agent_ready(),
+                    "first_adapter":studio.agents.iter().find(|agent|agent.adapter.is_some()).map(|agent|&agent.id),
+                    "chat_active":studio.chat.has_chat(),
+                    "chat_stopped":studio.manager.stop.cancelled(),
+                    "chat_approval":studio.approval.as_ref().map(|(text,_)|text),
+                    "chat_graphics":studio.plans.get(1).and_then(|p|p.beats.first()).map(|b|&b.motion_graphics),
                     "modal":studio.dialog.map(|dialog|format!("{dialog:?}")),
                     "pane_pixels":studio.editors.compositor.presented(studio.persona)
                         .map(|r|crate::single_window::pixels(r,ui.ctx().pixels_per_point())),

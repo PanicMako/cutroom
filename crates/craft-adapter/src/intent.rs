@@ -215,8 +215,9 @@ pub enum Intent<'a> {
     Screenshot(&'a Path),
     Quit,
 }
+pub(crate) const VIDEO_TICKS_PER_SECOND: f64 = 254_016_000_000.;
 fn ticks(seconds: f64) -> i64 {
-    (seconds * 254_016_000_000.).round() as i64
+    (seconds * VIDEO_TICKS_PER_SECOND).round() as i64
 }
 impl Transform {
     fn pair(self) -> (&'static str, Value) {

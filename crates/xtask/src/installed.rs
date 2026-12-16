@@ -94,12 +94,32 @@ pub fn check(content: &Path) -> Result<()> {
     }
     let cli = bin.join(format!("cutroom-cli{}", env::consts::EXE_SUFFIX));
     ensure!(
+        !bin.join(format!("mock-agent{}", env::consts::EXE_SUFFIX))
+            .exists(),
+        "Test agent in the shipping package."
+    );
+    let adapter = profile
+        .path()
+        .join(format!("acceptance-peer{}", env::consts::EXE_SUFFIX));
+    fs::copy(ui::executable("mock-agent"), &adapter)?;
+    let agents = profile.path().join("agents");
+    fs::create_dir_all(&agents)?;
+    project::save_json(
+        &agents.join("custom.json"),
+        &[acp_client::Agent::new(
+            "acceptance-peer",
+            "Test ACP peer",
+            adapter,
+            vec![],
+        )],
+    )?;
+    ensure!(
         command(&cli, &bin, profile.path())
             .args([
                 "run",
                 "--demo",
                 "--agent",
-                "mock",
+                "acceptance-peer",
                 "--versions",
                 "5",
                 "--speech",
@@ -115,10 +135,19 @@ pub fn check(content: &Path) -> Result<()> {
     let report: render_farm::Report =
         serde_json::from_slice(&fs::read(output.join("report.json"))?)?;
     ensure!(
-        report.agent == "mock" && report.pack.full && report.pack.alternate_aspects.len() == 10,
+        report.agent == "acceptance-peer"
+            && report.pack.full
+            && report.pack.alternate_aspects.len() == 10,
         "The installed CLI did not produce a full export."
     );
     let project = crate::verify::safe(&output, &report.project)?;
+    let history = project::Project::open(&project)?.history()?;
+    ensure!(
+        ["write_plan", "preview", "export"].iter().all(|&op| history
+            .iter()
+            .any(|h| h["actor"] == "agent" && h["action"] == op)),
+        "Incomplete ACP run in the installed package."
+    );
     let movie = crate::verify::safe(&project, Path::new("renders/final/v1.mp4"))?;
     let original = media_brain::hash(&movie)?;
     // A managed tool must reinstall from the signed catalog, while a

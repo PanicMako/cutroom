@@ -1,7 +1,7 @@
 //! Protocol-independent project tools. The MCP host supplies the project and
 //! library from the active session, never from paths provided by an agent.
 use crate::{Brief, EditPlan, STRATEGIES, plan_versions};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use media_brain::Library;
 use project::Project;
 use serde_json::{Value, json};
@@ -74,8 +74,7 @@ pub fn call(
     match name {
         "plan_versions" => Ok(serde_json::to_value(plan_versions(library, brief)?)?),
         "validate_plan" | "write_plan" => {
-            let plan: EditPlan = serde_json::from_value(args["plan"].clone())
-                .context("Check the EditPlan fields and try again.")?;
+            let plan: EditPlan = crate::PlanIssue::decode(&args["plan"])?;
             if name == "write_plan" {
                 write_plan(project, library, &plan)?
             } else {

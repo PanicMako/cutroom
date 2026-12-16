@@ -2,12 +2,13 @@
 import argparse
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 
-from releases import APP, ROOT
+from releases import APP, CARGO, ROOT, sha256
 
 
 def clean_env(folder):
@@ -40,8 +41,17 @@ def verify(content, native=False):
         for name in ["module.toml", "LICENSE-APACHE", "LICENSE-MIT", "NOTICE", "ATTRIBUTION.md"]:
             if (base / name).stat().st_size == 0:
                 raise ValueError(f"Missing {app} notice {name}")
+    peer = CARGO / "release" / ("mock-agent" + ext)
+    peer_hash = sha256(peer)
+    if any(p.stem.lower() == "mock-agent" or
+           (p.is_file() and p.stat().st_size == peer.stat().st_size and sha256(p) == peer_hash)
+           for p in content.rglob("*")):
+        raise ValueError("A test agent is present in the shipping payload")
+    for name in [APP, "cutroom-cli"]:
+        if b"Scripted agent" in (tools / (name + ext)).read_bytes():
+            raise ValueError("Build the shipping shell and CLI without diagnostic features")
     for name in [APP, "cutroom-cli", "cutroom-brain", "cutroom-index", "cutroom-mcp",
-                 "mock-agent", "ffmpeg", "ffprobe"]:
+                 "ffmpeg", "ffprobe"]:
         if not os.access(tools / (name + ext), os.X_OK):
             raise ValueError(f"Missing package executable {name}")
     folder = ROOT / "out/package-check"
@@ -72,8 +82,16 @@ def verify(content, native=False):
                     or not (data / "projects/launch-demo.cutroom/index.sqlite").is_file()):
                 raise ValueError("The installed Studio could not open its bundled demo")
             profile = Path(native_env["CUTROOM_DATA_DIR"])
+            picker = shots["first-agent"]
+            labels = [item["text"] for item in picker["labels"]]
+            if ("Offline auto-edit (no AI)" not in labels or "Add agent" not in labels
+                    or any("Scripted agent" in text for text in labels)
+                    or picker["agent_selection"] != (picker["first_adapter"] or "auto")
+                    or picker["agent_confirmed"] or not shots["offline-choice"]["agent_confirmed"]
+                    or json.loads((profile / "agent.json").read_text(encoding="utf-8")) != "rules"):
+                raise ValueError("Check installed adapter discovery, the picker and offline selection")
             prefs = json.loads((profile / "appearance.json").read_text(encoding="utf-8"))
-            if prefs != {"theme": "iris", "light": True}:
+            if prefs != {"accent": "violet", "light": True, "reduced_motion": False}:
                 raise ValueError("Installed appearance settings did not persist")
             layout = json.loads((profile / "layout.json").read_text(encoding="utf-8"))
             if layout != {"pro": True, "panel_hidden": True} or shots["demo-ready"]["panel"]:
@@ -123,11 +141,31 @@ def verify(content, native=False):
                         raise ValueError(f"Studio did not keep the {name} project in its permanent folder")
                     print(f"Studio · saved the {name} project under {folder.name} outside temporary storage.")
 
-    run("cutroom-cli", "run", "--agent", "mock", "--demo", "--versions", "1", "--out", data / "batch")
+    unavailable = subprocess.run(
+        [tools / ("cutroom-cli" + ext), "run", "--agent", "mock", "--demo", "--out", data / "forbidden"],
+        cwd=data, env=env, timeout=30, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if (unavailable.returncode == 0 or b"No usable ACP agent" not in unavailable.stderr
+            or (data / "forbidden").exists()):
+        raise ValueError("The production CLI must reject the reserved test agent before import")
+    print("Production picker and CLI · no bundled agent, test features or scripted provider.")
+
+    # Exercise the installed CLI through an independently registered real ACP
+    # transport. Only the disposable profile has the deterministic test peer.
+    adapter = data / ("acceptance-peer" + ext)
+    shutil.copy2(peer, adapter)
+    profile = Path(env["CUTROOM_DATA_DIR"]) / "agents"
+    profile.mkdir(parents=True, exist_ok=True)
+    (profile / "custom.json").write_text(json.dumps([{
+        "id": "acceptance-peer", "name": "Test ACP peer", "command": str(adapter)
+    }]), encoding="utf-8")
+    run("cutroom-cli", "run", "--agent", "acceptance-peer", "--demo", "--versions", "1", "--out", data / "batch")
     report = json.loads((data / "batch/report.json").read_text(encoding="utf-8"))
     project = data / "batch" / report["project"]
     pack = report["pack"]
-    if report["agent"] != "mock" or report["versions"] != 1 or len(pack["thumbnails"]) != 3:
+    actions = [json.loads(line) for line in (project / "history.jsonl").read_text(encoding="utf-8").splitlines()]
+    if not {"write_plan", "preview", "export"} <= {a["action"] for a in actions if a["actor"] == "agent"}:
+        raise ValueError("The installed CLI did not complete every stage through ACP")
+    if report["agent"] != "acceptance-peer" or report["versions"] != 1 or len(pack["thumbnails"]) != 3:
         raise ValueError("Incomplete demo export")
     for image in pack["thumbnails"]:
         if not (project / image).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"):
@@ -150,6 +188,6 @@ def verify(content, native=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("content", type=Path, help="Contents on macOS or the directory containing bin")
-    parser.add_argument("--native", action="store_true", help="also launch the foreground interface")
+    parser.add_argument("--native", action="store_true", help="also exercise the native interface")
     options = parser.parse_args()
     verify(options.content, options.native)

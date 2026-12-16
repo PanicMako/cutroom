@@ -66,16 +66,32 @@ pub fn run_with_editors(
     queue: Option<render_farm::Queue>,
     notify: impl FnMut(Event) -> bool,
 ) -> Result<Completed> {
+    run_scoped(manager, request, editors, queue, None, notify)
+}
+
+pub fn run_scoped(
+    manager: &Manager,
+    request: SessionRequest<'_>,
+    editors: &[craft_adapter::Endpoint],
+    queue: Option<render_farm::Queue>,
+    approval: Option<crate::Approval>,
+    notify: impl FnMut(Event) -> bool,
+) -> Result<Completed> {
     let p = request.project;
     let brief: planner::Brief = serde_json::from_slice(&std::fs::read(p.root.join("brief.json"))?)?;
-    let mut servers = crate::TaskServers::new(&p.root, request.binary, editors)?;
-    if let Some(worker) = &queue {
-        servers.use_queue(&p.root, worker.clone())?;
-    }
+    let access = crate::access::Access {
+        purpose: crate::access::Purpose::Task(request.action),
+        stop: manager.stop.clone(),
+        approve: approval,
+        ..Default::default()
+    };
+    let servers =
+        crate::TaskServers::scoped(&p.root, request.binary, editors, queue.clone(), access)?;
+    let guidance = planner::agent::VERSIONS.replace("{{versions}}", &brief.versions.to_string());
     let instruction = match request.action {
         Action::Comment(_) => planner::agent::COMMENT,
         Action::Storyboard => {
-            "Use summary from cutroom-index, get_brief and prepare_versions from cutroom-project. Only create and validate storyboards. Stop before rendering."
+            "Create and save the storyboards yourself as described below. Stop before rendering."
         }
         Action::Preview => {
             "The user approved the existing storyboards. Call preview on cutroom-render exactly once. Do not replan or export."
@@ -84,11 +100,16 @@ pub fn run_with_editors(
             "The user approved these existing previews. Call export on cutroom-render exactly once. Keep the current plans intact."
         }
         Action::All => {
-            "The user has approved all stages of this batch export. Read summary on cutroom-index and get_brief on cutroom-project. Call prepare_versions ONCE with your own rationale per strategy in order. This tool creates, validates and saves all EditPlans. Then call preview ONCE on cutroom-render, wait for completion, and call export ONCE on cutroom-render. Do not stop before the export returns the expected movie count. Do not use any other tools or read the filesystem."
+            "The user has approved all stages of this batch export. Author and save your own plans as described below. After list_plans confirms every version, call preview once on cutroom-render and wait for completion. Then call export once on cutroom-render and verify the movie count. This is a new project. Do not stop before export finishes."
         }
     };
+    let guidance = if matches!(request.action, Action::All | Action::Storyboard) {
+        guidance.as_str()
+    } else {
+        ""
+    };
     let prompt = format!(
-        "{}\nRequested task {:?}. {}\nNumber of edits {}. Strategy order {}. Work solely through the supplied MCP servers. Respond in one sentence when done.",
+        "{}\nRequested task {:?}. {}\nNumber of edits {}. Strategy order {}. {guidance}\nWork solely through the supplied MCP servers. Respond in one sentence when done.",
         planner::agent::SYSTEM,
         request.action,
         instruction,
@@ -130,6 +151,22 @@ pub fn run_with_editors(
             .any(|entry| entry["action"] == step && entry["actor"] == "agent")),
         "The agent left a step unfinished. Check the project history and retry."
     );
+    if matches!(request.action, Action::Storyboard | Action::All) {
+        for n in 1..=brief.versions {
+            let id = format!("v{n}");
+            let row=history.iter().skip(prior).rev().find(|e|e["actor"]=="agent" && e["action"]=="write_plan" && e["detail"]["id"]==id)
+                .context("The agent did not save every requested storyboard. Review the versions and retry.")?;
+            let evidence = &row["detail"]["planning"];
+            ensure!(
+                evidence["validated"] == true
+                    && evidence["brief_read"] == true
+                    && evidence["index_read"] == true
+                    && row["detail"]["after"]
+                        == serde_json::to_value(planner::agent::read_plan(&p.root, &id)?)?,
+                "The agent must read the index and brief, validate and save every storyboard itself."
+            );
+        }
+    }
     let expected = match request.action {
         Action::Comment(id) => {
             ensure!(

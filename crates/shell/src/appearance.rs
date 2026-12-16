@@ -49,6 +49,7 @@ enum Setting {
     Destination(Option<PathBuf>),
     Speech(Speech),
     Sessions(SessionDelay),
+    Agent(String),
 }
 const RECENT_LIMIT: usize = 6;
 pub struct Preferences {
@@ -58,6 +59,7 @@ pub struct Preferences {
     pub speech: Speech,
     pub sessions: SessionDelay,
     pub destination: Destination,
+    pub agent: String,
 }
 
 fn read_setting<T: serde::de::DeserializeOwned + Default>(file: &Path) -> T {
@@ -99,6 +101,8 @@ impl Preferences {
         let speech = read_setting(&speech_file);
         let session_file = file.with_file_name("sessions.json");
         let sessions = read_setting(&session_file);
+        let agent_file = file.with_file_name("agent.json");
+        let agent = read_setting(&agent_file);
         let mut recent: Vec<PathBuf> = read_setting(&recent_file);
         recent.retain(|path| path.is_absolute());
         recent.truncate(RECENT_LIMIT);
@@ -119,6 +123,7 @@ impl Preferences {
                             }
                             Setting::Speech(value) => project::save_json(&speech_file, &value),
                             Setting::Sessions(value) => project::save_json(&session_file, &value),
+                            Setting::Agent(value) => project::save_json(&agent_file, &value),
                         }
                         .is_err())
                 {
@@ -133,6 +138,13 @@ impl Preferences {
             destination,
             speech,
             sessions,
+            agent,
+        }
+    }
+    pub fn set_agent(&mut self, id: String) {
+        self.agent = id.clone();
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Setting::Agent(id));
         }
     }
     pub fn set_destination(&mut self, path: Option<PathBuf>) {
@@ -223,6 +235,20 @@ fn selected_project_folder_survives_relaunch_until_reset() {
     assert_eq!(open().destination, Destination::standard());
     project::save_json(&dir.path().join("project-folder.json"), &"relative").unwrap();
     assert_eq!(open().destination, Destination::standard());
+}
+
+#[test]
+fn agent_consent_is_local_and_survives_immediate_exit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("appearance.json");
+    let open = || Preferences::new(path.clone(), || panic!("write failed"));
+    assert_eq!(open().agent, "");
+    open().set_agent("example".into());
+    assert_eq!(open().agent, "example");
+    open().set_agent("rules".into());
+    assert_eq!(open().agent, "rules");
+    fs::write(dir.path().join("agent.json"), "{").unwrap();
+    assert_eq!(open().agent, "");
 }
 
 #[test]

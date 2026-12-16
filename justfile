@@ -10,12 +10,26 @@ fixtures:
     cargo run -p xtask -- make-fixtures
 e2e: fixtures
     cargo build --release -p mcp-hub -p mock-agent
-    cargo run --release -p cutroom-cli -- run --in fixtures/launch-demo --versions 5 --agent mock --out out/e2e
+    cargo run --release -p cutroom-cli --features test-agent -- run --in fixtures/launch-demo --versions 5 --agent mock --out out/e2e
     cargo run -p xtask -- verify-outputs out/e2e
-e2e-real-agent: fixtures
+e2e-real-agent agent="auto": fixtures
     cargo build --release -p mcp-hub
-    cargo run --release -p cutroom-cli -- run --in fixtures/launch-demo --versions 5 --agent auto --out out/e2e-real
+    cargo run --release -p cutroom-cli -- run --in fixtures/launch-demo --versions 5 --agent {{quote(agent)}} --out out/e2e-real
     cargo run -p xtask -- verify-outputs out/e2e-real
+    cargo run -p xtask -- verify-authorship out/e2e-real
+chat-check: fixtures
+    cargo build --release -p mcp-hub -p mock-agent
+    cargo run -p xtask -- chat-check
+acp-check:
+    cargo run -p xtask -- acp-check
+acp-tools-check:
+    cargo build --release -p mcp-hub
+    cargo run -p xtask -- acp-check --tools
+acp-ui-check: fixtures
+    cargo run -p xtask -- acp-check --native
+real-chat-check agent="auto": fixtures
+    cargo build --release -p mcp-hub
+    cargo run -p xtask -- chat-check --real --agent {{quote(agent)}}
 e2e-full: fixtures
     cargo build --release -p mcp-hub -p mock-agent
     cargo run -p xtask -- e2e-full

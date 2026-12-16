@@ -245,6 +245,10 @@ impl Studio {
         if self.busy.is_some() || self.plans.get(self.selected).is_none() {
             return;
         }
+        if matches!(edit, Edit::Comment(..) | Edit::Retry(_)) && !self.agent_ready() {
+            self.dialog = Some(Dialog::Agents);
+            return;
+        }
         let Some(project) = self.project.clone() else {
             return;
         };
@@ -514,7 +518,7 @@ impl Studio {
                                 "{} change",
                                 match actor.as_str() {
                                     "user" => "Your",
-                                    "rules" => "Local editor",
+                                    "rules" => crate::chat::OFFLINE,
                                     _ => "Agent",
                                 }
                             ),

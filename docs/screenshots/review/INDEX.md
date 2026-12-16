@@ -11,7 +11,9 @@ The plates mask the Motion product mark and the Video session status text which 
 | [Bundled](pairs/first-bundled.webp) | Affinity Switcher | Video |
 | [Bundled motion](pairs/first-bundled-motion.webp) | Affinity Switcher | Motion |
 | [Demo ready](pairs/first-demo-ready.webp) | Affinity Switcher | Video |
+| [First agent](pairs/first-first-agent.webp) | Affinity Switcher | Video |
 | [First run](pairs/first-first-run.webp) | Affinity Switcher | Video |
+| [Offline choice](pairs/first-offline-choice.webp) | Affinity Switcher | Video |
 | [Saved appearance](pairs/first-saved-appearance.webp) | Affinity Switcher | Motion |
 
 ## Reopen
@@ -40,6 +42,17 @@ The plates mask the Motion product mark and the Video session status text which 
 | [Board returned](pairs/studio-board-returned.webp) | Affinity Switcher | Video |
 | [Brand](pairs/studio-brand.webp) | Affinity Photo | Photo |
 | [Brief](pairs/studio-brief.webp) | Affinity Switcher | Video |
+| [Chat approval](pairs/studio-chat-approval.webp) | Affinity Switcher | Video |
+| [Chat cleared](pairs/studio-chat-cleared.webp) | Affinity Switcher | Video |
+| [Chat draft](pairs/studio-chat-draft.webp) | Affinity Switcher | Video |
+| [Chat edited](pairs/studio-chat-edited.webp) | Affinity Switcher | Video |
+| [Chat multiline](pairs/studio-chat-multiline.webp) | Affinity Switcher | Video |
+| [Chat pending](pairs/studio-chat-pending.webp) | Affinity Switcher | Video |
+| [Chat refused](pairs/studio-chat-refused.webp) | Affinity Switcher | Video |
+| [Chat restored](pairs/studio-chat-restored.webp) | Affinity Switcher | Video |
+| [Chat second](pairs/studio-chat-second.webp) | Affinity Switcher | Video |
+| [Chat stopped](pairs/studio-chat-stopped.webp) | Affinity Switcher | Video |
+| [Chat undo](pairs/studio-chat-undo.webp) | Affinity Switcher | Video |
 | [Choose agent](pairs/studio-choose-agent.webp) | Affinity Switcher | Video |
 | [Collapsed dock](pairs/studio-collapsed-dock.webp) | Affinity Publisher | Video |
 | [Commented](pairs/studio-commented.webp) | Affinity Switcher | Video |
@@ -182,6 +195,8 @@ The plates mask the Motion product mark and the Video session status text which 
 | [Close session](pairs/session-close-session.webp) | Affinity Switcher | Video |
 | [Documents](pairs/session-documents.webp) | Affinity Switcher | Video |
 | [Host](pairs/session-host.webp) | Affinity Switcher | Video |
+| [Live approval](pairs/session-live-approval.webp) | Affinity Switcher | Video |
+| [Live edited](pairs/session-live-edited.webp) | Affinity Switcher | Video |
 | [Project](pairs/session-project.webp) | Affinity Switcher | Video |
 | [Quick after idle](pairs/session-quick-after-idle.webp) | Affinity Switcher | Video |
 | [Quick return](pairs/session-quick-return.webp) | Affinity Switcher | Video |

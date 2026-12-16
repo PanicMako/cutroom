@@ -167,6 +167,7 @@ impl Studio {
         if cues.is_empty() {
             return;
         }
+        let agent_ready = self.agent_ready();
         let form = &mut self.narration.request;
         let mut translated = !form.language.is_empty();
         if ui.checkbox(&mut translated, "Translate captions").changed() {
@@ -226,6 +227,10 @@ impl Studio {
                 }
             });
         if draft {
+            if !agent_ready {
+                self.dialog = Some(crate::app::Dialog::Agents);
+                return;
+            }
             let Some(p) = self.project.clone() else {
                 return;
             };
@@ -235,11 +240,7 @@ impl Studio {
             self.start(Busy::Style, "Drafting translated captions");
             let manager = self.manager.clone();
             self.bus.do_work("The agent did not provide every translated line. Edit the captions here or choose another agent.", move |bus| {
-                let agent = if id == "mock" {
-                    acp_client::Agent::new("mock", "Scripted agent", mcp_hub::sibling("mock-agent")?, vec![])
-                } else {
-                    acp_client::resolve(&id)?
-                };
+                let agent = crate::worker::resolve_agent(&id)?;
                 let lines = mcp_hub::translate(
                     &manager,
                     mcp_hub::Translation {

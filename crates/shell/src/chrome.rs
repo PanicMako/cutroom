@@ -267,6 +267,10 @@ impl Studio {
         ui.horizontal(|ui| {
             ui.label(heading("Current task", 12., t.dim));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.busy.is_none() && self.chat.has_chat() && button(ui, t, "Clear chat", None, Kind::Ghost)
+                    .on_hover_text("Forget this conversation. Saved edits and project history stay in place.").clicked() {
+                    self.chat.clear();
+                }
                 if self.pro
                     && ui
                         .add_enabled(
@@ -299,14 +303,16 @@ impl Studio {
             && !self.full_editor()
             && matches!(self.persona, 1..=4)
             && self.selected < self.plans.len();
-        let bottom = if busy {
-            156.
+        let bottom = if self.approval.is_some() {
+            334.
+        } else if busy {
+            256.
         } else if can_note {
-            226.
+            290.
         } else {
-            112.
+            189.
         };
-        let feed_height = (ui.available_height() - bottom).max(150.);
+        let feed_height = (ui.available_height() - bottom).max(52.);
         ScrollArea::vertical()
             .id_salt("notes")
             .stick_to_bottom(!self.notes.is_empty())
@@ -323,39 +329,40 @@ impl Studio {
                     if button(ui,t,"Open project",Some(Icon::Folder),Kind::Ghost).clicked(){
                         self.dialog=Some(Dialog::Projects);
                     }
-                } else {
-                    for (i, note) in self.notes.iter().enumerate() {
-                        let latest = i + 1 == self.notes.len();
-                        ui.horizontal_top(|ui| {
-                            let (r, _) = ui.allocate_exact_size(vec2(18., 18.), Sense::hover());
-                            if latest && busy {
-                                ui.put(r, egui::Spinner::new().size(13.).color(t.accent));
-                            } else {
-                                icon(ui.painter(), r.center(), 14., Icon::Check, t.strong);
-                            }
-                            ui.add(
-                                egui::Label::new(label(
-                                    note,
-                                    13.,
-                                    if latest { t.text } else { t.muted },
-                                ))
-                                .wrap(),
-                            );
-                        });
-                        ui.add_space(4.);
-                    }
                 }
+                self.conversation_log(ui);
             });
         if can_note {
             self.moment_note(ui);
         } else if let Some((reason, tx)) = self.approval.clone() {
-            ui.label(label(reason, 13., t.warning));
+            line(ui, t);
+            ui.label(heading("Review change", 12., t.warning));
+            ScrollArea::vertical()
+                .id_salt("proposed action")
+                .max_height(76.)
+                .show(ui, |ui| {
+                    ui.add(egui::Label::new(label(reason, 13., t.text)).wrap());
+                });
             ui.horizontal(|ui| {
                 for (text, val) in [("Allow once", true), ("Decline", false)] {
-                    if choice(ui, t, text, false) {
+                    if button(
+                        ui,
+                        t,
+                        text,
+                        None,
+                        if val { Kind::Primary } else { Kind::Ghost },
+                    )
+                    .clicked()
+                    {
                         let _ = tx.send(val);
                         self.approval = None;
                     }
+                }
+                if button(ui, t, "Stop", None, Kind::Ghost)
+                    .on_hover_text("Stop this request without approving the change")
+                    .clicked()
+                {
+                    self.stop();
                 }
             });
         } else if matches!(self.busy, Some(Busy::Install | Busy::Editor)) {
@@ -396,25 +403,9 @@ impl Studio {
                 }
             });
         }
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(15., 15.), Sense::hover());
-                icon(ui.painter(), r.center(), 15., Icon::Lock, t.dim);
-                ui.label(label(
-                    if matches!(self.agent.as_str(), "rules" | "mock") {
-                        "Local processing"
-                    } else {
-                        "External agent selected"
-                    },
-                    12.,
-                    t.dim,
-                ));
-            });
-            line(ui, t);
-            if button(ui, t, self.agent_name(), Some(Icon::Agent), Kind::Secondary).clicked() {
-                self.dialog = Some(Dialog::Agents);
-            }
-        });
+        ui.add_space((ui.available_height() - 174.).max(1.));
+        line(ui, t);
+        self.composer(ui);
     }
     fn dialogs(&mut self, ui: &mut Ui) {
         let Some(dialog) = self.dialog else {
@@ -559,36 +550,34 @@ impl Studio {
             Dialog::Store => self.store(ui),
         }
     }
-    fn agents_dialog(&mut self, ui: &mut Ui) {
+    fn agent_row(&mut self, ui: &mut Ui, agent: &acp_client::Detected) {
+        use crate::chat::AdapterStatus;
         let t = self.t;
-        ui.label(label("Local editing keeps your footage on this device. An external agent can send text and tool results to its provider.", 13., t.muted));
-        ui.horizontal(|ui| {
-            if choice(ui, t, "Local editor", self.agent == "rules") {
-                self.agent = "rules".into();
-                self.dialog = None;
-            }
-            if choice(ui, t, "Scripted agent", self.agent == "mock") {
-                self.agent = "mock".into();
-                self.dialog = None;
-            }
-        });
-        ui.add_space(6.);
-        line(ui, t);
-        ui.label(heading("On this computer", 14., t.text));
-        for detected in &self.agents {
-            let name = detected
-                .adapter
-                .as_ref()
-                .map_or_else(|| detected.id.clone(), |a| a.name.clone());
+        let id = agent.id.as_str();
+        let name = match id {
+            "codex" => "Codex",
+            "claude" => "Claude Code",
+            _ => agent.adapter.as_ref().map_or(id, |a| a.name.as_str()),
+        };
+        let checking = matches!(self.agent_checks.get(id), Some(AdapterStatus::Checking(_)));
+        let chosen = self.agent == id && self.agent_ready();
+        let label_text = match (agent.adapter.is_some(), chosen) {
+            (false, _) => "Get adapter",
+            (true, true) => "Selected",
+            (true, false) => "Select",
+        };
+        ui.push_id(("agent",id), |ui| {
             ui.horizontal(|ui| {
-                ui.label(&name);
+                let width = (ui.available_width() - 246.).max(74.);
+                ui.allocate_ui(vec2(width,26.),|ui| {
+                    ui.add(egui::Label::new(heading(name,13.,t.text)).truncate()).on_hover_text(name);
+                });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if choice(ui, t, if detected.adapter.is_some() { "Select" } else { "Get adapter" }, self.agent == detected.id) {
-                        if detected.adapter.is_some() {
-                            self.agent = detected.id.clone();
-                            self.dialog = None;
+                    if choice(ui,t,label_text,self.agent==id) {
+                        if agent.adapter.is_some() {
+                            self.choose_agent(id.to_string());
                         } else {
-                            let id = detected.id.clone();
+                            let id = id.to_string();
                             self.busy = Some(Busy::Install);
                             self.bus.do_work("The adapter could not be installed. Check the agent CLI, sign in and retry.", move |bus| {
                                 let dir = acp_client::data_dir()?;
@@ -599,9 +588,79 @@ impl Studio {
                             });
                         }
                     }
+                    if agent.adapter.is_some() && button(ui,t,if checking { "Cancel check" } else { "Check connection" },None,Kind::Ghost)
+                        .on_hover_text("Start the adapter in an empty folder and check its CLI sign-in. No project or prompt is sent.").clicked() {
+                        self.check_adapter(agent.clone());
+                    }
                 });
             });
+            match self.agent_checks.get(id) {
+                Some(AdapterStatus::Checking(_)) => {
+                    ui.horizontal(|ui| { ui.add(egui::Spinner::new().size(14.)); ui.label(label("Checking ACP and sign-in…",12.,t.muted)); });
+                }
+                Some(AdapterStatus::Failed) => {
+                    ui.label(label("The adapter didn’t respond. Reinstall it or check its runtime, then try again.",12.,t.warning));
+                }
+                Some(AdapterStatus::Connected(info)) => {
+                    let version = info.version.as_ref().map(|v|format!("  ·  Adapter {v}")).unwrap_or_default();
+                    let (status,color) = match info.signed_in {
+                        Some(true) => ("CLI signed in", t.complete),
+                        Some(false) => ("Sign in required", t.warning),
+                        None => ("Adapter connected", t.strong),
+                    };
+                    ui.label(label(format!("ACP v{}{version}  ·  {status}",info.protocol),12.,color));
+                    if info.signed_in==Some(false) && let Some(command) = acp_client::login_command(id) {
+                        ui.horizontal(|ui| {
+                            ui.label(label(format!("Run {command} in a terminal."),12.,t.muted));
+                            if button(ui,t,"Copy command",None,Kind::Ghost).clicked() {
+                                ui.ctx().copy_text(command.into());
+                                self.status = "Copied the sign-in command. Run it in a terminal, then check again.".into();
+                            }
+                        });
+                    }
+                }
+                None => {}
+            }
+        });
+    }
+
+    fn agents_dialog(&mut self, ui: &mut Ui) {
+        let t = self.t;
+        ui.label(label("Footage stays on this computer. An external agent can send your messages, transcripts and tool results to its provider. Choose an agent you trust.", 13., t.muted));
+        if self.busy == Some(Busy::Install) {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(14.));
+                ui.label(label("Installing the adapter…", 13., t.muted));
+            });
+            return;
         }
+        if self.busy.is_some() {
+            ui.label(label(
+                "Finish or stop the current task before switching agents.",
+                13.,
+                t.warning,
+            ));
+            return;
+        }
+        if choice(ui, t, crate::chat::OFFLINE, self.agent == "rules") {
+            self.choose_agent("rules".into());
+        }
+        ui.label(label(
+            "Use built-in editing rules without chat or a sign-in.",
+            12.,
+            t.dim,
+        ));
+        ui.add_space(6.);
+        line(ui, t);
+        ui.label(heading("On this computer", 14., t.text));
+        if !self.agents.iter().any(|a| a.adapter.is_some()) {
+            ui.label(label("Choose Add agent to install an ACP adapter. Sign in through its CLI, then select the agent here.",13.,t.muted));
+        }
+        for detected in self.agents.clone() {
+            self.agent_row(ui, &detected);
+        }
+        ui.add_space(4.);
+        line(ui, t);
         if button(ui, t, "Add agent", Some(Icon::Plus), Kind::Secondary).clicked() {
             self.bus.do_work(
                 "The registry is unavailable. Check your connection and retry.",
@@ -612,10 +671,6 @@ impl Studio {
                     Ok(())
                 },
             );
-        }
-        if self.busy == Some(Busy::Install) {
-            ui.spinner();
-            ui.label("Installing the adapter…");
         }
         if !self.catalog.is_empty() {
             ui.add(

@@ -55,6 +55,7 @@ pub fn capabilities(server: &str) -> Vec<Value> {
             resolve["inputSchema"]["required"] = json!(["comment", "plan", "summary"]);
             list.push(resolve);
             list.extend([
+                simple("authoring_guide","List indexed source aliases, matched voice takes, minimum timings, delivery constraints and compact EditPlan notation. You choose all shots and their order.",true),
                 simple("get_brief","Read the project brief, delivery settings and style.",true),
                 tool("write_brief","Save the creative brief.",json!({"brief":text}),&["brief"],false),
                 simple("get_brand_kit","Read the selected logo, type and color settings.",true),
@@ -67,12 +68,13 @@ pub fn capabilities(server: &str) -> Vec<Value> {
                 tool("redo","Reapply an undone edit on this version.",json!({"id":id}),&["id"],false),
                 simple("get_history","Read recent project actions.",true),
                 tool("get_plan","Read an editable storyboard.",json!({"id":id}),&["id"],true),
-                tool("prepare_versions","Propose, validate and save every requested storyboard using the brief. Optionally supply one original rationale for each in order. Returns a compact digest.",json!({"rationales":{"type":"array","items":{"type":"string","minLength":1,"maxLength":200},"maxItems":10}}),&[],false),
+                tool("prepare_versions","Optional rule-based starting point. Saves the rule planner’s choices and records them as prepared. For agent-authored edits use validate_plan and write_plan.",json!({"rationales":{"type":"array","items":{"type":"string","minLength":1,"maxLength":200},"maxItems":10}}),&[],false),
                 simple("list_plans","Check all storyboards, durations, strategies and missing shots.",true),
                 simple("script_from_footage","Propose a script using only recorded speech.",true),
                 simple("hooks","Suggest opening moments from indexed takes.",true),
                 tool("missing_shot_graphic","Propose an editable graphic for the missing script line.",json!({"line":{"type":"integer","minimum":1}}),&["line"],true)
             ]);
+            crate::author::extend_schema(&mut list);
             list
         }
         "cutroom-render" => vec![

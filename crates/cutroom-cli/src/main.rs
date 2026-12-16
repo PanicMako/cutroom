@@ -19,7 +19,8 @@ enum Action {
         /// Override the brief's version count. Defaults to five for a new brief.
         #[arg(long,value_parser=clap::value_parser!(u8).range(1..=10))]
         versions: Option<u8>,
-        #[arg(long, default_value = "rules")]
+        /// Choose an ACP agent, auto for discovery, or rules for offline auto-edit without AI.
+        #[arg(long, default_value = "auto")]
         agent: String,
         /// Local speech mode. Sidecars reads matching SRT or WebVTT files without a download.
         #[arg(long, value_enum, default_value = "english")]
@@ -68,6 +69,7 @@ fn run(args: Args) -> anyhow::Result<()> {
     let brief = read_brief(brief, versions, full_pack)?;
     let selected = match agent.as_str() {
         "rules" => None,
+        #[cfg(feature = "test-agent")]
         "mock" => Some(acp_client::Agent::new(
             "mock",
             "Scripted agent",
@@ -105,7 +107,7 @@ fn run(args: Args) -> anyhow::Result<()> {
                     if safe
                         && (title.starts_with("mcp__")
                             || title.starts_with("cutroom-")
-                            || agent.id == "mock")
+                            || cfg!(feature = "test-agent") && agent.id == "mock")
                     {
                         eprintln!("{title}  {status}");
                     } else {
@@ -140,6 +142,10 @@ fn run(args: Args) -> anyhow::Result<()> {
 }
 fn main() {
     if let Err(e) = run(Args::parse()) {
+        if let Some(problem) = e.downcast_ref::<acp_client::AgentProblem>() {
+            eprintln!("{problem}");
+            std::process::exit(1);
+        }
         if e.is::<media_brain::SpeechUnavailable>() {
             eprintln!(
                 "Local transcription stopped. Connect once for the speech model or use --speech sidecars to work offline."
