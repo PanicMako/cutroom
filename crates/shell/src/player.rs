@@ -8,7 +8,7 @@ use egui::TextureHandle;
 use std::{
     io::Read,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::mpsc::{self, Receiver},
     thread,
     time::Instant,
@@ -31,8 +31,8 @@ impl Picture {
         let bus = bus.clone();
         let path = path.to_owned();
         thread::spawn(move || {
-            let mut command = Command::new("ffmpeg");
-            command.args(["-nostdin","-v","error","-threads","1","-ss",&format!("{:.6}",index as f64 / FPS),"-i"]).arg(path)
+            let mut command = project::ffmpeg();
+            command.args(["-nostdin","-v","error","-threads","1","-protocol_whitelist","file,pipe","-ss",&format!("{:.6}",index as f64 / FPS),"-i"]).arg(path)
                 .args(["-an","-vf","fps=24,scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2","-threads","1"]);
             if !streaming {
                 command.args(["-frames:v", "1"]);
@@ -160,15 +160,18 @@ impl Player {
         }
         self.last = now;
     }
+    pub fn listen(&mut self, bus: &Bus, path: &Path) {
+        if self.playing && !self.muted {
+            if self.audio.as_ref().is_none_or(|audio| audio.source != path) {
+                self.audio = Some(Playback::start(path.to_owned(), self.time, bus.clone()));
+            }
+        } else {
+            self.audio = None;
+        }
+    }
     pub fn request(&mut self, bus: &Bus, slot: usize, id: usize, path: PathBuf, duration: f64) {
         if slot == 0 {
-            if self.playing && !self.muted {
-                if self.audio.as_ref().is_none_or(|audio| audio.source != path) {
-                    self.audio = Some(Playback::start(path.clone(), self.time, bus.clone()));
-                }
-            } else {
-                self.audio = None;
-            }
+            self.listen(bus, &path);
         }
         let frame = (self.time.min(duration - 1. / FPS) * FPS).floor().max(0.) as u64;
         let stream = &mut self.video[slot];

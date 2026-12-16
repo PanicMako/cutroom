@@ -19,11 +19,17 @@ use std::{
 use ui_kit::{PERSONAS, action, heading, label};
 
 pub struct Editors {
+    /// Only an explicit Full editor, Open in Video, or Live request can
+    /// present a process. Normal persona changes remain inside the shell.
+    pub full: Option<usize>,
     pub tabs: HashMap<usize, Editor>,
+    pub next_project: Option<crate::worker::Import>,
+    pub exit_confirmed: bool,
     pub check: bool,
     pub origin: [i32; 2],
     pub focused: bool,
     pub minimized: bool,
+    pub idle_override: Option<Duration>,
     suspended: Arc<AtomicBool>,
     monitoring: bool,
     pub cover: usize,
@@ -37,11 +43,15 @@ impl Editors {
     pub fn new(check: bool) -> Self {
         let profiles = craft_adapter::ModuleHome::standard().root.join("editors");
         Self {
+            full: None,
             check,
             tabs: HashMap::new(),
+            next_project: None,
+            exit_confirmed: false,
             origin: [0; 2],
             focused: true,
             minimized: false,
+            idle_override: craft_host::idle_override(),
             suspended: Arc::default(),
             monitoring: false,
             cover: 0,
@@ -122,6 +132,153 @@ impl Editors {
     }
 }
 impl Studio {
+    pub fn full_editor(&self) -> bool {
+        self.persona != 0 && self.editors.full == Some(self.persona) && self.project.is_some()
+    }
+    pub fn use_quick_tools(&mut self) {
+        if self.persona == 1 {
+            self.live = false;
+            self.editors.seek = None;
+        }
+        self.editors.full = None;
+        self.editors.hide_except(0);
+    }
+    pub fn has_session(&self, tab: usize) -> bool {
+        self.editors
+            .tabs
+            .get(&tab)
+            .is_some_and(|e| matches!(e.status().phase, Phase::Starting | Phase::Ready))
+    }
+    pub fn any_session(&self) -> bool {
+        self.editors.tabs.keys().any(|&tab| self.has_session(tab))
+    }
+    pub(crate) fn resume_editor(&mut self, tab: usize) {
+        self.editors.next_project = None;
+        self.editors.full = Some(tab);
+        self.editors.seek = None;
+        self.switch(tab);
+        self.player.suspend();
+    }
+    pub fn leave_editors_dialog(&mut self, ui: &mut Ui, quit: bool) {
+        let t = self.t;
+        ui.label(label(
+            "Save your work in each open editor before continuing. Unsaved changes may be lost.",
+            14.,
+            t.text,
+        ));
+        ui.add_space(6.);
+        for (tab, name) in PERSONAS.iter().enumerate().skip(1) {
+            if self.has_session(tab) {
+                ui.horizontal(|ui| {
+                    ui.label(heading(*name, 14., t.text));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui_kit::choice(ui, t, &format!("Resume {name}"), false) {
+                            self.resume_editor(tab);
+                        }
+                    });
+                });
+            }
+        }
+        ui.add_space(8.);
+        ui_kit::line(ui, t);
+        ui.horizontal(|ui| {
+            if ui_kit::ghost(ui, t, "Stay here") {
+                self.dialog = None;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if quit {
+                    if action(ui, t, "Close editors and quit") {
+                        self.editors.exit_confirmed = true;
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                } else if action(ui, t, "Close and switch")
+                    && let Some(request) = self.editors.next_project.take()
+                {
+                    self.begin_import(request);
+                }
+            });
+        });
+    }
+    fn other_document(&self, tab: usize) -> bool {
+        self.has_session(tab)
+            && self.editors.tabs[&tab].launch.document != self.document(APPS[tab - 1])
+    }
+    fn close_editor(&mut self, tab: usize, replace: bool) {
+        self.dialog = None;
+        if self.editors.full == Some(tab) {
+            self.use_quick_tools();
+        }
+        let Some(mut editor) = self.editors.tabs.remove(&tab) else {
+            return;
+        };
+        editor.hide();
+        self.start(
+            crate::app::Busy::Editor,
+            &format!("Closing the full {} editor", PERSONAS[tab]),
+        );
+        self.bus.do_work(
+            "The editor could not close. Save your work and try again.",
+            move |bus| {
+                editor.shutdown();
+                bus.send(Message::EditorClosed { tab, replace });
+                Ok(())
+            },
+        );
+    }
+    pub fn end_editor_dialog(&mut self, ui: &mut Ui, tab: usize, replace: bool) {
+        let t = self.t;
+        let name = PERSONAS[tab];
+        let message = if replace {
+            format!(
+                "{name} has another document open. Save it in the full editor before switching."
+            )
+        } else {
+            format!("Save your work in {name} before closing it. You can continue in Quick tools.")
+        };
+        ui.label(label(message, 14., t.text));
+        ui.label(label(
+            "Unsaved edits in the full editor may be lost.",
+            13.,
+            t.warning,
+        ));
+        ui.add_space(8.);
+        ui.horizontal_wrapped(|ui| {
+            if ui_kit::ghost(ui, t, "Resume editor") {
+                self.resume_editor(tab);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if action(
+                    ui,
+                    t,
+                    if replace {
+                        "Switch documents"
+                    } else {
+                        "Close editor"
+                    },
+                ) {
+                    self.close_editor(tab, replace);
+                }
+            });
+        });
+    }
+    pub fn open_editor(&mut self) {
+        if self.project.is_none() || !self.check_editor_draft(self.persona) {
+            self.live = false;
+            return;
+        }
+        if self.other_document(self.persona) {
+            self.dialog = Some(Dialog::EndEditor {
+                tab: self.persona,
+                replace: true,
+            });
+            return;
+        }
+        if self.persona == 1 && self.approved {
+            self.editors.seek = Some(self.player.time);
+        }
+        self.editors.full = Some(self.persona);
+        self.player.suspend();
+    }
     fn start_live_preview(&mut self) {
         let Some(mut task) = self.editors.pending.take() else {
             return;
@@ -153,6 +310,7 @@ impl Studio {
                 return;
             }
         } else if self.persona == 1
+            && self.full_editor()
             && !self.approved
             && self.project.is_some()
             && !self.editors.tabs.contains_key(&1)
@@ -164,13 +322,50 @@ impl Studio {
         self.bus.run(task);
     }
     pub fn editor_input(&mut self, ctx: &Context) {
+        // Once a clean session ends, revisiting its tab should land in
+        // quick tools. Keep failed sessions available for explicit recovery.
+        let mut left_full = false;
+        self.editors.tabs.retain(|&tab, editor| {
+            let closed = editor.status().phase == Phase::Closed;
+            left_full |= closed && self.editors.full == Some(tab);
+            !closed
+        });
+        if left_full {
+            if self.editors.full == Some(1) {
+                self.live = false;
+                self.editors.seek = None;
+            }
+            self.editors.full = None;
+        }
         self.start_live_preview();
         let shortcut = self.editors.tabs.values().find_map(Editor::take_shortcut);
-        if let Some(i) = shortcut
+        if self.dialog.is_none()
+            && let Some(i) = shortcut
             && let Some(&tab) = self.available.get(i)
         {
             self.switch(tab);
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+    }
+    pub fn update_session_visibility(&mut self) {
+        let selected = if self.full_editor() { self.persona } else { 0 };
+        let delay = self
+            .editors
+            .idle_override
+            .unwrap_or_else(|| self.preferences.sessions.limit());
+        for (&tab, editor) in &mut self.editors.tabs {
+            // A modal can obscure the active document. Never count it as
+            // abandoned and never retire an editor an agent is working in.
+            editor.set_idle_limit(
+                if selected == tab || self.busy.is_some() || self.dialog.is_some() {
+                    Duration::MAX
+                } else {
+                    delay
+                },
+            );
+            if selected != tab || self.dialog.is_some() {
+                editor.hide();
+            }
         }
     }
     fn selection(&self, app: App) -> Option<Selection> {
@@ -195,12 +390,35 @@ impl Studio {
         })
     }
     fn document(&self, app: App) -> Option<PathBuf> {
+        if matches!(app, App::Vector | App::Animation) {
+            return self.workspace.artwork.document(app);
+        }
+        if app == App::Photo
+            && self.report.is_none()
+            && self.workspace.covers.has_draft(self.editors.cover)
+        {
+            return Some(
+                self.project
+                    .as_ref()?
+                    .root
+                    .join(format!("craft/photo/draft-{}.psd", self.editors.cover + 1)),
+            );
+        }
         let path = self
             .selection(app)?
             .document(self.plans.get(self.selected)?, self.report.is_none())?;
         Some(self.project.as_ref()?.root.join(path))
     }
     pub fn editor_publication(&mut self, ui: &mut Ui) {
+        if self.other_document(self.persona) {
+            if ui_kit::ghost(ui, self.t, "Open selected document") && self.busy.is_none() {
+                self.dialog = Some(Dialog::EndEditor {
+                    tab: self.persona,
+                    replace: true,
+                });
+            }
+            return;
+        }
         let Some(&app) = APPS.get(self.persona.wrapping_sub(1)) else {
             return;
         };
@@ -452,7 +670,7 @@ impl Studio {
                         }
                         _ => {}
                     }
-                    self.dialog = None;
+                    self.close_editor(tab, true);
                 }
             });
         });
@@ -486,11 +704,10 @@ impl Studio {
         let ctx = ui.ctx().clone();
         let mut restart = false;
         let existing = self.editors.tabs.get(&n);
-        if existing.is_none_or(|e| {
-            e.status().phase == Phase::Closed
-                || e.launch.root != root
-                || e.launch.document != document
-        }) {
+        // Changing the cut in Studio must never replace a hidden editor's
+        // document. Keep that session until the user confirms a switch.
+        let other = self.other_document(n);
+        if existing.is_none() {
             let launch = Launch {
                 app,
                 binary: app.desktop(),
@@ -525,6 +742,7 @@ impl Studio {
         }
         if state.phase == Phase::Ready
             && app == App::Video
+            && !other
             && let Some(s) = self.editors.seek.take()
             && let Some(ep) = state.endpoint
         {
@@ -539,7 +757,9 @@ impl Studio {
         }
         let t = self.t;
         let name = PERSONAS[n];
-        ui.add_space((ui.available_height() * 0.5 - 64.).max(0.));
+        let mut leave = false;
+        let mut raise = false;
+        ui.add_space((ui.available_height() * 0.5 - 84.).max(0.));
         ui.vertical_centered(|ui| match state.phase {
             Phase::Starting | Phase::Closed => {
                 ui.spinner();
@@ -571,9 +791,26 @@ impl Studio {
                 restart = action(ui, t, "Restart");
             }
             Phase::Ready => {
-                ui.label(heading(format!("{name} is open"), 18., t.muted));
+                // The OS may put the dock behind the host while switching
+                // Spaces. Leave recovery controls under the auxiliary window.
+                ui.label(heading(format!("{name}  ·  Full editor"), 20., t.text));
+                ui.label(label(
+                    "If the editor is hidden, bring it back into this pane.",
+                    13.,
+                    t.muted,
+                ));
+                ui.add_space(8.);
+                raise = action(ui, t, "Bring editor forward");
+                leave = ui_kit::ghost(ui, t, "Return to quick tools");
             }
         });
+        if raise {
+            editor.raise();
+        }
+        if leave {
+            self.use_quick_tools();
+            return true;
+        }
         if restart {
             let mut launch = editor.launch.clone();
             launch.recovery = true;

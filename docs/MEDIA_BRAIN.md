@@ -46,12 +46,42 @@ The database is switched to the new set of files in a transaction. Unfinished sc
 retain complete file analyses in the cache. A changed SRT or model invalidates the
 affected record. Keep the index separate from the input directory.
 
-A same-stem SRT or WebVTT has priority for supplied transcripts and known synthetic
-speech. Otherwise speech recognition runs locally, with 30-second working buffers.
-The first use downloads the requested checksummed Whisper weights to application
-data. Use `--model base.en` (default), `tiny.en`, `small.en`, multilingual `base`
-or a local path. The macOS build enables Metal. CUDA is opt-in. The
-`--no-default-features` build requires sidecars for speech.
+## Local transcription
+
+Select **Speech** on Drop or in Appearance before starting an edit. Each project
+keeps its own choice in `speech.json`. Changing the default leaves an open project,
+its search results and existing captions intact. For a new pass in a different
+language, import the original shoot into a new project.
+
+| Desktop | CLI option for `cutroom-cli run` | First use without subtitles |
+|---|---|---|
+| English | `--speech english` | Whisper `base.en`, about 148 MB |
+| Hindi | `--speech hindi` | Whisper `small-q5_1`, about 190 MB, with Hindi language and Devanagari hints |
+| Auto-detect | `--speech multilingual` | Multilingual `base`, about 148 MB |
+| Subtitles only | `--speech sidecars` | No model download. Clips without subtitles remain uncaptioned. |
+
+A matching SRT or WebVTT file takes priority in every mode. Place `सफर.srt`
+next to `सफर.mp4`, for example. Word times from a subtitle file are distributed
+across each cue. Automatic recognition can miss names, switch scripts or
+misinterpret mixed-language speech. Check the result before approving the
+storyboard. The Hindi option was tested on a short synthetic example, which
+produced Devanagari with several word errors. No accuracy guarantee is implied.
+
+On minimal Linux desktops install a system font for your script. The Ubuntu
+package recommends `fonts-noto-core`, which includes Noto Sans Devanagari.
+AppImage and Flatpak users can install it on the host before opening Studio.
+
+Recognition uses 30-second working buffers. Only the model request goes to
+the download host. Model files are verified by SHA-256 and cached in app data.
+The macOS build enables Metal with a CPU fallback. CUDA is opt-in. The
+`--no-default-features` build requires sidecars for speech. The standalone
+daemon also accepts `--model` with `base.en`, `tiny.en`, `small.en`, `base`,
+`small-q5_1` or a local model path, and `--language hi` with a multilingual
+model. A project cannot select an arbitrary model path.
+
+The analysis cache includes the language and model. The index upgrades the old
+word tokenizer in a transaction, retaining word timing. Combining marks matter
+in search, so Hindi words such as का and की remain distinct.
 
 Search combines FTS5 and cosine search over 384-dimensional sqlite-vec entries.
 Offline builds use hashed word and character n-gram counts. To use the
@@ -59,8 +89,14 @@ optional local BGE encoder, build with `--features semantic` and supply
 `--semantic` when indexing. Model weights are retrieved by FastEmbed on first use.
 Use the same feature when serving a semantic index. No footage goes to a model host.
 
+The decoder pairs each picture with its presentation timestamp. Proxies preserve
+the source cadence. This keeps shot boundaries, cursor and subject tracks, style
+pacing and sampled thumbnails aligned when a phone or a screen recorder changes
+frame rate. Older indexes use the original average-rate estimate until the next
+scan. That scan creates a separate timestamped proxy and thumbnail cache so a
+failed scan leaves the earlier project playable.
+
 Bins, salient regions, camera shake and mouse clicks are estimates. Short or sparse
-speech, patterned props and silent UI captures can confuse the heuristics. Shot
-times are converted from decoded frame numbers using the average frame rate.
-Variable-frame-rate originals can therefore drift. The style analyzer calls the
-read-only measurements directly, bypassing keyframe extraction and SQLite.
+speech, patterned props and silent UI captures can confuse the heuristics. The
+style analyzer calls the read-only measurements directly, bypassing keyframe
+extraction and SQLite.

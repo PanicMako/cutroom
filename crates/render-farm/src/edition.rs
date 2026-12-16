@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -65,14 +64,7 @@ impl Request {
             );
             ensure!(
                 media_brain::kind(&voice.path) == Some(media_brain::MediaKind::Audio)
-                    && !voice.path.components().any(|s| matches!(
-                        s.as_os_str()
-                            .to_str()
-                            .unwrap_or("")
-                            .to_ascii_lowercase()
-                            .as_str(),
-                        "style-ref" | "style-refs" | "style-references"
-                    )),
+                    && !media_brain::reference_path(&voice.path),
                 "Choose your own local audio recording."
             );
         }
@@ -108,11 +100,7 @@ fn ingest(
     ensure!(voice.consent, "Confirm that you own this recording.");
     let file = voice.path.canonicalize()?;
     ensure!(
-        file.is_file()
-            && !file.components().any(|c| matches!(
-                c.as_os_str().to_str().unwrap_or("").to_lowercase().as_str(),
-                "style-ref" | "style-refs" | "style-references"
-            )),
+        file.is_file() && !media_brain::reference_path(&file),
         "Choose your own recording."
     );
     let info = probe(&file)?;
@@ -125,7 +113,7 @@ fn ingest(
     );
     let key = hash(&file)?;
     let path = folder.join("narration.wav");
-    let result = Command::new("ffmpeg")
+    let result = project::ffmpeg()
         .args([
             "-nostdin",
             "-v",

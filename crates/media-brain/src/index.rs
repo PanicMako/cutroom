@@ -15,18 +15,20 @@ use std::{
     time::Duration,
 };
 
-const SCHEMA: &str = "analysis-3";
+const SCHEMA: &str = "analysis-4";
 const DIMS: usize = 384;
 #[derive(Clone, Debug)]
 pub struct Options {
     pub model: String,
+    pub language: Option<String>,
     pub workers: usize,
     pub semantic: bool,
 }
 impl Default for Options {
     fn default() -> Self {
         Self {
-            model: "base.en".into(),
+            model: crate::Speech::default().model().into(),
+            language: None,
             workers: std::thread::available_parallelism()
                 .map(|n| n.get() / 3)
                 .unwrap_or(1)
@@ -69,29 +71,94 @@ fn connect(path: &Path) -> Result<Connection> {
     db.busy_timeout(Duration::from_secs(30))?;
     Ok(db)
 }
+
+/// Older projects treated vowel marks as word boundaries, so e.g. a search
+/// for का also found की. Rebuild the tokenizer atomically, keeping word times
+/// and the rest of the index intact. No decoding or inference is needed.
+fn migrate_words(db: &mut Connection) -> Result<()> {
+    let version =
+        |conn: &Connection| conn.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0));
+    if version(db)? > 0 {
+        return Ok(());
+    }
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if version(&tx)? == 0 {
+        let existing = tx.table_exists(None, "words")?;
+        if existing {
+            tx.execute_batch("ALTER TABLE words RENAME TO words_legacy;")?;
+        }
+        tx.execute_batch(
+            "CREATE VIRTUAL TABLE words USING fts5(
+                text, media_id UNINDEXED, start UNINDEXED, end UNINDEXED,
+                tokenize='unicode61 remove_diacritics 2 categories ''L* N* Co Mn Mc Me''');",
+        )?;
+        if existing {
+            tx.execute_batch(
+                "INSERT INTO words (rowid, text, media_id, start, end)
+                 SELECT rowid, text, media_id, start, end FROM words_legacy;
+                 DROP TABLE words_legacy;",
+            )?;
+        }
+        tx.pragma_update(None, "user_version", 1)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+#[test]
+fn legacy_word_index_keeps_timings_and_distinguishes_vowel_signs() -> Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    db.execute_batch(
+        "CREATE VIRTUAL TABLE words USING fts5(text, media_id UNINDEXED, start UNINDEXED, end UNINDEXED, tokenize='unicode61 remove_diacritics 2');
+         INSERT INTO words VALUES ('का', 'first', 0.2, 0.6), ('की', 'second', 1.3, 1.9), ('CAFÉ', 'third', 2.2, 2.4);",
+    )?;
+    let find = |db: &Connection, word: &str| -> Result<Vec<(String, f64, f64)>> {
+        let mut query = db.prepare("SELECT media_id, start, end FROM words WHERE words MATCH ?")?;
+        Ok(query
+            .query_map([format!("\"{word}\"*")], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    };
+    assert_eq!(find(&db, "का")?.len(), 2);
+    migrate_words(&mut db)?;
+    migrate_words(&mut db)?;
+    assert_eq!(find(&db, "का")?, vec![("first".into(), 0.2, 0.6)]);
+    assert_eq!(find(&db, "की")?, vec![("second".into(), 1.3, 1.9)]);
+    assert_eq!(find(&db, "cafe")?, vec![("third".into(), 2.2, 2.4)]);
+    Ok(())
+}
 fn excluded(path: &Path) -> bool {
     let file = path
         .file_name()
         .unwrap_or_default()
         .to_string_lossy()
         .to_ascii_lowercase();
-    file.starts_with('.')
-        || file.ends_with(".cutroom")
-        || matches!(
-            file.as_str(),
-            "style-ref" | "style-refs" | "style-references"
-        )
+    file.starts_with('.') || file.ends_with(".cutroom")
 }
 pub fn sources(input: &Path) -> Result<Vec<PathBuf>> {
+    ensure!(
+        super::can_import(input),
+        "Choose a folder of original footage. Add references in the Style Library."
+    );
+    collect_sources(input, false)
+}
+/// Only the style analyzer accepts a reference folder as the root.
+pub fn reference_sources(input: &Path) -> Result<Vec<PathBuf>> {
+    collect_sources(input, true)
+}
+fn collect_sources(input: &Path, references: bool) -> Result<Vec<PathBuf>> {
     ensure!(input.is_dir(), "Choose a folder containing local footage.");
     let mut files = Vec::new();
-    for entry in walkdir::WalkDir::new(input)
-        .into_iter()
-        .filter_entry(|e| e.depth() == 0 || !excluded(e.path()))
-    {
+    for entry in walkdir::WalkDir::new(input).into_iter().filter_entry(|e| {
+        e.depth() == 0 || (!excluded(e.path()) && (references || !super::reference_path(e.path())))
+    }) {
         let entry = entry?;
         let path = entry.path();
-        if kind(path).is_some() && path.is_file() {
+        if kind(path).is_some()
+            && path.is_file()
+            && (references || !entry.path_is_symlink() || super::can_import(path))
+        {
             files.push(path.to_owned());
         }
     }
@@ -167,8 +234,9 @@ impl Index {
     pub fn open(root: &Path) -> Result<Self> {
         fs::create_dir_all(root.join("proxies"))?;
         let root = root.canonicalize()?;
-        let db = connect(&root.join("index.sqlite"))?;
+        let mut db = connect(&root.join("index.sqlite"))?;
         db.execute_batch(include_str!("index.sql"))?;
+        migrate_words(&mut db)?;
         Ok(Self { db, root })
     }
     pub fn scan(
@@ -177,6 +245,10 @@ impl Index {
         options: &Options,
         progress: impl Fn(Progress) + Sync,
     ) -> Result<Library> {
+        ensure!(
+            !super::reference_path(input),
+            "Use the Style Library to measure references."
+        );
         let input = input.canonicalize()?;
         ensure!(
             input != self.root,
@@ -186,7 +258,16 @@ impl Index {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(options.workers.clamp(1, 8))
             .build()?;
-        let model_key = if Path::new(&options.model).is_file() {
+        let captions_only = options.model == crate::Speech::Sidecars.model();
+        let language = options.language.as_deref();
+        ensure!(
+            !captions_only || language.is_none(),
+            "Choose a speech model to specify a language."
+        );
+        let transcriber = (!captions_only)
+            .then(|| Transcriber::new(&options.model).with_language(language))
+            .transpose()?;
+        let model_key = if !captions_only && Path::new(&options.model).is_file() {
             hash(Path::new(&options.model))?
         } else {
             options.model.clone()
@@ -200,7 +281,11 @@ impl Index {
                         .map(|p| hash(&p))
                         .transpose()?
                         .unwrap_or_default();
-                    let key = format!("{SCHEMA}:{sha}:{subtitle}:{model_key}");
+                    let mut key = format!("{SCHEMA}:{sha}:{subtitle}:{model_key}");
+                    if let Some(lang) = language {
+                        key.push(':');
+                        key.push_str(lang);
+                    }
                     let id = hex::encode(Sha256::digest(
                         path.strip_prefix(&input)?
                             .to_string_lossy()
@@ -223,7 +308,6 @@ impl Index {
         for file in inputs {
             groups.entry(file.sha.clone()).or_default().push(file);
         }
-        let transcriber = Transcriber::new(&options.model);
         let root = &self.root;
         let count = Mutex::new(0);
         let groups = groups.into_values().collect::<Vec<_>>();
@@ -253,13 +337,17 @@ impl Index {
                             old.id = file.id;
                             old
                         } else {
-                            let m = analyze(&file.path, root, &file.id, file.sha, &transcriber)
-                                .with_context(|| {
-                                    format!(
-                                        "Analyzing {}",
-                                        file.path.file_name().unwrap_or_default().to_string_lossy()
-                                    )
-                                })?;
+                            let m =
+                                analyze(&file.path, root, &file.id, file.sha, transcriber.as_ref())
+                                    .with_context(|| {
+                                        format!(
+                                            "Analyzing {}",
+                                            file.path
+                                                .file_name()
+                                                .unwrap_or_default()
+                                                .to_string_lossy()
+                                        )
+                                    })?;
                             db.execute(
                                 "INSERT OR REPLACE INTO cache(key,analysis) VALUES(?1,?2)",
                                 params![file.key, serde_json::to_string(&m)?],

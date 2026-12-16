@@ -25,7 +25,7 @@ diff --git a/apps/effectcraft/src/window_embed.rs b/apps/effectcraft/src/window_
 new file mode 100644
 --- /dev/null
 +++ b/apps/effectcraft/src/window_embed.rs
-@@ -0,0 +1,185 @@
+@@ -0,0 +1,255 @@
 +//! Optional borderless hosting. The parent owns placement, never the editor model.
 +//! Without both environment switches, startup and input are unchanged.
 +use std::io::{BufRead as _, Read as _, Write as _};
@@ -43,11 +43,27 @@ new file mode 100644
 +
 +pub fn configure(mut options: eframe::NativeOptions) -> eframe::NativeOptions {
 +    if port().is_some() {
++        // Hosted windows should not register as another app in the Dock
++        // or take focus from the document that requested them.
++        #[cfg(target_os = "macos")]
++        {
++            let previous = options.event_loop_builder.take();
++            options.event_loop_builder = Some(Box::new(move |events| {
++                use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
++                if let Some(setup) = previous {
++                    setup(events);
++                }
++                events
++                    .with_activation_policy(ActivationPolicy::Accessory)
++                    .with_activate_ignoring_other_apps(false);
++            }));
++        }
 +        options.centered = false;
 +        options.persist_window = false;
 +        options.viewport = options
 +            .viewport
 +            .with_decorations(false)
++            .with_taskbar(false)
 +            .with_active(false)
 +            .with_visible(false)
 +            .with_maximized(false)
@@ -56,6 +72,36 @@ new file mode 100644
 +            .with_resizable(false);
 +    }
 +    options
++}
++
++#[cfg(target_os = "macos")]
++struct Placement {
++    window: isize,
++    raise: Arc<std::sync::atomic::AtomicBool>,
++}
++
++#[cfg(target_os = "macos")]
++impl egui::Plugin for Placement {
++    fn debug_name(&self) -> &'static str {
++        "Host placement"
++    }
++
++    fn input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
++        if input.viewport_id != egui::ViewportId::ROOT || !self.raise.swap(false, Ordering::Relaxed)
++        {
++            return;
++        }
++        if let Some(main) = objc2::MainThreadMarker::new() {
++            let app = objc2_app_kit::NSApplication::sharedApplication(main);
++            for view in app.windows().iter() {
++                if view.windowNumber() == self.window && view.isVisible() {
++                    // Changing the level alone leaves an auxiliary window in
++                    // its previous Space. Reorder it without taking key focus.
++                    view.orderFrontRegardless();
++                }
++            }
++        }
++    }
 +}
 +
 +struct Shortcuts(Arc<AtomicU8>);
@@ -114,16 +160,38 @@ new file mode 100644
 +    let ctx = cc.egui_ctx.clone();
 +    let shortcut = Arc::new(AtomicU8::new(0));
 +    ctx.add_plugin(Shortcuts(shortcut.clone()));
++    let accessory: Option<bool>;
++    #[cfg(not(target_os = "macos"))]
++    {
++        accessory = None;
++    }
 +    #[cfg(target_os = "macos")]
-+    if let Some(main) = objc2::MainThreadMarker::new() {
-+        use objc2_app_kit::{NSApplication, NSWindowCollectionBehavior as Behavior};
-+        for view in NSApplication::sharedApplication(main).windows().iter() {
++    let raise = Arc::new(std::sync::atomic::AtomicBool::new(false));
++    #[cfg(target_os = "macos")]
++    {
++        use objc2_app_kit::{
++            NSApplication, NSApplicationActivationPolicy, NSWindowCollectionBehavior as Behavior,
++        };
++        let Some(main) = objc2::MainThreadMarker::new() else {
++            return;
++        };
++        let native = NSApplication::sharedApplication(main);
++        accessory = Some(native.activationPolicy() == NSApplicationActivationPolicy::Accessory);
++        for view in native.windows().iter() {
++            if view.parentWindow().is_some() {
++                continue;
++            }
++            ctx.add_plugin(Placement {
++                window: view.windowNumber(),
++                raise: raise.clone(),
++            });
 +            view.setHasShadow(false);
 +            view.setCollectionBehavior(
 +                Behavior::MoveToActiveSpace
 +                    | Behavior::FullScreenAuxiliary
 +                    | Behavior::IgnoresCycle,
 +            );
++            break;
 +        }
 +    }
 +    std::thread::spawn(move || {
@@ -193,13 +261,15 @@ new file mode 100644
 +                if show && window.is_visible() != Some(true) {
 +                    window.set_visible(true);
 +                }
++                #[cfg(target_os = "macos")]
++                raise.store(show && front, Ordering::Relaxed);
 +                previous = Some(state);
 +                ctx.request_repaint();
 +            }
 +            let size = window.inner_size();
 +            let pos = window.inner_position().ok().map(|p| (p.x, p.y));
 +            let reply = serde_json::json!({
-+                "serial":id, "position":pos, "size":[size.width,size.height], "visible":window.is_visible(),
++                "serial":id, "accessory":accessory, "position":pos, "size":[size.width,size.height], "visible":window.is_visible(),
 +                "decorated":window.is_decorated(), "focus":window.has_focus(),
 +                "shortcut":shortcut.swap(0, Ordering::Relaxed), "scale":window.scale_factor()
 +            });

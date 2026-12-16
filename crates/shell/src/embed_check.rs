@@ -230,6 +230,11 @@ fn exercise(
     }
     if step == Recovered {
         let project = session.execute(Inspect)?;
+        ensure!(
+            !session.can_suspend(&state),
+            "The recovered document could be closed by the idle timer."
+        );
+        proof["idle_protected"] = json!(true);
         let journal = session.execute(Autosave)?;
         ensure!(
             project["dirty"] == true && project["root"].to_string().contains("Recovery proof"),
@@ -254,7 +259,7 @@ fn exercise(
 /// Go through the same executable and scoped stdio specification an ACP
 /// client receives, then compare with changes that only exist in memory.
 fn relay_sees_unsaved_timeline(root: &Path, endpoint: &Endpoint) -> Result<()> {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let servers = mcp_hub::TaskServers::new(
         root,
         &mcp_hub::sibling("cutroom-mcp")?,
@@ -269,8 +274,8 @@ fn relay_sees_unsaved_timeline(root: &Path, endpoint: &Endpoint) -> Result<()> {
         video.args[0] == "--relay" && video.env.is_empty(),
         "Expected private relay."
     );
-    let mut child = Command::new(&video.command)
-        .args(&video.args)
+    let mut child = video
+        .launch_command()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;

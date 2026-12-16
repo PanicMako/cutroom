@@ -2,11 +2,13 @@ use super::{
     Probe,
     probe::{Decode, ffmpeg},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
+    io::BufRead,
     path::{Path, PathBuf},
+    process::Command,
 };
 
 const W: usize = 160;
@@ -25,6 +27,10 @@ pub struct Point {
 pub struct Visual {
     pub frames: u64,
     pub cuts: Vec<u64>,
+    /// Presentation seconds for each frame number in `cuts`. Earlier indexes
+    /// only contain frame numbers and retain the previous average-rate mapping.
+    #[serde(default)]
+    pub cut_times: Vec<f64>,
     pub sharpness: f64,
     pub shake: f64,
     pub edge_density: f64,
@@ -48,6 +54,67 @@ pub struct Visual {
     #[serde(default)]
     pub typing: Vec<crate::Span>,
     pub subject: Vec<Point>,
+}
+
+impl Visual {
+    pub fn shots(&self, probe: &Probe) -> Vec<crate::Span> {
+        if probe.fps <= 0. {
+            return vec![];
+        }
+        let end = if probe.duration > 0. {
+            probe.duration
+        } else {
+            self.frames as f64 / probe.fps
+        };
+        let mut start = 0.;
+        let mut spans = Vec::with_capacity(self.cuts.len() + 1);
+        for (i, &frame) in self.cuts.iter().enumerate() {
+            let at = self
+                .cut_times
+                .get(i)
+                .copied()
+                .unwrap_or(frame as f64 / probe.fps);
+            if at > start && at < end {
+                spans.push(crate::Span { start, end: at });
+                start = at;
+            }
+        }
+        if end > start {
+            spans.push(crate::Span { start, end });
+        }
+        spans
+    }
+}
+
+// The encoder emits and flushes one numeric row before writing each frame.
+// Preserve the demuxer's time base so rapid frames never round to the same
+// nominal frame number. No second decode or full list of timestamps is needed.
+fn timed_output(command: &mut Command, pipe: &str) {
+    command.args([
+        "-threads",
+        "1",
+        "-fps_mode",
+        "passthrough",
+        "-enc_time_base:v",
+        "demux",
+        "-stats_enc_pre",
+        pipe,
+        "-stats_enc_pre_fmt",
+        "{n} {pts} {tb}",
+    ]);
+}
+
+fn presentation_time(line: &str, expected: u64) -> Option<f64> {
+    let mut fields = line.split_ascii_whitespace();
+    let n = fields.next()?.parse::<u64>().ok()?;
+    let pts = fields.next()?.parse::<i64>().ok()?;
+    let (num, den) = fields.next()?.split_once('/')?;
+    let num = num.parse::<u32>().ok()?;
+    let den = den.parse::<u32>().ok()?;
+    if n != expected || fields.next().is_some() || num == 0 || den == 0 || pts == i64::MIN {
+        return None;
+    }
+    Some((pts as f64 * f64::from(num) / f64::from(den)).max(0.))
 }
 
 struct Stats {
@@ -227,8 +294,7 @@ struct Trends {
     typing: typing::Typing,
 }
 impl Trends {
-    fn compare(&mut self, v: &mut Visual, prev: &Stats, now: &Stats, fps: f64) {
-        let t = v.frames as f64 / fps;
+    fn compare(&mut self, v: &mut Visual, prev: &Stats, now: &Stats, t: f64) {
         let hist: f64 = prev
             .hist
             .iter()
@@ -262,6 +328,7 @@ impl Trends {
             && v.cuts.last().is_none_or(|last| v.frames - last > 2);
         if cut {
             v.cuts.push(v.frames);
+            v.cut_times.push(t);
             if avg > 0.16 {
                 v.hard_cuts += 1;
             }
@@ -340,25 +407,30 @@ impl Trends {
 /// Read-only pass used by both the index and style analysis. Decoded images
 /// live only for the current and previous frame.
 pub fn analyze_visual(path: &Path, probe: &Probe) -> Result<Visual> {
+    ensure!(
+        probe.video_codec.is_some(),
+        "Choose a file with a picture track."
+    );
     let mut cmd = ffmpeg(path);
+    // stderr carries only timing rows. Raw RGB frames use stdout.
+    cmd.args(["-v", "quiet"]);
+    timed_output(&mut cmd, "pipe:2");
     cmd.args([
         "-map",
         "0:v:0",
         "-an",
         "-vf",
         "scale=160:90:flags=area",
-        "-fps_mode",
-        "passthrough",
         "-pix_fmt",
         "rgb24",
         "-f",
         "rawvideo",
         "pipe:1",
     ]);
-    let mut stream = Decode::start(cmd)?;
+    let (mut stream, mut timestamps) = Decode::with_timestamps(cmd)?;
+    let mut row = String::new();
     let mut frame = vec![0; N * 3];
     let mut v = Visual::default();
-    let fps = probe.fps.max(1.);
     let mut prev = None;
     let mut trends = Trends::default();
     let mut votes = [0u64; 64];
@@ -371,11 +443,14 @@ pub fn analyze_visual(path: &Path, probe: &Probe) -> Result<Visual> {
             bytes == frame.len(),
             "The video ended within a frame. Check the source."
         );
+        row.clear();
+        timestamps.read_line(&mut row)?;
+        let at = presentation_time(&row, v.frames)
+            .context("Cannot read picture timing. Convert this source and try again.")?;
         let stats = frame_stats(&frame);
         if let Some(prev) = &prev {
-            trends.compare(&mut v, prev, &stats, fps);
+            trends.compare(&mut v, prev, &stats, at);
         }
-        let at = v.frames as f64 / fps;
         if v.subject.last().is_none_or(|p| at - p.at >= 0.5) || v.cuts.last() == Some(&v.frames) {
             let (x, y) = subject::locate(&frame, &stats);
             v.subject.push(Point { at, x, y });
@@ -450,15 +525,12 @@ pub(crate) fn keyframes(
     probe: &Probe,
 ) -> Result<Vec<Keyframe>> {
     fs::create_dir_all(folder)?;
-    let fps = probe.fps.max(1.);
-    let interval = (3. * fps).round() as u64;
-    let mut frames = visual.cuts.clone();
-    frames.extend((0..visual.frames).step_by(interval as usize));
-    frames.sort_unstable();
-    frames.dedup();
-    // Avoid linear expression-tree depth in the FFmpeg evaluator. The
-    // periodic samples are one predicate even for hours of footage.
-    let mut expr = format!("not(mod(n\\,{interval}))");
+    // Sample the first frame at or after each three-second boundary. Select
+    // by time for periodic samples and by exact decoded frame number for cuts.
+    let mut expr = "not(n)".to_owned();
+    if probe.fps > 0. {
+        expr.push_str(r"+gt(floor(t/3)\,floor(prev_t/3))");
+    }
     if !visual.cuts.is_empty() {
         expr.push('+');
         expr.push_str(&cut_expression(&visual.cuts));
@@ -476,22 +548,23 @@ pub(crate) fn keyframes(
     } else {
         command.arg("-vf").arg(filter);
     }
-    let status = command
-        .args(["-fps_mode", "vfr", "-q:v", "3", "-threads", "1", "-y"])
+    timed_output(&mut command, "pipe:1");
+    let output = command
+        .args(["-q:v", "3", "-y"])
         .arg(folder.join("%06d.jpg"))
-        .status()?;
+        .output()?;
     ensure!(
-        status.success(),
+        output.status.success() && !output.stdout.is_empty(),
         "Cannot sample keyframes. Install a current FFmpeg build and retry."
     );
-    frames
-        .iter()
+    std::str::from_utf8(&output.stdout)?
+        .lines()
         .enumerate()
-        .map(|(i, n)| {
+        .map(|(i, row)| {
             let file = folder.join(format!("{:06}.jpg", i + 1));
             ensure!(file.metadata()?.len() > 0, "A sampled frame was empty.");
             Ok(Keyframe {
-                at: *n as f64 / fps,
+                at: presentation_time(row, i as u64).context("Cannot read the keyframe time.")?,
                 path: file,
             })
         })
@@ -509,9 +582,46 @@ fn changing_all_pixels_counts_as_a_cut() {
         &mut v,
         &frame_stats(&vec![4; N * 3]),
         &frame_stats(&vec![230; N * 3]),
-        24.,
+        0.125,
     );
     assert_eq!(v.cuts, [3]);
+    assert_eq!(v.cut_times, [0.125]);
+}
+
+#[test]
+fn frame_clock_rejects_missing_or_out_of_order_samples() {
+    assert_eq!(presentation_time("7 90090 1/90000\r\n", 7), Some(1.001));
+    for row in [
+        "",
+        "6 90 1/90",
+        "7 N/A 1/90",
+        "7 90 0/90",
+        "7 90 1/0",
+        "7 90 1/90 extra",
+    ] {
+        assert_eq!(presentation_time(row, 7), None, "{row}");
+    }
+}
+
+#[test]
+fn earlier_indexes_can_reopen_without_a_cut_clock() -> Result<()> {
+    let mut data = serde_json::to_value(Visual {
+        frames: 60,
+        cuts: vec![12, 42],
+        ..Default::default()
+    })?;
+    data.as_object_mut().unwrap().remove("cut_times");
+    let old: Visual = serde_json::from_value(data)?;
+    let spans = old.shots(&Probe {
+        duration: 2.5,
+        fps: 24.,
+        ..Default::default()
+    });
+    assert_eq!(spans.len(), 3);
+    assert_eq!((spans[0].start, spans[0].end), (0., 0.5));
+    assert_eq!((spans[1].start, spans[1].end), (0.5, 1.75));
+    assert_eq!((spans[2].start, spans[2].end), (1.75, 2.5));
+    Ok(())
 }
 
 #[test]

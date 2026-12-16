@@ -35,8 +35,10 @@ an original effect has its own license.
   waveform with the source cuts to measure caption drift. Its 2 kHz comparison grid
   resolves 0.5 ms. A zero estimate is subject to that quantization.
 
-The media brain and verifier need local FFmpeg and ffprobe executables on PATH.
-The editor programs do all creative project construction and delivery exports.
+The desktop package brings its own FFmpeg and ffprobe. Source builds need
+both tools on PATH. Editor CLIs create native documents, render compositions,
+mix tracks and deliver the final timelines. The worker also uses FFmpeg for
+analysis, playback, preparing media, animation encoding and verification.
 See [upstream notes](UPSTREAM_NOTES.md) for pinned editor tools.
 
 ## Review and export
@@ -44,15 +46,20 @@ See [upstream notes](UPSTREAM_NOTES.md) for pinned editor tools.
 The desktop starts in Simple mode. Switch to Pro to show installed editors in the
 shared toolbar. The sliders button or Cmd/Ctrl+, opens Appearance. Choose Sky,
 Mint, Iris, Apricot or Graphite, then Dark or Light. Cmd/Ctrl+Shift+L changes
-the color mode. These choices are local to the device.
+the color mode. **Agent panel → Hide** gives the preview more room. Cutroom
+remembers the theme, panel visibility and Simple or Pro selection on this
+device. Opening a project never restores a full-editor session automatically.
 
 1. Drop a shoot or choose **Try demo**. Use the transcript search to find words
    inside clips. **Hide flagged** filters the view without deleting files.
 2. In Brief, choose a platform and a preset. Brand kit accepts a local logo and
    a cube LUT. Hook lab renders a three-second audition. Script can assemble a
    draft from recorded lines. Give each missing line its own treatment.
-3. Review the storyboard thumbnails, reorder beats or adjust captions, then
-   approve the preview render. The first cut is playable while others finish.
+3. Pick a storyboard card to see its scenes, titles and captions. On a narrower
+   window use the version numbers above the current card. **Earlier** and
+   **Later** move a scene. **Reset version** removes that cut's pending edits.
+   **Approve and preview** saves the storyboards and begins rendering. The
+   first cut is playable while others finish.
 4. Compare two cuts on a shared clock. Space toggles playback. Scrub to a
    moment and try “faster here”, “use another take” or “louder music”. History
    shows the affected fields. Cmd/Ctrl+Z undoes the selected version's last
@@ -65,6 +72,11 @@ the color mode. These choices are local to the device.
    locks the series look. Reuse them from **My templates** in another brief.
    A new script, changed source or interrupted planning pass requires fresh
    approval. The old files stay on disk.
+7. **Show exports** and **Show publishing copy** open the finished cuts in
+   Cutroom. Choose a cut and a format. Changing the format keeps your place.
+   Click a chapter to seek to it. **Copy post** copies the title, description,
+   hashtags and chapters exactly as saved in `post.txt`. **Show folder** opens
+   the delivery folder in your file manager. Nothing is posted automatically.
 
 For the same delivery from the CLI, add `--full-pack`. Optionally provide
 `--brief /path/to/brief.json`. Explicit `--versions` takes precedence over the
@@ -81,9 +93,32 @@ Try one version of the branded sample with the included [launch brief](../templa
 target/release/cutroom-cli run --in fixtures/launch-demo --out out/brand-demo --agent rules --brief templates/launch-brief.json --versions 1
 ```
 
+### Quick tools
+
+Choose **Pro** and select a tool. The timeline uses the current preview.
+Click a shot or drag the playhead. **Space** plays the cut. Pick another
+version from the menu above the picture. **Edit this moment** sends a note
+for the current time and selected version. Try “faster here” and check History.
+
+| Tool | A first edit |
+|---|---|
+| Video | **Scene** changes shot order and captions. **Picture** swaps a take, zoom or transition while keeping the dialogue. **Trim** shortens the scene to the playhead and moves the remaining layers with the cut. |
+| Motion | Add a title, lower third or callout. Set its start and duration within the shot. |
+| Photo | Choose one of three covers and **Pick frame**. Scrub to a frame, enter a headline and **Save cover**. The master pass rebuilds saved choices at delivery resolution. |
+| Sound | Adjust dialogue, choose the music bed and set the gain reduction under speech. **Check levels** measures the rendered movie. |
+| Vector | Add ovals or boxes, adjust size, fill, corners and layer order, then **Save artwork**. **Logo** adds the saved PNG to the brand kit. |
+| Animation | Set **Start** and **End** positions by dragging, then choose the easing and length. **Use Vector layers** brings over your shapes. **Save scene** creates a native scene, poster and movie. |
+
+For Video, Motion and Sound, choose **Apply changes** to update the plan and
+render the revised preview. Switching tabs preserves drafts. Before exporting,
+changing projects or quitting, review or discard the remaining drafts. The
+saved artwork and scene folders keep earlier versions under `craft/vector`
+and `craft/animation`. Editing in a full editor can add detail that the
+quick controls cannot represent. Save and publish that document explicitly.
+
 ### Editing published files by hand
 
-Open the editor for the asset you want to change. Video's **Timeline**,
+Choose **Full editor** for the asset you want to change. Video's **Timeline**,
 Motion's **Compositions**, Photo's **Thumbnails (3)** and Sound's **Mix**
 choose a document. Save in the editor first. Use the context row to update
 the linked output.
@@ -120,7 +155,9 @@ consent control. The initial movie remains intact.
 
 ### Reproducing the checks
 
-`just edit-check` uses a fresh project and all four editing modules. It saves
+`just workspace-check` exercises all six quick tools, draft protection,
+review notes and undo. It also checks that no full editors were launched.
+`just edit-check` uses a fresh project and four editing modules. It saves
 changes through their public adapters, checks the original documents and
 backup records, hashes decoded frames and audio, then reopens the new movie.
 `just e2e-full` also checks the agent comment, revision, undo, redo, mixed cut,

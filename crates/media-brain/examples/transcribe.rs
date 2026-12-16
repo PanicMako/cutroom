@@ -6,7 +6,9 @@ fn main() -> anyhow::Result<()> {
         .next()
         .ok_or_else(|| anyhow::anyhow!("Choose an audio or video file."))?;
     let model = args.next().unwrap_or_else(|| "base.en".into());
-    let words = Transcriber::new(&model).transcribe(std::path::Path::new(&path))?;
+    let words = Transcriber::new(&model)
+        .with_language(args.next().as_deref())?
+        .transcribe(std::path::Path::new(&path))?;
     anyhow::ensure!(
         !words.is_empty(),
         "No speech was detected. Check the audio channel."

@@ -4,7 +4,7 @@ use crate::{
 };
 use egui::{
     Align, Align2, CentralPanel, Frame, Layout, Margin, Modal, Panel, Rect, ScrollArea, Sense,
-    Stroke, Ui, pos2, vec2,
+    Stroke, Ui, vec2,
 };
 use ui_kit::*;
 fn strip(t: Palette, pad: i8) -> Frame {
@@ -37,7 +37,7 @@ impl Studio {
                 ui.horizontal_centered(|ui| self.topbar(ui));
             });
         Panel::top("context")
-            .exact_size(50.)
+            .exact_size(56.)
             .frame(strip(t, 20))
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| self.context(ui));
@@ -67,6 +67,14 @@ impl Studio {
                     });
                 });
         }
+        if !self.side
+            || self.persona != 0
+            || self.project.is_some()
+            || self.busy.is_some()
+            || self.dialog.is_some()
+        {
+            self.store.first_run = false;
+        }
         if self.side {
             let width = (ui.available_width() * 0.235).clamp(258., 322.);
             Panel::right("assistant")
@@ -86,7 +94,13 @@ impl Studio {
                         .corner_radius(24)
                         .stroke(Stroke::new(1., t.edge)),
                 )
-                .show(ui, |ui| self.assistant(ui));
+                .show(ui, |ui| {
+                    if self.store.first_run {
+                        self.tool_offer(ui);
+                    } else {
+                        self.assistant(ui);
+                    }
+                });
         }
         CentralPanel::no_frame()
             .frame(Frame::NONE.fill(t.bg))
@@ -105,6 +119,15 @@ impl Studio {
         ui.spacing_mut().item_spacing.x = 5.;
         let (r, res) = ui.allocate_exact_size(vec2(30., 30.), Sense::click());
         mark(ui.painter(), r, t);
+        res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "About"));
+        if res.has_focus() {
+            ui.painter().rect_stroke(
+                r.expand(2.),
+                10,
+                Stroke::new(1.5, t.strong),
+                egui::StrokeKind::Outside,
+            );
+        }
         if res.on_hover_text("About").clicked() {
             self.dialog = Some(Dialog::About);
         }
@@ -129,6 +152,7 @@ impl Studio {
             t,
             &self.available[..count],
             self.persona,
+            std::array::from_fn(|n| self.has_session(n)),
             ui.available_width() - reserve,
         );
         if let Some(tool) = rail.selected {
@@ -138,13 +162,15 @@ impl Studio {
         if rail.open_store {
             self.store.selected = None;
             self.store.confirm = None;
-            self.store.agent_tab = false;
+            self.store.page = crate::modules::Page::Editors;
             self.store.message.clear();
             self.dialog = Some(Dialog::Store);
         }
         self.toolbar = Some(rail);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if button(ui, t, "Export", Some(Icon::Export), Kind::Primary).clicked() {
+            if button(ui, t, "Export", Some(Icon::Export), Kind::Primary).clicked()
+                && self.check_drafts(false)
+            {
                 self.switch(0);
                 if self.revised_brief() {
                     self.step = 1;
@@ -167,113 +193,231 @@ impl Studio {
                 ui,
                 t,
                 Icon::Panel,
-                if self.side {
+                if self.store.first_run {
+                    "Hide tool suggestions"
+                } else if self.side {
                     "Hide agent panel"
                 } else {
                     "Show agent panel"
                 },
             ) {
-                self.side = !self.side;
+                self.show_panel(!self.side);
             }
             if glyph(
                 ui,
                 t,
                 Icon::Settings,
-                "Appearance · Choose a theme or switch color modes",
+                "Appearance · Themes, panels and speech",
             ) {
                 self.dialog = Some(Dialog::Appearance);
             }
             divider(ui, t);
-            if button(
+            let choose = format!("Choose an agent · {agent}");
+            if named_button(
                 ui,
                 t,
                 if show_name { &agent } else { "" },
                 Some(Icon::Agent),
                 Kind::Ghost,
+                &choose,
             )
-            .on_hover_text(format!("Choose an agent · {agent}"))
+            .on_hover_text(choose)
             .clicked()
             {
                 self.dialog = Some(Dialog::Agents);
             }
         });
     }
+    fn studio_steps(&mut self, ui: &mut Ui) {
+        let t = self.t;
+        // Review and Export become accessible together. A new preview still
+        // needs a review, and a changed brief invalidates older checkpoints.
+        let ready = std::array::from_fn::<_, 5, _>(|i| self.can_step(i));
+        let finished = self.report.is_some() && ready[4];
+        let done = [
+            ready[1],
+            ready[2],
+            ready[3],
+            self.step == 4 || finished,
+            finished,
+        ];
+        let stages = std::array::from_fn(|i| {
+            if !ready[i] {
+                Stage::Upcoming
+            } else if done[i] {
+                Stage::Complete
+            } else {
+                Stage::Ready
+            }
+        });
+        let shadow = ui.visuals().window_shadow;
+        let flow = workflow(ui, t, self.step, stages, |response, step| {
+            let (heading_text, copy, title, target) = if self.busy.is_some() {
+                (
+                    "One task is still running",
+                    "Finish the current task or stop it in the agent panel.",
+                    "Got it",
+                    None,
+                )
+            } else if !ready[1] {
+                (
+                    "Start with footage",
+                    "Drop in your clips or try the full workflow with a sample project.",
+                    "Use sample project",
+                    None,
+                )
+            } else if !ready[2] {
+                (
+                    "Plan your versions",
+                    if self.revised_brief() {
+                        "Your brief has changed. Plan new versions or restore your previous brief."
+                    } else {
+                        "Set your goal and length in Brief, then choose Plan versions."
+                    },
+                    "Go to Brief",
+                    Some(1),
+                )
+            } else {
+                (
+                    "Approve a storyboard",
+                    "Check the storyboards in Versions, then choose Approve and preview.",
+                    "Go to Versions",
+                    Some(2),
+                )
+            };
+            egui::Popup::from_toggle_button_response(response)
+                .align(egui::RectAlign::BOTTOM)
+                .layout(Layout::top_down(Align::Min))
+                .frame(card(t, 17).shadow(shadow))
+                .width(252.)
+                .gap(8.)
+                .show(|ui| {
+                    ui.set_width(252.);
+                    ui.label(label(
+                        format!("Step {}  ·  {}", step + 1, STEPS[step]),
+                        12.,
+                        t.strong,
+                    ));
+                    ui.label(heading(heading_text, 15., t.text));
+                    ui.add(egui::Label::new(label(copy, 13.5, t.muted)).wrap());
+                    ui.add_space(6.);
+                    let glyph = if target.is_some() {
+                        Icon::Arrow
+                    } else if self.busy.is_none() {
+                        Icon::Play
+                    } else {
+                        Icon::Check
+                    };
+                    if button(ui, t, title, Some(glyph), Kind::Primary).clicked() {
+                        ui.close();
+                        if let Some(target) = target {
+                            self.step = target;
+                        } else if self.busy.is_none() {
+                            self.import(vec![project::demo()]);
+                        }
+                    }
+                });
+        });
+        if let Some(step) = flow.selected {
+            self.step = step;
+        }
+        self.workflow = Some(flow);
+    }
     fn context(&mut self, ui: &mut Ui) {
         let t = self.t;
         if self.persona == 0 {
-            ui.spacing_mut().item_spacing.x = 5.;
-            for (i, &step) in STEPS.iter().enumerate() {
-                let active = i == self.step;
-                let enabled = self.can_step(i);
-                let color = if active {
-                    t.strong
-                } else if enabled {
-                    t.text
-                } else {
-                    t.dim
-                };
-                let font = if active { bold(13.) } else { regular(13.) };
-                let w = ui
-                    .painter()
-                    .layout_no_wrap(step.into(), font.clone(), color)
-                    .size()
-                    .x;
-                let (r, resp) = ui.allocate_exact_size(
-                    vec2(w + 37., 32.),
-                    if enabled {
-                        Sense::click()
-                    } else {
-                        Sense::hover()
-                    },
-                );
-                let c = pos2(r.min.x + 12., r.center().y);
-                let done = i < 4 && self.can_step(i + 1);
-                let painter = ui.painter();
-                if done {
-                    painter.circle_filled(c, 9., t.selected);
-                    icon(painter, c, 12., Icon::Check, t.strong);
-                } else {
-                    painter.circle_stroke(c, 8.5, Stroke::new(1., color));
-                    painter.text(
-                        c,
-                        Align2::CENTER_CENTER,
-                        (i + 1).to_string(),
-                        bold(10.),
-                        color,
-                    );
-                }
-                painter.text(
-                    pos2(r.min.x + 28., c.y),
-                    Align2::LEFT_CENTER,
-                    step,
-                    font,
-                    color,
-                );
-                if active {
-                    painter.hline(r.x_range(), r.bottom() + 7., Stroke::new(2., t.strong));
-                }
-                if enabled
-                    && resp
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                {
-                    self.step = i;
-                }
-                if i + 1 < STEPS.len() {
-                    ui.label(label("›", 17., t.edge.lerp_to_gamma(t.dim, 0.65)));
-                }
-            }
+            self.studio_steps(ui);
         } else {
+            self.workflow = None;
             let pos = self.persona;
-            ui.label(heading(PERSONAS[pos], 14., t.text));
-            divider(ui, t);
-            for (i, &s) in CONTEXT[pos].iter().enumerate() {
-                if ghost(ui, t, s) {
-                    self.editor_action(pos, i);
+            let full = self.full_editor();
+            let enabled = self.project.is_some();
+            let actions = CONTEXT[pos];
+            let mut command = None;
+            Frame::NONE
+                .corner_radius(24)
+                .fill(t.rail)
+                .stroke(Stroke::new(1., t.rail_edge))
+                .inner_margin(Margin::symmetric(4, 3))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 1.;
+                        for (i, &s) in actions.iter().enumerate() {
+                            if button(
+                                ui,
+                                t,
+                                s,
+                                (i == 0).then_some(Icon::persona(pos)),
+                                if i == 0 { Kind::Active } else { Kind::Ghost },
+                            )
+                            .clicked()
+                            {
+                                command = Some(i);
+                            }
+                        }
+                    });
+                });
+            if let Some(i) = command
+                && !self.quick_action(pos, i)
+            {
+                self.editor_action(pos, i);
+            }
+            if enabled && self.persona == pos {
+                let (text, tip) = if full {
+                    (
+                        "Quick tools",
+                        "Use the in-window tools and keep your full editor session available",
+                    )
+                } else {
+                    (
+                        "Full editor",
+                        "Open the professional editor in this pane. Save there before switching documents.",
+                    )
+                };
+                if ui
+                    .add_enabled_ui(full || self.busy.is_none(), |ui| {
+                        button(ui, t, text, Some(Icon::Panel), Kind::Secondary)
+                            .on_hover_text(tip)
+                            .clicked()
+                    })
+                    .inner
+                {
+                    if full {
+                        self.use_quick_tools();
+                    } else {
+                        self.open_editor();
+                    }
                 }
             }
-            if self.persona == pos {
+            if full && self.persona == pos {
                 self.editor_publication(ui);
+            }
+            if self.persona == pos
+                && self.has_session(pos)
+                && ui
+                    .add_enabled_ui(self.busy.is_none(), |ui| {
+                        let caption = if ui.available_width() > 360. {
+                            "Close session"
+                        } else {
+                            ""
+                        };
+                        named_button(
+                            ui,
+                            t,
+                            caption,
+                            Some(Icon::Close),
+                            Kind::Ghost,
+                            "Close session",
+                        )
+                        .on_hover_text("Close the full editor and free its memory")
+                        .clicked()
+                    })
+                    .inner
+            {
+                self.dialog = Some(Dialog::EndEditor {
+                    tab: pos,
+                    replace: false,
+                });
             }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -290,15 +434,32 @@ impl Studio {
             );
             if pro != self.pro {
                 self.pro = pro;
+                self.preferences.layout(self.pro, self.side);
                 if !pro {
+                    self.live = false;
+                    self.use_quick_tools();
                     self.switch(0);
                 }
             }
             if let Some(p) = &self.project
-                && ui.available_width() > 220.
+                && ui.available_width() > 145.
             {
-                ui.add_space(14.);
-                ui.add(egui::Label::new(label(&p.settings.name, 12., t.muted)).truncate());
+                ui.add_space(10.);
+                let name = &p.settings.name;
+                if ui
+                    .add_enabled(
+                        self.busy.is_none(),
+                        egui::Button::new(label(format!("{name}  ▾"), 12.5, t.muted))
+                            .truncate()
+                            .corner_radius(15)
+                            .fill(t.card),
+                    )
+                    .accessible_name(format!("Projects · {name}"))
+                    .on_hover_text("Open a recent project or show this project’s folder")
+                    .clicked()
+                {
+                    self.dialog = Some(Dialog::Projects);
+                }
             }
         });
     }
@@ -310,23 +471,47 @@ impl Studio {
             ui.label(heading("Agent", 16., t.text));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if glyph(ui, t, Icon::Close, "Collapse panel") {
-                    self.side = false;
+                    self.show_panel(false);
                 }
                 if self.pro
                     && ui
-                        .checkbox(&mut self.live, "Live")
-                        .on_hover_text("Follow edits in Video")
+                        .add_enabled(
+                            self.project.is_some(),
+                            egui::Checkbox::new(&mut self.live, "Live"),
+                        )
+                        .on_disabled_hover_text("Open a project to follow edits in Video")
+                        .on_hover_text("Follow edits in the full Video editor")
                         .changed()
-                    && self.live
                 {
-                    self.switch(1);
+                    if self.live {
+                        self.switch(1);
+                        if self.persona == 1 {
+                            self.open_editor();
+                        } else {
+                            self.live = false;
+                        }
+                    } else if self.editors.full == Some(1) {
+                        self.editors.full = None;
+                    }
                 }
             });
         });
         line(ui, t);
         ui.add_space(7.);
         let busy = self.busy.is_some();
-        let bottom = if busy { 156. } else { 112. };
+        let can_note = !busy
+            && self.approved
+            && !self.revised_brief()
+            && !self.full_editor()
+            && matches!(self.persona, 1..=4)
+            && self.selected < self.plans.len();
+        let bottom = if busy {
+            156.
+        } else if can_note {
+            226.
+        } else {
+            112.
+        };
         let feed_height = (ui.available_height() - bottom).max(150.);
         ScrollArea::vertical()
             .id_salt("notes")
@@ -395,7 +580,9 @@ impl Studio {
                     }
                 }
             });
-        if let Some((reason, tx)) = self.approval.clone() {
+        if can_note {
+            self.moment_note(ui);
+        } else if let Some((reason, tx)) = self.approval.clone() {
             ui.label(label(reason, 13., t.warning));
             ui.horizontal(|ui| {
                 for (text, val) in [("Allow once", true), ("Decline", false)] {
@@ -405,10 +592,18 @@ impl Studio {
                     }
                 }
             });
-        } else if self.busy == Some(Busy::Install) {
+        } else if matches!(self.busy, Some(Busy::Install | Busy::Editor)) {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(label("Updating modules…", 13., t.muted));
+                ui.label(label(
+                    if self.progress.0.is_empty() {
+                        "Updating modules…"
+                    } else {
+                        &self.progress.0
+                    },
+                    13.,
+                    t.muted,
+                ));
             });
         } else if busy {
             ui.add(egui::Label::new(label(&self.progress.0, 12.5, t.muted)).wrap());
@@ -460,6 +655,12 @@ impl Studio {
         let mut open = true;
         let t = self.t;
         let name = match dialog {
+            Dialog::Pending(_) => "Keep your changes?",
+            Dialog::LeaveEditors { quit: false } => "Switch projects?",
+            Dialog::LeaveEditors { quit: true } => "Close open editors?",
+            Dialog::EndEditor { replace: true, .. } => "Open a different document?",
+            Dialog::EndEditor { replace: false, .. } => "Close the full editor?",
+            Dialog::Cuts => "Choose a version",
             Dialog::Documents => match self.persona {
                 1 => "Choose a timeline",
                 2 => "Choose a composition",
@@ -470,6 +671,7 @@ impl Studio {
             Dialog::Sound => "Music under dialogue",
             Dialog::ChangeDocument { .. } => "Switch documents?",
             Dialog::Narration => "Narration and captions",
+            Dialog::Exports => "Finished cuts",
             Dialog::Brand => "Brand kit",
             Dialog::Styles => "Style library",
             Dialog::Script => "Script",
@@ -479,6 +681,8 @@ impl Studio {
             Dialog::Mix => "Mix and match",
             Dialog::History => "Edit history",
             Dialog::Appearance => "Appearance",
+            Dialog::Speech => "Transcription",
+            Dialog::Projects => "Projects",
             Dialog::Store => "Modules",
             Dialog::Needs => "Editors needed for this project",
             Dialog::Agents => "Choose an agent",
@@ -486,6 +690,7 @@ impl Studio {
         };
         let width = match dialog {
             Dialog::Appearance => 577.,
+            Dialog::Exports => 844.,
             Dialog::Store | Dialog::Hooks | Dialog::Styles => 604.,
             Dialog::Brand | Dialog::History | Dialog::Narration => 678.,
             _ => 480.,
@@ -530,10 +735,15 @@ impl Studio {
     }
     fn dialog_body(&mut self, ui: &mut Ui, dialog: Dialog) {
         match dialog {
+            Dialog::Pending(pending) => self.pending_dialog(ui, pending),
+            Dialog::LeaveEditors { quit } => self.leave_editors_dialog(ui, quit),
+            Dialog::EndEditor { tab, replace } => self.end_editor_dialog(ui, tab, replace),
+            Dialog::Cuts => self.cuts_dialog(ui),
             Dialog::Documents => self.documents_dialog(ui),
             Dialog::Sound => self.sound_dialog(ui),
             Dialog::ChangeDocument { tab, index } => self.change_document_dialog(ui, tab, index),
             Dialog::Narration => self.narration_dialog(ui),
+            Dialog::Exports => self.exports_dialog(ui),
             Dialog::About => {
                 let t = self.t;
                 ui.label(heading(&project::BRAND.name, 28., t.text));
@@ -551,6 +761,12 @@ impl Studio {
                 if ghost(ui, t, "Appearance") {
                     self.dialog = Some(Dialog::Appearance);
                 }
+                if ghost(ui, t, "Updates") {
+                    self.store.page = crate::modules::Page::Updates;
+                    self.store.confirm = None;
+                    self.store.message.clear();
+                    self.dialog = Some(Dialog::Store);
+                }
             }
             Dialog::Brand => self.brand_dialog(ui),
             Dialog::Styles => self.style_dialog(ui),
@@ -561,6 +777,8 @@ impl Studio {
             Dialog::Mix => self.mix_dialog(ui),
             Dialog::History => self.history_dialog(ui),
             Dialog::Appearance => self.appearance_dialog(ui),
+            Dialog::Speech => self.speech_dialog(ui),
+            Dialog::Projects => self.projects_dialog(ui),
             Dialog::Agents => self.agents_dialog(ui),
             Dialog::Needs => self.needs(ui),
             Dialog::Store => self.store(ui),
@@ -734,55 +952,96 @@ impl Studio {
         };
     }
     fn editor(&mut self, ui: &mut Ui) {
-        if self.native_editor(ui) {
+        if self.full_editor() && self.native_editor(ui) {
+            return;
+        }
+        if self.project.is_some() {
+            self.workspace(ui);
             return;
         }
         let t = self.t;
         let n = self.persona;
         let area = ui.max_rect();
-        let c = area.center() - vec2(0., 75.);
-        let badge = Rect::from_center_size(c, vec2(62., 62.));
-        ui.painter().rect_filled(badge, 18, t.selected);
-        icon(ui.painter(), c, 33., Icon::persona(n), t.strong);
-        let heading = [
-            "Studio",
-            "Video timeline",
-            "Motion graphics",
-            "Photo covers",
-            "Sound mix",
-            "Vector artwork",
-            "Animation scenes",
-        ][n];
-        ui.painter().text(
-            c + vec2(0., 64.),
+        let layout = Rect::from_center_size(
+            area.center(),
+            vec2(
+                (area.width() - 54.).min(690.),
+                (area.height() - 42.).min(430.),
+            ),
+        );
+        let painter = ui.painter();
+        painter.rect(
+            layout,
+            28,
+            t.panel,
+            Stroke::new(1., t.edge),
+            egui::StrokeKind::Inside,
+        );
+        let c = layout.center();
+        tool_art(painter, c - vec2(0., 97.), t, n);
+        painter.text(
+            c - vec2(0., 2.),
             Align2::CENTER_CENTER,
-            heading,
-            bold(26.),
+            crate::workspace::TITLES[n],
+            bold(25.),
             t.text,
         );
-        let copy = if self.project.is_none() {
-            "Start a project in Studio to work here."
-        } else if self.approved {
-            "Your editable projects are ready."
-        } else {
-            "Approve a storyboard in Studio to prepare the editable project."
-        };
-        ui.painter().text(
-            c + vec2(0., 104.),
+        let help = [
+            "",
+            "Trim shots, reorder scenes and adjust captions on your timeline.",
+            "Give a scene a title, time a callout or make a lower third.",
+            "Pick a frame, write a headline and save an editable cover.",
+            "Balance the dialogue, lower music under speech and add effects.",
+            "Layer and color shapes, then use your artwork in a brand kit.",
+            "Set two keyframes and turn your artwork into a moving scene.",
+        ][n];
+        painter.text(
+            c + vec2(0., 34.),
             Align2::CENTER_CENTER,
-            copy,
+            help,
             regular(14.),
             t.muted,
         );
-        ui.add_space((area.height() * 0.5 + 64.).max(0.));
+        painter.text(
+            c + vec2(0., 60.),
+            Align2::CENTER_CENTER,
+            "Drop files here, open a project or explore the sample.",
+            regular(13.),
+            t.dim,
+        );
+        let mut tools = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(Rect::from_center_size(c + vec2(0., 109.), vec2(407., 38.)))
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        if button(
+            &mut tools,
+            t,
+            "Choose files",
+            Some(Icon::File),
+            Kind::Primary,
+        )
+        .clicked()
+        {
+            self.bus.pick(crate::worker::Picker::Files);
+        }
+        if button(
+            &mut tools,
+            t,
+            "Open project",
+            Some(Icon::Folder),
+            Kind::Secondary,
+        )
+        .clicked()
+        {
+            self.bus.pick(crate::worker::Picker::Open);
+        }
+        if button(&mut tools, t, "Try demo", Some(Icon::Play), Kind::Secondary).clicked() {
+            self.import(vec![project::demo()]);
+        }
+        ui.add_space((area.height() * 0.5 + 141.).max(0.));
         ui.vertical_centered(|ui| {
-            if let Some(p) = &self.project
-                && self.approved
-            {
-                if action(ui, t, "Show project files") {
-                    self.reveal(p.root.join("craft"));
-                }
-            } else if action(ui, t, "Go to Studio") {
+            if ghost(ui, t, "Go to Studio") {
                 self.switch(0);
             }
         });

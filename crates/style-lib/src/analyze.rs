@@ -36,9 +36,17 @@ pub fn analyze(file: &Path, name: &str) -> Result<StyleCard> {
     } else {
         Default::default()
     };
-    let mut lengths = shot_lengths(&v.cuts, v.frames, p.fps)?;
+    let mut lengths = v
+        .shots(&p)
+        .into_iter()
+        .map(|s| s.end - s.start)
+        .collect::<Vec<_>>();
+    ensure!(
+        lengths.len() == v.cuts.len() + 1,
+        "Check the frame timestamps in the style reference."
+    );
     let first = lengths[0];
-    let typical = v.frames as f64 / p.fps;
+    let typical = lengths.iter().sum::<f64>();
     let per_min = 60. / typical;
     lengths.sort_by(f64::total_cmp);
     let median = median(&lengths).unwrap();
@@ -138,7 +146,7 @@ pub fn analyze_many(files: &[impl AsRef<Path>], name: &str) -> Result<StyleCard>
     for path in files {
         let path = path.as_ref();
         if path.is_dir() {
-            for source in media_brain::sources(path)? {
+            for source in media_brain::reference_sources(path)? {
                 if media_brain::kind(&source) == Some(MediaKind::Video) {
                     cards.push(analyze(&source, name)?)
                 }

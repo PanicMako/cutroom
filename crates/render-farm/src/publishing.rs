@@ -23,12 +23,10 @@ fn short(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
         return text;
     }
-    let trimmed = text.chars().take(limit - 1).collect::<String>();
+    let trimmed = planner::bounded_text(&text, limit - 1);
     format!(
         "{}…",
-        trimmed
-            .rsplit_once(' ')
-            .map_or(trimmed.as_str(), |(head, _)| head)
+        trimmed.rsplit_once(' ').map_or(trimmed, |(head, _)| head)
     )
 }
 fn chapter_title(role: Role) -> &'static str {
@@ -94,10 +92,11 @@ impl Copy {
         }
         let description = short(&content.join(" "), 480);
         let tag = |s: &str| {
-            s.chars()
-                .filter(|c| c.is_alphanumeric())
-                .take(34)
-                .collect::<String>()
+            let clean = s
+                .chars()
+                .filter(|&c| media_brain::word_character(c))
+                .collect::<String>();
+            planner::bounded_text(&clean, 34).to_owned()
         };
         let mut hashtags = vec![];
         for topic in [title, brief.builtin.label(), tagline, brief.goal.label()] {
@@ -133,6 +132,16 @@ impl Copy {
         }
         result
     }
+    /// The viewer's clipboard and the exported text file use the same copy.
+    pub fn post(&self) -> String {
+        format!(
+            "{}\n\n{}\n\n{}\n\n{}",
+            self.title,
+            self.description,
+            self.hashtags.join(" "),
+            self.chapter_text()
+        )
+    }
     pub fn save(&self, project: &Project, version: &str) -> Result<PathBuf> {
         ensure!(
             (1..=10).any(|n| version == format!("v{n}")),
@@ -143,10 +152,7 @@ impl Copy {
         fs::create_dir_all(&root)?;
         let chapters = self.chapter_text();
         let tags = self.hashtags.join(" ");
-        let copy = format!(
-            "{}\n\n{}\n\n{tags}\n\n{chapters}",
-            self.title, self.description
-        );
+        let copy = self.post();
         for (filename, content) in [
             ("title.txt", &self.title),
             ("description.txt", &self.description),

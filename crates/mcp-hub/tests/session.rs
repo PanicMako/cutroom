@@ -17,10 +17,24 @@ fn create() -> Result<(tempfile::TempDir, Project)> {
     Ok((dir, p))
 }
 #[test]
-fn seven_actual_stdio_servers_initialize_list_and_enforce_scopes() -> Result<()> {
+fn nine_actual_stdio_servers_initialize_list_and_enforce_scopes() -> Result<()> {
     let (_dir, p) = create()?;
     let specs = servers(&p.root, Path::new(env!("CARGO_BIN_EXE_cutroom-mcp")));
-    assert_eq!(specs.len(), 7);
+    assert_eq!(specs.len(), 9);
+    assert_eq!(
+        specs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+        [
+            "cutroom-index",
+            "cutroom-project",
+            "cutroom-render",
+            "video",
+            "motion",
+            "photo",
+            "sound",
+            "vector",
+            "animation"
+        ]
+    );
     for spec in specs {
         let mut child = Command::new(&spec.command)
             .args(&spec.args)
@@ -62,6 +76,35 @@ fn seven_actual_stdio_servers_initialize_list_and_enforce_scopes() -> Result<()>
         assert_eq!(read_message(&mut out)?["result"]["isError"], true);
         drop(input);
         assert!(child.wait()?.success());
+    }
+    Ok(())
+}
+#[test]
+fn artwork_tools_open_only_the_current_project_design() -> Result<()> {
+    use craft_adapter::App;
+    use render_farm::artwork::Design;
+    let (_dir, project) = create()?;
+    for (app, mut design) in [
+        (App::Vector, Design::default()),
+        (App::Animation, Design::scene()),
+    ] {
+        design.frames = 5;
+        let mut hub = Hub::new(&project.root, app.id())?;
+        let open = format!("{}.open", app.id());
+        let inspect = format!("{}.inspect", app.id());
+        assert!(hub.call(&open, &json!({})).is_err());
+        let saved = design.save(&project, app, &render_farm::Queue::default())?;
+        assert!(hub.call(&open, &json!({"path":saved})).is_err());
+        hub.call(&open, &json!({}))?;
+        let state = hub.call(&inspect, &json!({}))?;
+        assert!(!state.is_null());
+        let marker = project
+            .root
+            .join("craft")
+            .join(app.id())
+            .join("latest.json");
+        project::save_json(&marker, &"../other-project")?;
+        assert!(hub.call(&open, &json!({})).is_err());
     }
     Ok(())
 }
@@ -155,6 +198,31 @@ fn path_injection_and_unlisted_fields_leave_other_files_untouched() -> Result<()
         server.call("get_history", &json!({}))?[0]["detail"],
         Value::Null
     );
+    Ok(())
+}
+
+#[test]
+fn live_relay_waits_for_a_complete_request_across_writes() -> Result<()> {
+    use interprocess::local_socket::{Stream, prelude::*};
+    use media_brain::service::socket_name;
+    use std::{io::Write, thread, time::Duration};
+
+    let (_dir, p) = create()?;
+    let bin = Path::new(env!("CARGO_BIN_EXE_cutroom-mcp"));
+    let ep = craft_adapter::Endpoint::new(craft_adapter::App::Video, 49861)?;
+    let group = mcp_hub::TaskServers::new(&p.root, bin, &[ep])?;
+    let spec = group.specs.iter().find(|s| s.name == "video").unwrap();
+    let mut stream = Stream::connect(socket_name(&spec.args[1])?)?;
+    // Accept runs on a 10 ms interval. Give it the header first, just as
+    // when the sender gets descheduled halfway through serializing a call.
+    stream.write_all(br#"{"id":42,"method":"tools/"#)?;
+    stream.flush()?;
+    thread::sleep(Duration::from_millis(100));
+    stream.write_all(b"list\"}\n")?;
+    stream.flush()?;
+    let reply = read_message(&mut BufReader::new(&stream))?;
+    assert_eq!(reply["id"], 42);
+    assert_eq!(reply["result"]["tools"].as_array().unwrap().len(), 3);
     Ok(())
 }
 

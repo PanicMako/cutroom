@@ -66,7 +66,18 @@ fn main() -> Result<()> {
             if let Some(ep) = s.endpoint {
                 sleep(Duration::from_millis(400));
                 let mut session = ep.session(Duration::from_secs(10))?;
-                let state = session.execute(Intent::UiInspect)?;
+                let mut state = session.execute(Intent::UiInspect)?;
+                if app == App::Photo && state["dialogs"].as_array().is_some_and(|d| !d.is_empty()) {
+                    // This probe owns a temporary profile and a generated document.
+                    // Never make a graphics preference choice in a user's editor.
+                    session.execute(Intent::KeepSoftwareGraphics(&state))?;
+                    state = session.execute(Intent::UiInspect)?;
+                    ensure!(
+                        state["dialogs"].as_array().is_some_and(Vec::is_empty),
+                        "Photo's software graphics notice did not close."
+                    );
+                    println!("Using software graphics in the temporary Photo profile");
+                }
                 println!(
                     "state keys {:?}",
                     state.as_object().unwrap().keys().collect::<Vec<_>>()

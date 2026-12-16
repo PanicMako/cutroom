@@ -15,6 +15,18 @@ pub enum Kind {
     Warning,
 }
 pub fn button(ui: &mut Ui, t: Palette, text: &str, glyph: Option<Icon>, kind: Kind) -> Response {
+    named_button(ui, t, text, glyph, kind, text)
+}
+
+/// Preserve the accessible name when the visible caption collapses to an icon.
+pub fn named_button(
+    ui: &mut Ui,
+    t: Palette,
+    text: &str,
+    glyph: Option<Icon>,
+    kind: Kind,
+    name: &str,
+) -> Response {
     let small = matches!(kind, Kind::Chip | Kind::On);
     let pad = if small { 11. } else { 14. };
     let font = if small { regular(12.5) } else { bold(13.) };
@@ -36,7 +48,13 @@ pub fn button(ui: &mut Ui, t: Palette, text: &str, glyph: Option<Icon>, kind: Ki
     };
     let (r, response) =
         ui.allocate_exact_size(vec2(width, if small { 30. } else { 35. }), Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), text));
+    response.widget_info(|| {
+        if matches!(kind, Kind::Active | Kind::On) {
+            WidgetInfo::selected(Role::Button, ui.is_enabled(), true, name)
+        } else {
+            WidgetInfo::labeled(Role::Button, ui.is_enabled(), name)
+        }
+    });
     let hovered = response.hovered();
     let (bg, fg, edge) = match kind {
         Kind::Primary => (
@@ -105,9 +123,23 @@ pub fn ghost(ui: &mut Ui, t: Palette, text: &str) -> bool {
     button(ui, t, text, None, Kind::Ghost).clicked()
 }
 pub fn glyph(ui: &mut Ui, t: Palette, what: Icon, tip: &str) -> bool {
-    button(ui, t, "", Some(what), Kind::Ghost)
+    named_button(ui, t, "", Some(what), Kind::Ghost, tip)
         .on_hover_text(tip)
         .clicked()
+}
+
+/// Read custom-painted copy in the same logical order as the nearby controls.
+pub fn painted_label(
+    ui: &mut Ui,
+    at: egui::Pos2,
+    align: Align2,
+    text: &str,
+    font: egui::FontId,
+    color: C,
+) {
+    let rect = ui.painter().text(at, align, text, font, color);
+    let response = ui.allocate_rect(rect, Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, ui.is_enabled(), text));
 }
 pub fn choice(ui: &mut Ui, t: Palette, text: &str, selected: bool) -> bool {
     button(

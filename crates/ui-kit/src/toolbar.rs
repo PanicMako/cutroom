@@ -95,6 +95,7 @@ pub fn toolbar(
     t: Palette,
     visible: &[usize],
     active: usize,
+    sessions: [bool; PERSONAS.len()],
     max_width: f32,
 ) -> Toolbar {
     let count = visible.len() as f32;
@@ -176,10 +177,16 @@ pub fn toolbar(
         } else {
             "Ctrl+"
         };
-        if response
-            .on_hover_text(format!("{}   ·   {modifier}{}", GUIDE[n], index + 1))
-            .clicked()
-        {
+        let mut tip = format!("{}   ·   {modifier}{}", GUIDE[n], index + 1);
+        if sessions[n] {
+            painter.circle_filled(
+                pos2(r.center().x, r.bottom() - 4.5),
+                2.,
+                if on { t.ink } else { t.strong },
+            );
+            tip.push_str("\nFull editor open · Use Close session to free its memory");
+        }
+        if response.on_hover_text(tip).clicked() {
             selected = Some(n);
         }
     }
@@ -209,7 +216,7 @@ pub fn toolbar(
         if add.hovered() { t.strong } else { t.muted },
     );
     let open_store = add
-        .on_hover_text("Add editors or manage installed modules")
+        .on_hover_text("Manage editors, agents and updates")
         .clicked();
     Toolbar {
         bounds,

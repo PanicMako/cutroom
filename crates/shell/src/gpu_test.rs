@@ -104,7 +104,7 @@ pub fn run(args: Options, start: Instant) -> Result<()> {
         gpu: gpu.clone(),
         target: None,
     };
-    let ctx = Context::default();
+    let ctx = desktop_context();
     let mut creation = eframe::CreationContext::_new_kittest(ctx.clone());
     creation.wgpu_render_state = Some(gpu.clone());
     let mut frame = eframe::Frame::_new_kittest();
@@ -158,4 +158,34 @@ pub fn run(args: Options, start: Instant) -> Result<()> {
         // Drive the same 60 Hz presentation cadence when there is no swapchain.
         std::thread::sleep(Duration::from_secs_f64(1. / 60.).saturating_sub(tick.elapsed()));
     }
+}
+
+fn desktop_context() -> Context {
+    let ctx = Context::default();
+    // Match eframe's native fallback for scripts outside the bundled Inter faces.
+    ctx.add_font_provider(std::sync::Arc::new(
+        egui_system_font_provider::SystemFontProvider::new(),
+    ));
+    ctx
+}
+
+// macOS ships the Indic system faces. Minimal Linux desktops may have no
+// Devanagari fonts installed, so this is a CoreText integration test.
+#[cfg(target_os = "macos")]
+#[test]
+fn filenames_in_both_interface_weights_use_system_fallback() {
+    let ctx = desktop_context();
+    ui_kit::fonts(&ctx);
+    ctx.set_missing_glyph_policy(egui::epaint::text::MissingGlyphPolicy::Panic);
+    let filenames = ["पहली झलक.mov", "मुंबई यात्रा ०१.mp4", "বাংলা.srt"];
+    let mut output = ctx.run_ui(RawInput::default(), |ui| {
+        for name in filenames {
+            for font in [ui_kit::regular(14.), ui_kit::bold(18.)] {
+                assert!(ui.fonts_mut(|fonts| fonts.has_glyphs(&font, name)));
+                ui.label(egui::RichText::new(name).font(font));
+            }
+        }
+    });
+    output.textures_delta.clear();
+    assert!(!output.shapes.is_empty());
 }

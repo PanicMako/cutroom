@@ -1,0 +1,197 @@
+name: Release desktop
+on:
+  push:
+    tags: ['shell-v*']
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Build a standalone offline installer, without publishing
+        required: true
+        type: choice
+        default: macos-aarch64
+        options:
+          - macos-aarch64
+          - macos-x86_64
+          - windows-x86_64
+          - windows-aarch64
+          - linux-x86_64
+          - linux-aarch64
+          - all
+permissions:
+  contents: read
+jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.read.outputs.targets }}
+      extras: ${{ steps.read.outputs.extras }}
+      offline: ${{ steps.read.outputs.offline }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - id: read
+        env:
+          DESKTOP_TARGET: ${{ inputs.target }}
+          PUBLIC_KEY: ${{ vars.CUTROOM_INDEX_PUBLIC_KEY }}
+        run: python3 scripts/releases.py
+  extras:
+    needs: matrix
+    if: needs.matrix.outputs.offline == 'true'
+    runs-on: ${{ matrix.runner }}
+    name: Offline ${{ matrix.first }} and ${{ matrix.second }} on ${{ matrix.target }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.matrix.outputs.extras) }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+        with:
+          target: ${{ matrix.target }}
+          editors-only: 'true'
+      - name: Build the pinned pair without the shell build directory
+        shell: bash
+        env:
+          FIRST: ${{ matrix.first }}
+          SECOND: ${{ matrix.second }}
+        run: |
+          python scripts/fetch-sources.py "$FIRST" "$SECOND"
+          python scripts/build-desktop.py "$FIRST" "$SECOND"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: optional-${{ matrix.target }}-${{ matrix.first }}
+          path: third_party/bin/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+  build:
+    needs: [matrix, extras]
+    # A signed online distribution takes its optional editors from the feed.
+    if: >-
+      !cancelled() && needs.matrix.result == 'success' &&
+      (needs.extras.result == 'success' ||
+       (needs.matrix.outputs.offline == 'false' && needs.extras.result == 'skipped'))
+    runs-on: ${{ matrix.runner }}
+    name: Package ${{ matrix.target }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.matrix.outputs.targets) }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+        with:
+          target: ${{ matrix.target }}
+          packaging: 'true'
+      - name: Configure the publisher trusted by this build
+        if: needs.matrix.outputs.offline == 'false'
+        shell: bash
+        env:
+          PUBLIC_KEY: ${{ vars.CUTROOM_INDEX_PUBLIC_KEY }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          echo "CUTROOM_INDEX_PUBLIC_KEY=$PUBLIC_KEY" >> "$GITHUB_ENV"
+          echo "CUTROOM_INDEX_URL=https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$DEFAULT_BRANCH/modules/public/index.json" >> "$GITHUB_ENV"
+      - name: Build and test the shell and pinned CLIs
+        shell: bash
+        env:
+          NATIVE_TARGET: ${{ matrix.target }}
+        run: python scripts/ci.py --target "$NATIVE_TARGET"
+      - name: Build the default editors
+        shell: bash
+        run: |
+          cargo clean --profile dev
+          python scripts/fetch-sources.py video motion
+          python scripts/build-desktop.py video motion
+          cargo clean --target-dir target/craft-desktop
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.matrix.outputs.offline == 'true'
+        with:
+          pattern: optional-${{ matrix.target }}-*
+          merge-multiple: true
+          path: third_party/bin
+      - name: Stage the default editors or a complete offline distribution
+        shell: bash
+        run: |
+          if [[ -n "${CUTROOM_INDEX_PUBLIC_KEY:-}" ]]; then
+            target/release/xtask stage-shell dist/stage
+          else
+            # Downloaded artifacts lose their executable mode. Fetch the exact
+            # sources again for their attribution and license files.
+            if [[ "$RUNNER_OS" != "Windows" ]]; then chmod +x third_party/bin/*; fi
+            python scripts/fetch-sources.py photo sound vector animation
+            python scripts/package_offline.py --stage dist/stage
+          fi
+      - name: Rehearse offline editor removal, reinstall and a five-cut export
+        if: matrix.e2e && needs.matrix.outputs.offline == 'true'
+        shell: bash
+        run: target/release/xtask installed-check dist/stage/payload
+      - name: Make room for installers and install the Linux packaging tools
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          # The complete staged payload no longer uses the compiler output.
+          # Keep the Flatpak SDK off disk during the six editor builds.
+          cargo clean --profile release
+          sudo apt-get install -y desktop-file-utils flatpak flatpak-builder librsvg2-common squashfs-tools zsync
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          version=$(jq -r '."runtime-version"' packaging/studio.cutroom.desktop.json)
+          flatpak install --user -y --noninteractive flathub "org.freedesktop.Platform//$version" "org.freedesktop.Sdk//$version"
+      - name: Package, optionally sign, and verify installed exports
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ github.event_name == 'push' && runner.os == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ github.event_name == 'push' && runner.os == 'macOS' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_ID: ${{ github.event_name == 'push' && runner.os == 'macOS' && secrets.APPLE_ID || '' }}
+          APPLE_TEAM_ID: ${{ github.event_name == 'push' && runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
+          APPLE_PASSWORD: ${{ github.event_name == 'push' && runner.os == 'macOS' && secrets.APPLE_PASSWORD || '' }}
+          WINDOWS_CERTIFICATE: ${{ github.event_name == 'push' && runner.os == 'Windows' && secrets.WINDOWS_CERTIFICATE || '' }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ github.event_name == 'push' && runner.os == 'Windows' && secrets.WINDOWS_CERTIFICATE_PASSWORD || '' }}
+        run: python scripts/package.py --stage dist/stage --release-artifacts
+      - name: Include the source commit, checksums and installation guide
+        if: github.event_name == 'workflow_dispatch'
+        run: python scripts/downloads.py prepare ${{ matrix.target }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: desktop
+        with:
+          name: shell-${{ matrix.target }}
+          path: dist/artifacts/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Link the standalone installer in the run summary
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          ARTIFACT_URL: ${{ steps.desktop.outputs.artifact-url }}
+        run: python scripts/downloads.py summary ${{ matrix.target }}
+  publish:
+    needs: build
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.build.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    concurrency:
+      group: signed-release-index
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: shell-*
+          merge-multiple: true
+          path: dist/artifacts
+      - name: Verify all targets, publish installers and advance the signed catalog
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          INDEX_SIGNING_KEY: ${{ secrets.INDEX_SIGNING_KEY }}
+          CUTROOM_INDEX_PUBLIC_KEY: ${{ vars.CUTROOM_INDEX_PUBLIC_KEY }}
+        run: python3 scripts/publish.py "$GITHUB_REF_NAME"

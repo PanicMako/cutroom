@@ -27,3 +27,5 @@ pub use creative::*;
 pub use inputs::Inputs;
 mod hooks;
 pub use hooks::{Hook, hooks};
+mod text;
+pub use text::bounded_text;

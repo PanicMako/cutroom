@@ -1,6 +1,6 @@
 //! Release locks are separate from the signed, distributable module catalog.
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::LazyLock};
 
 #[derive(Deserialize, Debug)]
 pub struct Release {
@@ -8,38 +8,59 @@ pub struct Release {
     pub tag: String,
     pub commit: String,
     pub macos_cli_sha256: String,
+    pub windows_x64_sha256: String,
+    pub windows_arm64_sha256: String,
+    pub linux_x64_sha256: String,
+    pub linux_arm64_sha256: String,
 }
 #[derive(Deserialize, Debug)]
 pub struct Locks {
     pub shell_api: String,
+    pub bundle_revision: u32,
     pub modules: BTreeMap<String, Release>,
 }
-pub fn pins() -> Locks {
-    toml::from_str(include_str!("../../../modules/index.toml")).expect("check source pins")
+pub fn pins() -> &'static Locks {
+    static PINS: LazyLock<Locks> = LazyLock::new(|| {
+        toml::from_str(include_str!("../../../modules/index.toml")).expect("check source pins")
+    });
+    &PINS
 }
 #[test]
 fn all_modules_have_full_immutable_pins() {
     let locks = pins();
+    assert!(locks.bundle_revision > 0);
     assert_eq!(locks.modules.len(), 6);
     for r in locks.modules.values() {
         assert!(r.repo.starts_with("storytold/"));
         assert!(r.tag.starts_with('v') && r.tag.contains('.'));
-        for (s, n) in [(&r.commit, 40), (&r.macos_cli_sha256, 64)] {
+        for (s, n) in [
+            (&r.commit, 40),
+            (&r.macos_cli_sha256, 64),
+            (&r.windows_x64_sha256, 64),
+            (&r.windows_arm64_sha256, 64),
+            (&r.linux_x64_sha256, 64),
+            (&r.linux_arm64_sha256, 64),
+        ] {
             assert!(s.len() == n && s.bytes().all(|b| b.is_ascii_hexdigit()));
         }
     }
 }
 
 mod archive;
+mod binary;
 mod catalog;
 mod install;
-pub use archive::{Inputs, package};
+mod update;
+pub use archive::{Inputs, package, receive as unpack, verify_payload};
+pub use binary::verify_executable;
 pub use catalog::{
-    Artifact, Catalog, Manifest, Origin, Repository, TARGETS, build_version, platform,
+    Artifact, Catalog, Manifest, Origin, Repository, ShellRelease, TARGETS, build_version,
+    installer_formats, platform,
 };
 pub use craft_adapter::App;
 pub use craft_adapter::installation::{ModuleHome, Record, Source};
 pub use install::{Action, Installed, Manager, required};
+pub use update::{EditorUpdate, Installer, Updates};
 
 #[derive(thiserror::Error, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -75,12 +96,22 @@ pub enum Error {
     Missing,
     #[error("There is no newer compatible version. Check for updates later.")]
     UpToDate,
+    #[error(
+        "This catalog only has an older build. Refresh it or use Roll back to restore a previous installation."
+    )]
+    OlderRelease,
     #[error("There is no earlier installation to restore. Install a compatible version first.")]
     NoRollback,
     #[error("This module is not installed. Choose Install to add it.")]
     NotInstalled,
     #[error("The module needs repair. Choose Reinstall to restore its files.")]
     Repair,
+    #[error("The available installer changed. Check for updates again.")]
+    ChangedInstaller,
+    #[error("The installer failed verification. Check for updates and download it again.")]
+    InstallerIntegrity,
+    #[error("The download stopped. Choose Download to start again.")]
+    Cancelled,
 }
 impl From<std::io::Error> for Error {
     fn from(_: std::io::Error) -> Self {

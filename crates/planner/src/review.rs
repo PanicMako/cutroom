@@ -142,11 +142,13 @@ fn pending(project: &Project, id: u64) -> Result<(Comment, EditPlan)> {
 fn clip_label(clip: &Clip, lib: &Library) -> String {
     let name = lib.by_id(&clip.media_id).map_or("Source", |m| m.name());
     format!(
-        "{name} · {:.2}–{:.2} s · {:.0}% · {:.2}×",
+        "{name} · {:.2}–{:.2} s · {:.0}% · {:.2}× · {:+.1} dB · {:?}",
         clip.in_s,
         clip.out_s,
         clip.punch_in * 100.,
-        clip.speed
+        clip.speed,
+        clip.gain_db,
+        clip.transition_in
     )
 }
 fn change(
@@ -219,7 +221,15 @@ pub fn diff(before: &EditPlan, after: &EditPlan, lib: &Library, summary: &str) -
             let graphics = |beat: &Beat| {
                 beat.motion_graphics
                     .iter()
-                    .map(|g| g.text.as_str())
+                    .map(|g| {
+                        format!(
+                            "{:?} · {} · {:.2}–{:.2} s",
+                            g.kind,
+                            g.text,
+                            g.at_s,
+                            g.at_s + g.duration_s
+                        )
+                    })
                     .collect::<Vec<_>>()
                     .join(" · ")
             };
@@ -475,6 +485,34 @@ pub fn save_plan(
         plan,
         Write {
             actor,
+            action: "write_plan",
+            summary,
+            comment: None,
+        },
+    )
+}
+
+/// A direct manipulation may have been in progress while an agent saved
+/// another revision. Check its base under the same lock as the write.
+pub fn revise(
+    project: &Project,
+    lib: &Library,
+    base: &EditPlan,
+    edited: &EditPlan,
+    summary: &str,
+) -> Result<Diff> {
+    let _guard = lock(project)?;
+    ensure!(
+        edited.id == base.id && edited != base && read(project, &base.id)? == *base,
+        "The saved cut changed. Reopen it before applying your changes."
+    );
+    save(
+        project,
+        lib,
+        Some(base),
+        edited,
+        Write {
+            actor: "user",
             action: "write_plan",
             summary,
             comment: None,

@@ -25,5 +25,6 @@ fn discovery_distinguishes_an_agent_from_its_adapter() {
 
 mod registry;
 pub use registry::*;
+mod search;
 mod session;
 pub use session::*;

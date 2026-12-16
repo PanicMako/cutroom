@@ -304,46 +304,56 @@ impl Hub {
         p.record("agent", name, result.clone())?;
         Ok(result)
     }
+    fn editor_document(&self, app: App, args: &Value) -> Result<PathBuf> {
+        let index = args
+            .get("index")
+            .map_or(Some(1), Value::as_u64)
+            .filter(|i| (1..=100).contains(i))
+            .context("Choose a project asset.")?;
+        let relative = match app {
+            App::Video => {
+                let version = id(args)?;
+                let master = format!("craft/film/{version}.fcproj");
+                if self.project.root.join(&master).is_file() {
+                    master
+                } else {
+                    format!("craft/film/{version}-preview.fcproj")
+                }
+            }
+            App::Sound => format!("craft/sound/{}/mix.scraft", id(args)?),
+            App::Photo => {
+                id(args)?;
+                format!("craft/photo/cover-{index}.psd")
+            }
+            App::Motion => {
+                let version = id(args)?;
+                let plan: EditPlan = self.read(&format!("plans/{version}.json"))?;
+                let (w, h) = plan.target.aspect.dimensions(false);
+                let kind = plan
+                    .beats
+                    .iter()
+                    .flat_map(|b| &b.motion_graphics)
+                    .nth(index as usize - 1)
+                    .context("Choose a graphic in this version.")?
+                    .kind;
+                format!("craft/motion/{version}/{w}x{h}/{index:02}-{kind:?}.ecproj")
+            }
+            App::Vector | App::Animation => {
+                return render_farm::artwork::Design::latest(&self.project, app)
+                    .map(|(_, document)| document)
+                    .context("Save artwork or a scene in this project first.");
+            }
+        };
+        self.project.scoped(Path::new(&relative))
+    }
     fn editor_call(&mut self, app: App, name: &str, args: &Value) -> Result<Value> {
         let verb = name
             .split_once('.')
             .context("Use a qualified editor tool.")?
             .1;
-        let path = if verb == "open" {
-            let version = id(args)?;
-            let index = args["index"].as_u64().unwrap_or(1);
-            ensure!((1..=100).contains(&index), "Choose a project asset.");
-            let relative = match app {
-                App::Video => {
-                    let master = format!("craft/film/{version}.fcproj");
-                    if self.project.root.join(&master).is_file() {
-                        master
-                    } else {
-                        format!("craft/film/{version}-preview.fcproj")
-                    }
-                }
-                App::Sound => format!("craft/sound/{version}/mix.scraft"),
-                App::Photo => format!("craft/photo/cover-{index}.psd"),
-                App::Motion => {
-                    let plan: EditPlan = self.read(&format!("plans/{version}.json"))?;
-                    let (w, h) = plan.target.aspect.dimensions(false);
-                    let kind = plan
-                        .beats
-                        .iter()
-                        .flat_map(|b| &b.motion_graphics)
-                        .nth(index as usize - 1)
-                        .context("Choose a graphic in this version.")?
-                        .kind;
-                    format!("craft/motion/{version}/{w}x{h}/{index:02}-{kind:?}.ecproj")
-                }
-                App::Vector | App::Animation => {
-                    format!("craft/{}/{version}.{}", self.server, app.slug())
-                }
-            };
-            Some(self.project.scoped(Path::new(&relative))?)
-        } else {
-            None
-        };
+        let path = (verb == "open")
+            .then(|| self.editor_document(app, args))
+            .transpose()?;
         if self.editor.is_none() {
             self.editor = Some(match &self.endpoint {
                 Some(ep) => Session::bridge(ep, &self.project.root)?,

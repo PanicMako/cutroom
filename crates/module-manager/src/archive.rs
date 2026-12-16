@@ -121,13 +121,30 @@ pub fn package(
     })
 }
 
-pub(crate) fn receive(
-    mut input: impl Read,
+/// Validate the byte length, SHA-256, archive layout and embedded manifest
+/// before using an installer payload. The destination must be a fresh stage.
+pub fn receive(
+    input: impl Read,
     descriptor: &Artifact,
     stage: &Path,
     manifest: &Manifest,
 ) -> Result<()> {
     let mut file = tempfile::tempfile_in(stage)?;
+    copy_verified(input, descriptor, &mut file, |_, _| true)?;
+    use io::Seek;
+    file.rewind()?;
+    extract(file, stage, manifest).map_err(|_| Error::Archive)
+}
+
+pub(crate) fn copy_verified(
+    mut input: impl Read,
+    descriptor: &Artifact,
+    mut file: impl Write,
+    mut progress: impl FnMut(u64, u64) -> bool,
+) -> Result<()> {
+    if !progress(0, descriptor.size) {
+        return Err(Error::Cancelled);
+    }
     let mut sha = Sha256::new();
     let mut buf = [0u8; 65536];
     let mut size = 0;
@@ -142,15 +159,16 @@ pub(crate) fn receive(
         }
         sha.update(&buf[..n]);
         file.write_all(&buf[..n])?;
+        if !progress(size, descriptor.size) {
+            return Err(Error::Cancelled);
+        }
     }
     if size != descriptor.size
         || !hex::encode(sha.finalize()).eq_ignore_ascii_case(&descriptor.sha256)
     {
         return Err(Error::Integrity);
     }
-    use io::Seek;
-    file.rewind()?;
-    extract(file, stage, manifest).map_err(|_| Error::Archive)
+    Ok(())
 }
 fn safe(path: &Path) -> bool {
     path.components().all(|p| matches!(p, Component::Normal(_)))
@@ -162,10 +180,34 @@ fn safe(path: &Path) -> bool {
         })
 }
 fn extract(file: File, stage: &Path, manifest: &Manifest) -> Result<()> {
+    extract_for(file, stage, manifest, cfg!(windows))
+}
+
+/// Check a foreign worker's inner metadata, members and notices without
+/// executing any files on the signing host. The caller also checks its digest.
+pub fn verify_payload(file: File, manifest: &Manifest, target: &str) -> Result<()> {
+    if !crate::TARGETS.contains(&target) {
+        return Err(Error::Target);
+    }
+    let dir = tempfile::tempdir()?;
+    let windows = target.starts_with("windows-");
+    extract_for(file, dir.path(), manifest, windows)?;
+    for cli in [true, false] {
+        let binary = dir
+            .path()
+            .join("bin")
+            .join(manifest.id.executable_for(cli, windows));
+        crate::verify_executable(&binary, target)?;
+    }
+    Ok(())
+}
+
+fn extract_for(file: File, stage: &Path, manifest: &Manifest, windows: bool) -> Result<()> {
     let mut decoder = zstd::stream::Decoder::new(file)?;
     decoder.window_log_max(27)?;
     let mut tar = tar::Archive::new(decoder.take(8 * 1024 * 1024 * 1024u64));
-    let bin = [true, false].map(|cli| Path::new("bin").join(manifest.id.executable(cli)));
+    let bin =
+        [true, false].map(|cli| Path::new("bin").join(manifest.id.executable_for(cli, windows)));
     let mut required = NOTICES
         .into_iter()
         .map(std::path::PathBuf::from)

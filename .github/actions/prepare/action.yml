@@ -1,0 +1,103 @@
+name: Native build environment
+description: Prepare a native Rust toolchain, caches and verified local media utilities.
+inputs:
+  target:
+    description: Target identifier from the shared runner matrix
+    required: true
+  packaging:
+    description: Include native installer tools
+    default: 'false'
+  editors-only:
+    description: Build desktop editors without the shell or its media utilities
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: '3.13'
+    - name: Configure the native Rust toolchain
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: |
+        triple=$(python -c 'import json, os; print(next(r["triple"] for r in json.load(open(".github/matrix.json"))["include"] if r["target"] == os.environ["TARGET"]))')
+        rustup toolchain install "stable-$triple" --profile minimal --component rustfmt,clippy
+        rustup default "stable-$triple"
+        echo "CUTROOM_PYTHON=python" >> "$GITHUB_ENV"
+        echo "PYTHONUTF8=1" >> "$GITHUB_ENV"
+        echo "CARGO_NET_GIT_FETCH_WITH_CLI=true" >> "$GITHUB_ENV"
+        echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
+    - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+      with:
+        just-version: '1.59.0'
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      if: inputs.editors-only != 'true'
+      with:
+        shared-key: native-${{ inputs.target }}
+        save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      with:
+        version: v0.21.0
+    - name: Use sccache for the shell and editor processes
+      shell: bash
+      run: |
+        echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+        echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
+    - name: Install Linux build dependencies
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends build-essential clang cmake libclang-dev pkg-config nasm zlib1g-dev \
+          libasound2-dev libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxrandr-dev libxi-dev \
+          libfontconfig1-dev libfreetype-dev libgl1-mesa-dev libvulkan1 mesa-vulkan-drivers libgtk-3-dev fonts-liberation fonts-noto-core
+        install -d -m 700 "$RUNNER_TEMP/xdg"
+        echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/xdg" >> "$GITHUB_ENV"
+    - name: Install macOS build dependencies
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        for tool in pkg-config cmake nasm; do
+          command -v "$tool" || brew install "$tool"
+        done
+    - name: Configure native Windows libraries
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        git config --global core.longpaths true
+        python scripts/windows_llvm.py
+    - name: Install WiX
+      if: runner.os == 'Windows' && inputs.packaging == 'true'
+      shell: pwsh
+      run: dotnet tool install --global wix --version 5.0.2
+    - name: Cache the media utilities with the sources used to build them
+      id: media
+      if: inputs.editors-only != 'true'
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        key: media-${{ inputs.target }}-${{ hashFiles('scripts/build-media-tools.sh') }}
+        path: dist/media-tools
+    - name: Set up the Windows media compiler
+      if: inputs.editors-only != 'true' && runner.os == 'Windows' && steps.media.outputs.cache-hit != 'true'
+      uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+      with:
+        msystem: ${{ runner.arch == 'ARM64' && 'CLANGARM64' || 'CLANG64' }}
+        update: true
+        install: make diffutils patch coreutils tar xz gzip curl perl
+        pacboy: clang:p llvm:p lld:p pkgconf:p zlib:p ${{ runner.arch == 'X64' && 'nasm:p' || '' }}
+    - name: Compile Windows media utilities
+      if: inputs.editors-only != 'true' && runner.os == 'Windows' && steps.media.outputs.cache-hit != 'true'
+      shell: msys2 {0}
+      run: bash scripts/build-media-tools.sh
+    - name: Compile Unix media utilities
+      if: inputs.editors-only != 'true' && runner.os != 'Windows' && steps.media.outputs.cache-hit != 'true'
+      shell: bash
+      run: bash scripts/build-media-tools.sh
+    - name: Make the packaged utilities available to integration tests
+      if: inputs.editors-only != 'true'
+      shell: bash
+      run: |
+        python -c 'from pathlib import Path; print(Path("dist/media-tools/bin").resolve())' >> "$GITHUB_PATH"
+        dist/media-tools/bin/ffmpeg -version
+        dist/media-tools/bin/ffprobe -version

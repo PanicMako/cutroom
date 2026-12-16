@@ -9,6 +9,22 @@ use egui::{
 use mcp_hub::Action;
 use media_brain::Bin;
 use ui_kit::*;
+
+pub(crate) fn beat_name(role: planner::Role) -> &'static str {
+    use planner::Role::*;
+    match role {
+        Hook => "Hook",
+        Setup => "Setup",
+        Problem => "Problem",
+        Solution => "Solution",
+        Demo => "Demo",
+        Proof => "Proof",
+        Cta => "Call to action",
+        Outro => "Ending",
+        Other => "Scene",
+    }
+}
+
 impl Studio {
     pub fn studio(&mut self, ui: &mut Ui) {
         let t = self.t;
@@ -78,13 +94,7 @@ impl Studio {
                                         1 => self.submit(Action::Storyboard),
                                         2 => self.submit(Action::Preview),
                                         3 => self.step = 4,
-                                        _ if self.report.is_some() => self.reveal(
-                                            self.project
-                                                .as_ref()
-                                                .unwrap()
-                                                .root
-                                                .join("renders/final"),
-                                        ),
+                                        _ if self.report.is_some() => self.show_exports(),
                                         _ => self.submit(Action::Export),
                                     }
                                 }
@@ -97,6 +107,10 @@ impl Studio {
         Frame::NONE
             .inner_margin(Margin::symmetric(margin, 20))
             .show(ui, |ui| {
+                if self.step == 2 {
+                    self.versions(ui);
+                    return;
+                }
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .id_salt(("step", self.step))
@@ -105,7 +119,6 @@ impl Studio {
                         1 => {
                             ui.add_enabled_ui(self.busy.is_none(), |ui| self.brief(ui));
                         }
-                        2 => self.versions(ui),
                         3 => self.review(ui),
                         _ => self.export(ui),
                     });
@@ -127,7 +140,8 @@ impl Studio {
         );
         let c = drop.center();
         let painter = ui.painter().clone();
-        painter.text(
+        painted_label(
+            ui,
             pos2(x, y + 16.),
             Align2::LEFT_CENTER,
             "Start an edit",
@@ -137,22 +151,21 @@ impl Studio {
         let mut right = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(Rect::from_min_size(
-                    pos2(drop.right() - 220., y),
-                    vec2(220., 36.),
+                    pos2(drop.right() - 338., y),
+                    vec2(338., 36.),
                 ))
                 .layout(Layout::right_to_left(Align::Center)),
         );
-        if button(
-            &mut right,
-            t,
-            "Open project",
-            Some(Icon::Folder),
-            Kind::Secondary,
-        )
-        .clicked()
-        {
-            self.bus.pick(Picker::Open);
-        }
+        right.add_enabled_ui(self.busy.is_none(), |ui| {
+            if button(ui, t, "Open project", Some(Icon::Folder), Kind::Secondary).clicked() {
+                self.bus.pick(Picker::Open);
+            }
+            if !self.preferences.recent().is_empty()
+                && button(ui, t, "Recent projects", Some(Icon::Clock), Kind::Ghost).clicked()
+            {
+                self.dialog = Some(crate::app::Dialog::Projects);
+            }
+        });
         let hovered = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
         painter.rect_filled(drop, 30, if hovered { t.selected } else { t.panel });
         // A soft pool of accent light keeps the drop target visible on wide displays.
@@ -187,14 +200,16 @@ impl Studio {
                 Rect::from_center_size(c - vec2(0., 66.), vec2(38., 38.)),
                 egui::Spinner::new().color(t.strong),
             );
-            painter.text(
+            painted_label(
+                ui,
                 c - vec2(0., 8.),
                 Align2::CENTER_CENTER,
                 "Indexing footage",
                 bold(23.),
                 t.text,
             );
-            painter.text(
+            painted_label(
+                ui,
                 c + vec2(0., 29.),
                 Align2::CENTER_CENTER,
                 &self.progress.0,
@@ -210,8 +225,68 @@ impl Studio {
             );
             return;
         }
+        let mut location = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(Rect::from_min_size(
+                    drop.min + vec2(18., 14.),
+                    vec2(195., 32.),
+                ))
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        let folder = &self.preferences.destination;
+        let name = folder
+            .path()
+            .and_then(|path| path.file_name())
+            .and_then(|name| name.to_str());
+        let title = name
+            .map(|name| format!("Save to · {name}"))
+            .filter(|text| {
+                !text.contains(['\n', '\r'])
+                    && ui
+                        .painter()
+                        .layout_no_wrap(text.clone(), regular(12.5), t.text)
+                        .size()
+                        .x
+                        <= 143.
+            })
+            .unwrap_or_else(|| "Save location".to_owned());
+        if named_button(
+            &mut location,
+            t,
+            &title,
+            Some(Icon::Folder),
+            Kind::Chip,
+            "Save location",
+        )
+        .on_hover_text(folder.display())
+        .clicked()
+        {
+            self.dialog = Some(crate::app::Dialog::Projects);
+        }
+        let mut language = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(Rect::from_min_size(
+                    pos2(drop.right() - 213., drop.top() + 14.),
+                    vec2(195., 32.),
+                ))
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        let mode = crate::appearance::speech_name(self.preferences.speech);
+        if button(
+            &mut language,
+            t,
+            &format!("Speech · {mode}"),
+            Some(Icon::Down),
+            Kind::Chip,
+        )
+        .on_hover_text("Choose a spoken language or use local subtitles")
+        .clicked()
+        {
+            self.dialog = Some(crate::app::Dialog::Speech);
+        }
         illustration(ui, c - vec2(0., 83.), t);
-        painter.text(
+        painted_label(
+            ui,
             c + vec2(0., 4.),
             Align2::CENTER_CENTER,
             if hovered {
@@ -222,7 +297,8 @@ impl Studio {
             bold(24.),
             t.text,
         );
-        painter.text(
+        painted_label(
+            ui,
             c + vec2(0., 40.),
             Align2::CENTER_CENTER,
             "Video, audio, photos and an optional script",
@@ -278,14 +354,16 @@ impl Studio {
             );
         }
         let title = pos2(thumb.right() + 20., demo.center().y - 12.);
-        painter.text(
+        painted_label(
+            ui,
             title,
             Align2::LEFT_CENTER,
             "Try a sample project",
             bold(15.),
             t.text,
         );
-        painter.text(
+        painted_label(
+            ui,
             title + vec2(0., 25.),
             Align2::LEFT_CENTER,
             if w > 750. {
@@ -302,10 +380,7 @@ impl Studio {
                 .layout(Layout::right_to_left(Align::Center)),
         );
         if button(&mut open, t, "Try demo", Some(Icon::Play), Kind::Secondary).clicked() {
-            self.import(vec![
-                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../fixtures/launch-demo"),
-            ]);
+            self.import(vec![project::demo()]);
         }
     }
     fn footage(&mut self, ui: &mut Ui) {
@@ -501,152 +576,6 @@ impl Studio {
             });
         }
     }
-    fn versions(&mut self, ui: &mut Ui) {
-        let t = self.t;
-        ui.horizontal(|ui| {
-            ui.label(heading("Storyboards", 25., t.text));
-            pill(ui, &format!("{} versions", self.plans.len()), t.strong);
-        });
-        ui.label(label(
-            "Select a version to reorder its beats or change a caption.",
-            13.,
-            t.muted,
-        ));
-        ui.add_space(8.);
-        for i in 0..self.plans.len() {
-            let plan = &self.plans[i];
-            let active = i == self.selected;
-            let width = ui.available_width();
-            let (r, response) = ui.allocate_exact_size(vec2(width, 78.), Sense::click());
-            let p = ui.painter();
-            p.rect(
-                r,
-                20,
-                if active { t.selected } else { t.card },
-                Stroke::new(1., if active { t.strong } else { t.edge }),
-                StrokeKind::Inside,
-            );
-            let origin = r.min + vec2(16., 21.);
-            p.text(
-                origin,
-                Align2::LEFT_CENTER,
-                plan.id.to_uppercase(),
-                bold(12.),
-                t.strong,
-            );
-            p.text(
-                origin + vec2(34., 0.),
-                Align2::LEFT_CENTER,
-                plan.strategy.title(),
-                bold(15.),
-                t.text,
-            );
-            let shots = if width > 720. { 3 } else { 2 };
-            for (j, beat) in plan.beats.iter().take(shots).enumerate() {
-                if let Some(clip) = beat.clips.iter().find(|c| c.picture())
-                    && let Some(tex) = self.pictures.get(&clip.media_id)
-                {
-                    let at = r.right() - 16. - (shots - j) as f32 * 69.;
-                    image(
-                        ui,
-                        tex,
-                        Rect::from_min_size(pos2(at, r.top() + 18.), vec2(65., 42.)),
-                        11,
-                    );
-                }
-            }
-            let right = r.right() - shots as f32 * 69. - 34.;
-            p.text(
-                pos2(right, origin.y),
-                Align2::RIGHT_CENTER,
-                duration(plan.duration()),
-                regular(12.5),
-                t.muted,
-            );
-            let galley = p.layout(
-                plan.rationale.clone(),
-                regular(12.),
-                t.muted,
-                right - origin.x,
-            );
-            p.galley(origin + vec2(0., 14.), galley, t.muted);
-            if response
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-            {
-                self.selected = i;
-            }
-        }
-        ui.add_space(10.);
-        if let Some(plan) = self.plans.get_mut(self.selected) {
-            ui.label(heading(
-                format!("{}  /  Beat order", plan.id.to_uppercase()),
-                16.,
-                t.text,
-            ));
-            let mut change = None;
-            let mut edited = false;
-            let mut at = 0.;
-            let n = plan.beats.len();
-            for (i, b) in plan.beats.iter_mut().enumerate() {
-                card(t, 10).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        if let Some(clip) = b.clips.iter().find(|c| c.picture())
-                            && let Some(tex) = self.pictures.get(&clip.media_id)
-                        {
-                            let (r, _) = ui.allocate_exact_size(vec2(78., 44.), Sense::hover());
-                            image(ui, tex, r, 13);
-                        }
-                        ui.vertical(|ui| {
-                            ui.label(heading(
-                                format!("{:?}   ·   {}", b.role, duration(at)),
-                                12.,
-                                t.strong,
-                            ));
-                            let width = (ui.available_width() - 210.).max(150.);
-                            for cue in &mut b.cues {
-                                edited |= ui
-                                    .add(
-                                        egui::TextEdit::singleline(&mut cue.text)
-                                            .desired_width(width)
-                                            .hint_text("Caption"),
-                                    )
-                                    .changed();
-                            }
-                            for g in &mut b.motion_graphics {
-                                edited |= ui
-                                    .add(
-                                        egui::TextEdit::singleline(&mut g.text)
-                                            .desired_width(width)
-                                            .hint_text("On-screen title")
-                                            .char_limit(100),
-                                    )
-                                    .changed();
-                            }
-                        });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if i + 1 < n && ghost(ui, t, "Later") {
-                                change = Some((i, i + 1));
-                            }
-                            if i > 0 && ghost(ui, t, "Earlier") {
-                                change = Some((i, i - 1));
-                            }
-                        });
-                    });
-                });
-                at += b.duration_s;
-            }
-            if let Some((from, to)) = change {
-                plan.beats.swap(from, to);
-                edited = true;
-            }
-            if edited {
-                self.approved = false;
-                self.report = None;
-            }
-        }
-    }
     fn review(&mut self, ui: &mut Ui) {
         let t = self.t;
         let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
@@ -664,10 +593,8 @@ impl Studio {
                 }
                 if self.pro && ghost(ui, t, "Open in Video") {
                     if self.available.contains(&1) {
-                        self.editors.seek = Some(self.player.time);
-                        self.persona = 1;
-                        ui.ctx()
-                            .send_viewport_cmd(egui::ViewportCommand::Title(crate::title("Video")));
+                        self.switch(1);
+                        self.open_editor();
                     } else {
                         self.store.missing = vec![craft_adapter::App::Video];
                         self.dialog = Some(crate::app::Dialog::Needs);
@@ -793,7 +720,11 @@ impl Studio {
                 self.player.playing = !self.player.playing;
             }
             ui.label(label(
-                format!("{} / {}", duration(self.player.time), duration(length)),
+                format!(
+                    "{} / {}",
+                    crate::workspace::timecode(self.player.time),
+                    crate::workspace::timecode(length)
+                ),
                 12.,
                 t.muted,
             ));
@@ -801,6 +732,7 @@ impl Studio {
             let mut time = self.player.time;
             if ui
                 .add(egui::Slider::new(&mut time, 0.0..=length).show_value(false))
+                .accessible_name("Comparison playhead in seconds")
                 .changed()
             {
                 self.player.seek(time);
@@ -824,13 +756,27 @@ impl Studio {
             );
             ui.painter()
                 .rect_filled(r, 10, if i % 2 == 0 { t.selected } else { t.well });
-            ui.painter().with_clip_rect(r).text(
-                r.center(),
-                Align2::CENTER_CENTER,
-                format!("{:?}", b.role),
-                bold(12.),
-                t.text,
-            );
+            let name = beat_name(b.role);
+            let text = ui.painter().layout_no_wrap(name.into(), bold(12.), t.text);
+            if text.size().x + 8. <= r.width() {
+                ui.painter()
+                    .galley(r.center() - text.size() * 0.5, text, t.text);
+            } else if r.width() > 20. {
+                ui.painter().text(
+                    r.center(),
+                    Align2::CENTER_CENTER,
+                    (i + 1).to_string(),
+                    bold(12.),
+                    t.text,
+                );
+            }
+            if seek.hover_pos().is_some_and(|pos| r.contains(pos)) {
+                seek.clone().on_hover_text(format!(
+                    "{name}  ·  {} to {}",
+                    duration(at),
+                    duration(at + b.duration_s)
+                ));
+            }
         }
         let x = timeline.left() + timeline.width() * (self.player.time / length) as f32;
         ui.painter()
@@ -855,7 +801,7 @@ impl Studio {
         let finished = self.report.is_some();
         ui.label(label(
             if finished {
-                "Open your masters, publishing copy or editable source files."
+                "Watch a finished cut, copy its post or select a cover to edit it."
             } else {
                 "Original media will be used for the finished movies."
             },
@@ -915,18 +861,12 @@ impl Studio {
                     ui,
                     t,
                     "Show publishing copy",
-                    Some(Icon::Folder),
+                    Some(Icon::File),
                     Kind::Secondary,
                 )
                 .clicked()
-                && let Some(project) = &self.project
             {
-                self.reveal(
-                    project
-                        .root
-                        .join("renders/final/publish")
-                        .join(&self.plans[self.selected].id),
-                );
+                self.show_exports();
             }
         });
         if finished && self.covers.len() == 3 {

@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, ChildStdin, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -29,6 +29,13 @@ pub struct Variable {
     pub value: String,
 }
 impl Server {
+    pub fn launch_command(&self) -> std::process::Command {
+        let mut command = project::worker_command(&self.command);
+        command
+            .args(&self.args)
+            .envs(self.env.iter().map(|v| (&v.name, &v.value)));
+        command
+    }
     pub fn stdio(name: &str, command: PathBuf, args: Vec<String>) -> Self {
         Self {
             name: name.into(),
@@ -120,7 +127,7 @@ impl Drop for Process {
         }
         #[cfg(windows)]
         {
-            let _ = Command::new("taskkill")
+            let _ = project::worker_command("taskkill")
                 .args(["/T", "/F", "/PID", &self.child.id().to_string()])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -149,7 +156,7 @@ pub fn write_message(writer: &mut impl Write, msg: &Value) -> Result<()> {
 }
 impl Process {
     fn launch(agent: &Agent, cwd: &Path) -> Result<Self> {
-        let mut cmd = Command::new(&agent.command);
+        let mut cmd = crate::search::command(&agent.command);
         cmd.current_dir(cwd)
             .args(&agent.args)
             .stdin(Stdio::piped())

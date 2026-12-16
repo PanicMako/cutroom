@@ -61,6 +61,8 @@ impl Default for Snapshot {
 type Shared = Arc<Mutex<Snapshot>>;
 enum Request {
     Move(Pane),
+    IdleLimit(Duration),
+    Lower,
     Close,
     Crash,
 }
@@ -69,6 +71,7 @@ pub struct Editor {
     tx: Sender<Request>,
     state: Shared,
     last: Pane,
+    idle_limit: Duration,
     worker: Option<JoinHandle<()>>,
 }
 impl Editor {
@@ -111,6 +114,7 @@ impl Editor {
             tx,
             state,
             last: pane,
+            idle_limit: crate::idle_limit(),
             worker: Some(worker),
         }
     }
@@ -135,6 +139,23 @@ impl Editor {
     }
     pub fn hide(&mut self) {
         self.place(self.last.hidden())
+    }
+    /// A preference change also applies to an already hidden editor. During
+    /// an edit or a modal interaction the shell can pause the timer with MAX.
+    pub fn set_idle_limit(&mut self, limit: Duration) {
+        if self.idle_limit != limit {
+            self.idle_limit = limit;
+            let _ = self.tx.send(Request::IdleLimit(limit));
+        }
+    }
+    /// Re-order a dock obscured by a Space or window-manager transition.
+    /// The supervisor acknowledges the hidden state before restoring it.
+    pub fn raise(&mut self) {
+        if self.last.visible {
+            self.last.front = true;
+            let _ = self.tx.send(Request::Lower);
+            let _ = self.tx.send(Request::Move(self.last));
+        }
     }
     /// Crash injection is available only for the ephemeral test project.
     pub fn crash_check(&self) -> Result<()> {
@@ -163,6 +184,13 @@ impl Drop for Editor {
     }
 }
 struct OwnedChild(Child);
+struct Probe {
+    sequence: Option<u64>,
+    // Pair the answer with this exact interval of inactivity. A switch back
+    // to the tab must invalidate an outstanding decision to close it.
+    idle_since: Option<Instant>,
+    can_suspend: bool,
+}
 impl Drop for OwnedChild {
     fn drop(&mut self) {
         if !matches!(self.0.try_wait(), Ok(Some(_))) {
@@ -184,10 +212,49 @@ fn finish(child: &mut Child, endpoint: &Endpoint) {
         thread::sleep(Duration::from_millis(20));
     }
 }
-fn drain(rx: &Receiver<Request>, pane: &mut Pane) -> Result<bool> {
+struct Idle {
+    limit: Duration,
+    since: Option<Instant>,
+}
+impl Default for Idle {
+    fn default() -> Self {
+        Self {
+            limit: crate::idle_limit(),
+            since: None,
+        }
+    }
+}
+impl Idle {
+    fn update(&mut self, visible: bool) {
+        if visible || self.limit == Duration::MAX {
+            self.since = None;
+        } else {
+            self.since.get_or_insert_with(Instant::now);
+        }
+    }
+    fn due(&self) -> Option<Instant> {
+        self.since.filter(|since| since.elapsed() >= self.limit)
+    }
+}
+fn drain(rx: &Receiver<Request>, pane: &mut Pane, idle: &mut Idle) -> Result<bool> {
     loop {
         match rx.try_recv() {
-            Ok(Request::Move(p)) => *pane = p,
+            Ok(Request::Move(p)) => {
+                // Even if multiple moves are coalesced, showing the window
+                // invalidates a pending clean-document probe.
+                if p.visible {
+                    idle.since = None;
+                }
+                *pane = p;
+            }
+            Ok(Request::IdleLimit(limit)) => {
+                idle.limit = limit;
+                idle.since = None;
+            }
+            Ok(Request::Lower) => {
+                *pane = pane.hidden();
+                return Ok(false);
+            }
             Ok(Request::Close) | Err(TryRecvError::Disconnected) => return Ok(true),
             Ok(Request::Crash) => anyhow::bail!("Test process killed."),
             Err(TryRecvError::Empty) => return Ok(false),
@@ -239,8 +306,9 @@ fn supervise(
     shared.lock().unwrap().pid = Some(child.0.id());
     wake();
     let started = Instant::now();
+    let mut idle = Idle::default();
     let mut dock = loop {
-        if drain(rx, &mut pane)? {
+        if drain(rx, &mut pane, &mut idle)? {
             return Ok(());
         }
         ensure!(
@@ -253,7 +321,7 @@ fn supervise(
         thread::sleep(Duration::from_millis(12));
     };
     drop(listener);
-    let (probe_tx, probe_rx) = mpsc::channel::<Option<Option<u64>>>();
+    let (probe_tx, probe_rx) = mpsc::channel::<Option<Probe>>();
     let mut health = Health::default();
     let mut checking = false;
     let mut ready = false;
@@ -261,31 +329,24 @@ fn supervise(
     let mut last_update = Instant::now() - PING_PERIOD;
     let mut prior = None;
     let mut geometry = None;
-    let mut hidden_since = None;
-    let idle_limit = crate::idle_limit();
     let mut seek = request.seek;
     let mut restore = request.sequence;
     loop {
-        if drain(rx, &mut pane)? {
+        if drain(rx, &mut pane, &mut idle)? {
             let _ = dock.place(pane.hidden());
             finish(&mut child.0, &endpoint);
             return Ok(());
         }
-        ensure!(child.0.try_wait()?.is_none(), "The editor exited.");
+        if let Some(exit) = child.0.try_wait()? {
+            ensure!(exit.success(), "The editor exited unexpectedly.");
+            return Ok(());
+        }
         let pane = if minimized.load(Ordering::Acquire) {
             pane.hidden()
         } else {
             pane
         };
-        if !pane.visible {
-            let since = hidden_since.get_or_insert_with(Instant::now);
-            if since.elapsed() >= idle_limit {
-                finish(&mut child.0, &endpoint);
-                return Ok(());
-            }
-        } else {
-            hidden_since = None;
-        }
+        idle.update(pane.visible);
         // A hidden warm editor needs no continuously rendered frames.
         let interval = if pane.visible {
             Duration::from_millis(40)
@@ -319,12 +380,20 @@ fn supervise(
         if let Ok(probe) = probe_rx.try_recv() {
             checking = false;
             health.ping(probe.is_some());
-            if let Some(sequence) = probe {
+            if let Some(answer) = probe {
+                if answer.idle_since.is_some() && answer.idle_since == idle.due() {
+                    if answer.can_suspend {
+                        finish(&mut child.0, &endpoint);
+                        return Ok(());
+                    }
+                    // Avoid polling a large project document on every ping.
+                    idle.since = Some(Instant::now());
+                }
                 let mut state = shared.lock().unwrap();
                 state.phase = Phase::Ready;
                 state.endpoint = Some(endpoint.clone());
                 state.checks += 1;
-                state.sequence = sequence;
+                state.sequence = answer.sequence;
                 restore = None;
                 drop(state);
                 seek = None;
@@ -350,6 +419,7 @@ fn supervise(
         if !checking && last_ping.elapsed() >= interval {
             let ep = endpoint.clone();
             let tx = probe_tx.clone();
+            let idle_since = idle.due().filter(|_| ready);
             thread::spawn(move || {
                 let result = ep
                     .session(Duration::from_millis(1500))
@@ -367,7 +437,11 @@ fn supervise(
                         if let Some(s) = seek {
                             session.execute(Intent::Seek(s))?;
                         }
-                        Ok(state["activeSequence"].as_u64())
+                        Ok(Probe {
+                            sequence: state["activeSequence"].as_u64(),
+                            idle_since,
+                            can_suspend: idle_since.is_some() && session.can_suspend(&state),
+                        })
                     });
                 let _ = tx.send(result.ok());
             });
@@ -380,6 +454,45 @@ fn supervise(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn showing_a_tab_or_changing_the_delay_invalidates_a_close_in_flight() -> Result<()> {
+        let (tx, rx) = mpsc::channel();
+        let mut pane = Pane {
+            position: [0, 0],
+            size: [960, 660],
+            visible: false,
+            front: false,
+        };
+        let mut idle = Idle {
+            limit: Duration::from_secs(10),
+            since: None,
+        };
+        idle.update(false);
+        assert!(idle.due().is_none());
+        let stale = Instant::now() - Duration::from_secs(11);
+        idle.since = Some(stale);
+        assert_eq!(idle.due(), Some(stale));
+        tx.send(Request::Move(Pane {
+            visible: true,
+            ..pane
+        }))?;
+        tx.send(Request::Move(pane))?;
+        assert!(!drain(&rx, &mut pane, &mut idle)?);
+        idle.update(pane.visible);
+        assert!(idle.due().is_none() && idle.since != Some(stale));
+        idle.since = Some(stale);
+        tx.send(Request::IdleLimit(Duration::MAX))?;
+        assert!(!drain(&rx, &mut pane, &mut idle)?);
+        idle.update(pane.visible);
+        assert_eq!(idle.since, None);
+        tx.send(Request::IdleLimit(Duration::ZERO))?;
+        assert!(!drain(&rx, &mut pane, &mut idle)?);
+        idle.update(pane.visible);
+        assert!(idle.due().is_some() && idle.due() != Some(stale));
+        idle.update(true);
+        assert!(idle.due().is_none());
+        Ok(())
+    }
     #[test]
     fn stale_moves_coalesce_and_close_wins() -> Result<()> {
         let (tx, rx) = mpsc::channel();
@@ -396,10 +509,30 @@ mod tests {
             }))
             .unwrap();
         }
-        assert!(!drain(&rx, &mut pane)?);
+        let mut idle = Idle::default();
+        assert!(!drain(&rx, &mut pane, &mut idle)?);
         assert_eq!(pane.size, [499, 400]);
         tx.send(Request::Close).unwrap();
-        assert!(drain(&rx, &mut pane)?);
+        assert!(drain(&rx, &mut pane, &mut idle)?);
+        Ok(())
+    }
+    #[test]
+    fn forced_reorder_does_not_coalesce_with_the_next_move() -> Result<()> {
+        let (tx, rx) = mpsc::channel();
+        let mut pane = Pane {
+            position: [0, 0],
+            size: [912, 520],
+            visible: true,
+            front: true,
+        };
+        let restored = pane;
+        tx.send(Request::Lower)?;
+        tx.send(Request::Move(restored))?;
+        let mut idle = Idle::default();
+        assert!(!drain(&rx, &mut pane, &mut idle)?);
+        assert_eq!(pane, restored.hidden());
+        assert!(!drain(&rx, &mut pane, &mut idle)?);
+        assert_eq!(pane, restored);
         Ok(())
     }
 }

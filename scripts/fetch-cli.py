@@ -1,43 +1,89 @@
-"""Provision the pinned macOS CLI distributions for adapter contracts."""
+"""Install just the pinned headless tools, on each supported native target."""
+import argparse
 import concurrent.futures
-import hashlib
-import pathlib
+from contextlib import contextmanager
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import shutil
+import stat
 import subprocess
-import sys
-import tomllib
+import tarfile
+import tempfile
 import zipfile
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-CACHE = ROOT / "third_party" / "downloads"
-BIN = ROOT / "third_party" / "bin"
+from releases import ARCHIVES, BIN, CACHE, filename, host, pins, sha256
 
-def fetch(pin):
+
+@contextmanager
+def member(archive, executable):
+    """Stream one ordinary file to a name we choose. Never extract archive paths."""
+    def wanted(name):
+        path = PurePosixPath(name.replace("\\", "/"))
+        if path.name != executable:
+            return False
+        if path.is_absolute() or ".." in path.parts or PureWindowsPath(name).drive:
+            raise ValueError("Unexpected path for the released CLI")
+        return True
+
+    if archive.suffix == ".zip":
+        with zipfile.ZipFile(archive) as files:
+            item, = [e for e in files.infolist() if wanted(e.filename) and not e.is_dir()]
+            if stat.S_IFMT(item.external_attr >> 16) not in (0, stat.S_IFREG):
+                raise ValueError("The released CLI must be an ordinary file")
+            with files.open(item) as stream:
+                yield stream
+    else:
+        with tarfile.open(archive, "r:gz") as files:
+            # Linux tarballs can have a bash completion with the *same*
+            # basename under share/. Only accept a single binary under bin/.
+            item, = [e for e in files if wanted(e.name) and PurePosixPath(e.name).parent.name == "bin"]
+            if not item.isfile() or not item.mode & 0o111:
+                raise ValueError("The released CLI must be an ordinary executable")
+            with files.extractfile(item) as stream:
+                yield stream
+
+
+def fetch(pin, target, cache=CACHE, dest=BIN):
     name = pin["repo"].split("/")[-1] + "-cli"
-    filename = name + "-" + pin["tag"][1:] + "-macos-universal.zip"
-    archive = CACHE / filename
-    url = "https://github.com/{repo}/releases/download/{tag}/".format(**pin) + filename
+    if target.startswith("windows-"):
+        name += ".exe"
+    asset = filename(pin, target)
+    checksum = next(pin[k] for k, targets in ARCHIVES.items() if target in targets)
+    cache.mkdir(exist_ok=True, parents=True)
+    dest.mkdir(exist_ok=True, parents=True)
+    archive = cache / asset
     if not archive.exists():
-        subprocess.run(["curl", "-fsSL", "--retry", "3", url, "-o", archive], check=True)
-    with archive.open("rb") as f:
-        if hashlib.file_digest(f, "sha256").hexdigest() != pin["macos_cli_sha256"]:
-            archive.unlink()
-            raise ValueError(f"Invalid checksum for {filename}. Retry the download.")
-    with zipfile.ZipFile(archive) as z:
-        [item] = [f for f in z.namelist() if pathlib.PurePosixPath(f).name == name]
-        target = BIN / name
-        with z.open(item) as src, target.with_suffix(".new").open("wb") as dst:
+        url = "https://github.com/{repo}/releases/download/{tag}/".format(**pin) + asset
+        with tempfile.TemporaryDirectory(dir=cache) as temp:
+            partial = Path(temp) / asset
+            subprocess.run(["curl", "-fsSL", "--proto", "=https", "--retry", "3",
+                            url, "-o", partial], check=True)
+            if sha256(partial) != checksum:
+                raise ValueError(f"Invalid digest for {asset}. Check the release lock.")
+            partial.replace(archive)
+    elif sha256(archive) != checksum:
+        raise ValueError(f"The cached {asset} failed verification. Clear this download and retry.")
+    with tempfile.TemporaryDirectory(dir=dest) as temp:
+        output = Path(temp) / name
+        with member(archive, name) as src, output.open("xb") as dst:
             shutil.copyfileobj(src, dst)
-        target.with_suffix(".new").chmod(0o755)
-        target.with_suffix(".new").replace(target)
-        print(name, pin["tag"], "verified", flush=True)
+        if output.stat().st_size == 0:
+            raise ValueError(f"Empty executable in {asset}")
+        output.chmod(0o755)
+        output.replace(dest / name)
+    print(name, pin["tag"], target, "verified", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("modules", nargs="*", help="module ids (default all)")
+    args = parser.parse_args()
+    modules = pins()
+    target = host()["target"]
+    with concurrent.futures.ThreadPoolExecutor(3) as workers:
+        futures = [workers.submit(fetch, modules[key], target) for key in args.modules or modules]
+        for future in futures:
+            future.result()
+
 
 if __name__ == "__main__":
-    if sys.platform != "darwin":
-        sys.exit("Build the CLI binaries from pinned sources on this platform.")
-    BIN.mkdir(exist_ok=True, parents=True)
-    CACHE.mkdir(exist_ok=True, parents=True)
-    with (ROOT / "modules/index.toml").open("rb") as source:
-        modules = tomllib.load(source)["modules"]
-    with concurrent.futures.ThreadPoolExecutor(3) as workers:
-        list(workers.map(fetch, modules.values()))
+    main()

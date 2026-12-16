@@ -7,6 +7,27 @@ use crate::{
 use semver::Version;
 use std::{fs, path::Path};
 
+// The unscoped counter was written only by the original development build.
+// This fingerprint identifies its old storage path. Trust is established by
+// Repository::fetch before we ever consult this history.
+const ORIGINAL_PUBLISHER: &str = "67e6c9a435477529aa1cc75733054fb8548f8acca14485ad1e3877b50c0016dc";
+
+fn remember_revision(dir: &Path, publisher: &str, revision: u64) -> Result<()> {
+    let path = dir.join(format!("catalog-revision-{publisher}"));
+    let legacy = (publisher == ORIGINAL_PUBLISHER).then(|| dir.join("catalog-revision"));
+    for prior in std::iter::once(&path).chain(legacy.as_ref()) {
+        let text = match fs::read_to_string(prior) {
+            Ok(value) => value,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        if revision < text.parse::<u64>().map_err(|_| Error::Stale)? {
+            return Err(Error::Stale);
+        }
+    }
+    project::atomic_write(&path, revision.to_string().as_bytes()).map_err(|_| Error::Storage)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     Install,
@@ -92,7 +113,7 @@ impl Manager {
         }
         match source {
             Source::Removed => None,
-            Source::Bundled => Some(build_version(app, 1)),
+            Source::Bundled => Some(build_version(app, pins().bundle_revision)),
             Source::Managed(v) => v.parse().ok(),
         }
     }
@@ -119,7 +140,7 @@ impl Manager {
     fn save(&self, app: App, state: &Record) -> Result<()> {
         project::save_json(&self.home.metadata(app), state).map_err(|_| Error::Storage)
     }
-    fn catalog(&self) -> Result<Catalog> {
+    pub(crate) fn catalog(&self) -> Result<Catalog> {
         let repository = self.repository.as_ref().ok_or(Error::Network)?;
         let catalog = repository.fetch()?;
         // Keep the highest authenticated revision across uninstalls.
@@ -132,17 +153,7 @@ impl Manager {
             .truncate(false)
             .open(dir.join("catalog.lock"))?;
         lock.lock()?;
-        let path = dir.join("catalog-revision");
-        if path.exists() {
-            let revision = fs::read_to_string(&path)?
-                .parse::<u64>()
-                .map_err(|_| Error::Stale)?;
-            if catalog.revision < revision {
-                return Err(Error::Stale);
-            }
-        }
-        project::atomic_write(&path, catalog.revision.to_string().as_bytes())
-            .map_err(|_| Error::Storage)?;
+        remember_revision(&dir, &repository.publisher, catalog.revision)?;
         Ok(catalog)
     }
     pub fn available(&self) -> Result<Vec<crate::Manifest>> {
@@ -178,12 +189,9 @@ impl Manager {
     }
     fn probe(&self, app: App, source: &Source) -> Result<()> {
         let cli = self.home.binary(app, source, true).ok_or(Error::Health)?;
-        if !self
-            .home
-            .binary(app, source, false)
-            .is_some_and(|p| p.is_file())
-        {
-            return Err(Error::Health);
+        let desktop = self.home.binary(app, source, false).ok_or(Error::Health)?;
+        for binary in [&desktop, &cli] {
+            crate::verify_executable(binary, &self.target).map_err(|_| Error::Health)?;
         }
         let scratch = tempfile::tempdir()?;
         app.health_check(&cli, scratch.path())
@@ -259,10 +267,22 @@ impl Manager {
                 self.activate(app, &old, &next)?;
             }
             Action::Install | Action::InstallVersion(_) | Action::Reinstall | Action::Update => {
-                let catalog = self.catalog()?;
                 let last = installed
                     .clone()
                     .or_else(|| old.last_used.as_ref().and_then(|v| v.parse().ok()));
+                // Removing a built-in editor leaves the read-only signed app
+                // intact. Restore its original binaries even without a network.
+                if action == Action::Reinstall
+                    && old.active == Source::Removed
+                    && last.is_some()
+                    && self.version(app, &Source::Bundled) == last
+                {
+                    next.active = Source::Bundled;
+                    next.disabled = false;
+                    self.activate(app, &old, &next)?;
+                    return self.status(app);
+                }
+                let catalog = self.catalog()?;
                 let exact = match &action {
                     Action::InstallVersion(v) => Some(v),
                     Action::Reinstall => last.as_ref(),
@@ -273,7 +293,11 @@ impl Manager {
                     Err(Error::Missing | Error::Incompatible | Error::Target)
                         if action == Action::Reinstall =>
                     {
-                        select(None)?
+                        let latest = select(None)?;
+                        if last.as_ref().is_some_and(|v| v > &latest.version) {
+                            return Err(Error::OlderRelease);
+                        }
+                        latest
                     }
                     result => result?,
                 };
@@ -371,6 +395,21 @@ pub fn required(root: &Path) -> Vec<App> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_the_development_key_inherits_the_original_revision() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        fs::write(root.join("catalog-revision"), "100")?;
+        let check = |revision| remember_revision(root, ORIGINAL_PUBLISHER, revision);
+        assert_eq!(check(99), Err(Error::Stale));
+        check(100)?;
+        check(101)?;
+        assert_eq!(check(100), Err(Error::Stale));
+        remember_revision(root, &"b".repeat(64), 1)?;
+        assert_eq!(check(100), Err(Error::Stale));
+        Ok(())
+    }
+
     #[test]
     fn tombstones_and_leases_block_all_launches() -> anyhow::Result<()> {
         let tmp = tempfile::tempdir()?;

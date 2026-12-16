@@ -7,15 +7,19 @@ mod chrome;
 mod creative;
 mod editors;
 mod embed_check;
+mod exports;
 #[cfg(feature = "gpu-tests")]
 mod gpu_test;
 mod modules;
 mod narration;
 mod player;
+mod projects;
 mod review;
 mod smoke;
+mod storyboards;
 mod studio;
 mod worker;
+mod workspace;
 use clap::Parser;
 use std::{path::PathBuf, time::Instant};
 #[derive(Parser, Debug)]
@@ -29,6 +33,8 @@ struct Options {
     light: bool,
     #[arg(long, hide = true)]
     smoke: Option<PathBuf>,
+    #[arg(long, hide = true)]
+    tools_check: Option<PathBuf>,
     #[arg(long, hide = true)]
     default_check: Option<PathBuf>,
     #[arg(long, hide = true)]
@@ -48,7 +54,8 @@ fn main() {
         .build()
         .expect("Worker runtime");
     let _runtime = runtime.enter();
-    let isolated = args.smoke.is_some() || args.default_check.is_some();
+    let isolated =
+        args.smoke.is_some() || args.default_check.is_some() || args.tools_check.is_some();
     #[cfg(feature = "gpu-tests")]
     if isolated && std::env::var_os("CUTROOM_NATIVE_TEST").is_none() {
         if let Err(error) = gpu_test::run(args, start) {
@@ -62,6 +69,9 @@ fn main() {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(title(if isolated { "Interface test" } else { "Studio" }))
+            .with_icon(
+                eframe::icon_data::from_png_bytes(ui_kit::WINDOW_ICON).expect("built-in app icon"),
+            )
             .with_maximize_button(!isolated)
             .with_inner_size([1300., 820.])
             .with_min_inner_size([980., 660.]),

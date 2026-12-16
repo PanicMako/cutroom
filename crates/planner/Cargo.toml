@@ -12,6 +12,7 @@ schemars.workspace = true
 project.workspace = true
 media-brain.workspace = true
 style-lib.workspace = true
+unicode-segmentation.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

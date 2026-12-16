@@ -226,15 +226,7 @@ pub fn playable(m: &Media) -> bool {
     m.probe.video_codec.is_some() && m.bin != Bin::Graphic && editable(m)
 }
 pub fn editable(m: &Media) -> bool {
-    !m.path.components().any(|p| {
-        matches!(
-            p.as_os_str()
-                .to_string_lossy()
-                .to_ascii_lowercase()
-                .as_str(),
-            "style-ref" | "style-refs" | "style-references"
-        )
-    })
+    !media_brain::reference_path(&m.path)
 }
 impl EditPlan {
     pub fn schema() -> serde_json::Value {

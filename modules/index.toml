@@ -1,38 +1,64 @@
 # Verified stable release tags. A change of commit requires an adapter contract run.
 shell_api = "0.1.0"
+# Advance this when an integration patch or payload changes at the same pin.
+bundle_revision = 2
 
 [modules.video]
 repo = "storytold/filmcraft"
 tag = "v0.21.1"
 commit = "b2853f13f27f3bafdaf96666f9c5f121bf98f7df"
 macos_cli_sha256 = "97580c16a9ec5f45ca2748fd5d59d689317f947a4776b17a7e236401db877b75"
+windows_x64_sha256 = "f30e9b77f48a443ad7a226b2a61e7eae12cb72a7cfa242213a768f46f6a14890"
+windows_arm64_sha256 = "2b9a8466bf4b1710b3a3729a2426036050f550fac41f2a0481790a37a314484d"
+linux_x64_sha256 = "899e882e0b09ecbb7f3903b3babc61e774fb9c517074e3f0c47afb1b91b9a172"
+linux_arm64_sha256 = "1d4904136260dc566dc7335a7d7f2c101ba52f455aca1e43f45c2651dc296432"
 
 [modules.motion]
 repo = "storytold/effectcraft"
 tag = "v0.26.0"
 commit = "c9339144c4ed1c5fc58292273b1c2c81c6116b58"
 macos_cli_sha256 = "07bab56824ada3801cefee396beb901b275196fcbe9da80dc967744dc1703a90"
+windows_x64_sha256 = "f644a1b66f91051e338f01370fb05932f6115dbfefb197f82d8fa6afa5bea20d"
+windows_arm64_sha256 = "16518d05ecd741c55ff09460e1837c660609457135b989b7a4abf98db1e7498c"
+linux_x64_sha256 = "d176035efd5abb0a8b55e387504aa9cf71d00b4fbd562d20f68fadf6fec73757"
+linux_arm64_sha256 = "4a91cf28ab393173e5fee65db7d83b35ca0bf7ac2fa9d1294217603d12973fce"
 
 [modules.photo]
 repo = "storytold/photocraft"
 tag = "v0.24.6"
 commit = "3d66f4ef4448acd3ff969884df052d4b8cacf2f7"
 macos_cli_sha256 = "5550efeeae6c8998746de67816a5ad5d350a0ac9db20456f6da773810fbf530a"
+windows_x64_sha256 = "1ea07afe59fc0e750f3d6bc529fce1834fe36f7985e214e160e84cbe6300b5eb"
+windows_arm64_sha256 = "4097142edec8c9ac410a45528dcce4f19daaa99efde74b0f4d66ce4d2c6618cd"
+linux_x64_sha256 = "b4fe2594df1481a3c24348ecfaab2611e8594f757373b70975f5802635a27859"
+linux_arm64_sha256 = "329099cdee20a8bb7938d80e80cf1d19c0b70be1ba359d653aaeb598bad44e7f"
 
 [modules.sound]
 repo = "storytold/soundcraft"
 tag = "v0.21.0"
 commit = "8e700934fd37f74377b21d8625329ac517012e54"
 macos_cli_sha256 = "8f765ae92917254b5231d75e89acf903f7258f23d1604305385fbe93efcdb6a7"
+windows_x64_sha256 = "52d35b6977e48404110b3a70f5b817191543d51906da609e12940d0abd89ae90"
+windows_arm64_sha256 = "6c0e6886adcbc5a850fc38db9eca0b1ad5ed502e92dc3092c2e0ecd991ceadb4"
+linux_x64_sha256 = "865c004305f8704fc5568b94a28db6f6ce5c2809a0a3ce34a02f62c07fdacf98"
+linux_arm64_sha256 = "82959ccc812deb78e841d362047f18cd67318a54b3984c7aeb66508e52b6a9e5"
 
 [modules.vector]
 repo = "storytold/vectorcraft"
 tag = "v0.25.3"
 commit = "c390b247d77ec5ee50ac5e2bde6acb41c7fa8b9d"
 macos_cli_sha256 = "b5ade5891b24b27aed8a4f854d8a06fe95c24c2031d334a6e579f82bd0fc3631"
+windows_x64_sha256 = "50eb9d6138d41836ed98fd36b428a51e3784a0ff9c4e25ef96089d14064eb8f2"
+windows_arm64_sha256 = "7357a0157b207eb2c805c8ab8096e3c60b9f6fa99b3dd960f1de620bc1ada34c"
+linux_x64_sha256 = "e7c331b266273792843144bbbda589ad95cdbcb79c210ff33d5e10ff353995f1"
+linux_arm64_sha256 = "1a6870e40c46d8ba08aa9fb3a9bf5ba0e7ae826dc43269b8a72a013fa3292b22"
 
 [modules.animation]
 repo = "storytold/anicraft"
 tag = "v0.3.0"
 commit = "e2e8a68d6791d088553fb295d6820f2eb72015b7"
 macos_cli_sha256 = "98cad0029ea455448c737bcefa0abac257dd8728fb25147d349a2af52e688607"
+windows_x64_sha256 = "0517bb09cd3ba8a053b7f8d44d3c34b5cda834f27501fcb8279b1ae2b6828514"
+windows_arm64_sha256 = "f9c511eea4843f8cf02f4d65b59181d5bb4df925477d75f94fb4b6409550ae1e"
+linux_x64_sha256 = "c83b78c1293bf37920aefe8bdca4443cf1d53fec450499872fc7fe5243eb114d"
+linux_arm64_sha256 = "3244bd8b26ffd96602559524a9f3a068777a0f421ce870d5c57dd578a6d30e82"

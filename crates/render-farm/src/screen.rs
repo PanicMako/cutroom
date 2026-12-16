@@ -15,7 +15,7 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
 };
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -107,7 +107,7 @@ impl Job<'_> {
         let size = width * height * 3;
         let rate = self.fps.to_string();
         let mut decoder = Process(
-            Command::new("ffmpeg")
+            project::ffmpeg()
                 .args([
                     "-nostdin",
                     "-v",
@@ -142,7 +142,7 @@ impl Job<'_> {
                 .spawn()?,
         );
         let mut encoder = Process(
-            Command::new("ffmpeg")
+            project::ffmpeg()
                 .args([
                     "-nostdin",
                     "-v",
@@ -411,7 +411,7 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join(",");
-        let result = Command::new("ffmpeg")
+        let result = project::ffmpeg()
             .args([
                 "-nostdin",
                 "-v",
@@ -458,7 +458,7 @@ mod tests {
         assert!(analysis.retimed_frames > 20);
         assert_eq!(media_brain::probe(&prepared.path)?.duration, 3.);
         let strokes = |file: &Path, at: &str| -> Result<usize> {
-            let out = Command::new("ffmpeg")
+            let out = project::ffmpeg()
                 .args(["-v", "error", "-ss", at, "-i"])
                 .arg(file)
                 .args([

@@ -110,6 +110,7 @@ impl Relay {
                             break;
                         }
                     }
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                     Err(_) => break,
                 }
             }
@@ -133,6 +134,10 @@ impl Drop for Relay {
 fn reply(hub: &mut Hub, mut stream: Stream) -> Result<()> {
     #[cfg(unix)]
     {
+        // BSD sockets can inherit O_NONBLOCK from the listener. Only accept
+        // should poll. A partial JSON line must wait for the rest of the
+        // request, bounded by the socket timeouts below.
+        stream.set_nonblocking(false)?;
         stream.set_recv_timeout(Some(Duration::from_secs(2)))?;
         stream.set_send_timeout(Some(Duration::from_secs(5)))?;
     }

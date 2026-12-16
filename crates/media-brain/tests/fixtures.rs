@@ -174,6 +174,61 @@ fn editing_sidecar_invalidates_transcript_and_replaces_search_rows() -> Result<(
     Ok(())
 }
 #[test]
+fn offline_mode_uses_only_supplied_words_and_preserves_indic_marks() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path().join("source");
+    fs::create_dir(&dir)?;
+    let clip = dir.join("पहली झलक.mp4");
+    fs::copy(fixtures().join("intro.mp4"), &clip)?;
+    let mut index = Index::open(&temp.path().join("edit"))?;
+    let options = Options {
+        model: media_brain::Speech::Sidecars.model().into(),
+        ..Default::default()
+    };
+    let silent = index.scan(&dir, &options, |_| {})?;
+    assert!(silent.media[0].words.is_empty());
+    let line = "मुंबई यात्रा प्रस्तुति বাংলা";
+    fs::write(
+        clip.with_extension("vtt"),
+        format!("WEBVTT\n\n00:00:00.200 --> 00:00:02.200\n{line}\n"),
+    )?;
+    fs::write(dir.join("script.md"), format!("{line}\nपरसतति\n"))?;
+    let indexed = index.scan(&dir, &options, |item| assert!(!item.cached))?;
+    assert_eq!(indexed.media[0].transcript(), line);
+    assert_eq!(indexed.lines[0].matches.len(), 1);
+    assert!(indexed.lines[1].matches.is_empty());
+    for (n, word) in line.split_whitespace().enumerate() {
+        let result = index.search(word, &[])?;
+        assert!(
+            result.iter().any(|hit| hit.distance == 0.
+                && hit.text == word
+                && (hit.at - (0.2 + 0.5 * n as f64)).abs() < 0.001),
+            "No exact timestamp for {word} in {result:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn changing_spoken_language_invalidates_cached_words_even_for_the_same_model() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path().join("source");
+    fs::create_dir(&dir)?;
+    for file in ["intro.mp4", "intro.srt"] {
+        fs::copy(fixtures().join(file), dir.join(file))?;
+    }
+    let mut index = Index::open(&temp.path().join("edit"))?;
+    let mut options = media_brain::Speech::Hindi.options();
+    options.language = None;
+    let first = index.scan(&dir, &options, |p| assert!(!p.cached))?;
+    options.language = Some("hi".into());
+    let second = index.scan(&dir, &options, |p| assert!(!p.cached))?;
+    assert_eq!(first.media[0].words, second.media[0].words);
+    index.scan(&dir, &options, |p| assert!(p.cached))?;
+    Ok(())
+}
+
+#[test]
 fn high_resolution_media_creates_real_intra_proxy_and_flags_blur_silence() -> Result<()> {
     let r = tempfile::tempdir()?;
     let dir = r.path().join("source");

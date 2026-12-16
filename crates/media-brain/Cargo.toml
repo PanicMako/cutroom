@@ -21,6 +21,7 @@ walkdir = "2"
 rayon = "1.11"
 directories = "6"
 interprocess = "2"
+unicode-general-category = "1.1"
 ureq = { version = "3", optional = true }
 whisper-rs = { version = "0.16", optional = true }
 candle-core = { version = "0.11", optional = true }

@@ -7,7 +7,7 @@
 │ [mark] Studio  Video  Motion  Photo  Sound  [+]          [Agent: Codex ▾] [Export] │
 │ context row (changes per tab)                                                       │
 │ ┌────────────────────────────── pane ──────────────────────────┐ ┌── agent panel ─┐ │
-│ │ Studio flow UI  OR  an embedded Craft app surface            │ │ messages, tools│ │
+│ │ Studio, native editing tools or a docked full editor          │ │ messages, tools│ │
 │ └──────────────────────────────────────────────────────────────┘ └────────────────┘ │
 └──────────────┬──────────────────────┬──────────────────────┬──────────────────────┘
                │ craft-host (spawn,    │ acp-client (stdio)    │ module-manager
@@ -26,10 +26,15 @@
 ```
 
 ## Why separate processes
-Upstream apps pin different egui/wgpu versions. In late 2026 FilmCraft used egui 0.37 with a
-patched egui-wgpu, while EffectCraft and PhotoCraft used egui 0.36 (EffectCraft with wgpu 30).
-Two egui versions can't share one window, so every app runs as its own process. This also
-gives crash isolation, independent updates, and memory that's freed when a tab is closed.
+The shell owns the toolbar, guided flow, player, timeline, drawing surfaces and
+inspectors. Ordinary edits go through an edit plan or a scoped design document.
+The preview and delivery workers use the pinned tools headlessly. Only an explicit
+full-editor or Live request opens a desktop process. See [Embedding](EMBEDDING.md).
+
+The [current pins](UPSTREAM_NOTES.md) all report egui 0.37 and wgpu 30.
+They have individual lockfiles, patches and release schedules. Keeping their
+native windows in separate processes isolates crashes and lets users update
+or remove a tool independently. No editor is linked into the Rust shell.
 
 ## Crates
 | Crate | Responsibility |
@@ -53,21 +58,28 @@ gives crash isolation, independent updates, and memory that's freed when a tab i
 ## Project folder (single source of truth)
 ```
 MyLaunch.cutroom/
-  project.toml          # name, brief, brand kit ref, style cards, chosen agent
-  media/                # user files (originals are never modified; symlinks or copies, user's choice)
+  project.toml          # name, brief summary, chosen agent
+  brief.json            # detailed planning, style, brand and delivery choices
+  media/                # imported copies, originals stay untouched
   proxies/              # generated low-res copies
   index.sqlite          # media-brain index (FTS5 + vectors)
   plans/v1.json …       # EditPlans
   craft/film/v1.fcproj  # FilmCraft projects per version
   craft/motion/*.ecproj # EffectCraft comps
-  craft/photo/*.psd|…   # thumbnails
+  craft/photo/*.psd     # layered covers with Photo installed
+  craft/sound/          # sessions, linked media and mixes
+  craft/vector/         # layered designs, native artwork, PNG and SVG
+  craft/animation/      # scenes, keyframes, posters and movies
   renders/previews/ renders/final/
   comments.json         # timestamped review comments
   history.jsonl         # every agent and user action, for undo
   assets.json           # source and license of every generated or stock asset
 ```
-Every tab reads and writes this folder, so a thumbnail edited in Photo updates the export pack,
-and a sound changed in Sound re-links into the FilmCraft timeline.
+Every tool uses this project. The user saves a full-editor document, then
+publishes its linked media explicitly. [Rendering](RENDERING.md) explains the
+distinction between changes to the plan, a preview and a delivered master.
+Appearance, layout, editor profiles, modules and agent registrations live in
+application data. They stay local when a project is shared.
 
 ## Intents (craft-adapter, minimum set)
 `project.new/open/save`, `media.import`, `timeline.insert_clip`, `timeline.trim`,
@@ -80,8 +92,11 @@ and a sound changed in Sound re-links into the FilmCraft timeline.
 Each intent lists which app provides it, and whether it works headless or needs the GUI.
 
 ## Threading
-The UI thread only draws. Work goes through `tokio` tasks and channels. media-brain is a
-separate process talking over a local socket with JSON-RPC, and it also serves MCP.
+The UI thread draws and submits requests. Worker threads and Tokio tasks
+communicate through channels. The indexing daemon serves local JSON-RPC
+and the same library backs the index MCP server. Audio uses a bounded ring
+buffer. The video decoder drops stale frames after a seek or version change.
+Editor supervision and installation run outside the draw loop.
 
 ## Performance targets
 - Cold start to interactive: under 800 ms (shell only, no Craft apps).

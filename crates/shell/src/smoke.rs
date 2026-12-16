@@ -28,14 +28,20 @@ impl egui::DroppedFile for DropPath {
 enum Step {
     Capture(&'static str),
     Click(&'static str),
+    Workflow(usize),
+    Tool(usize),
+    Scrub(u8),
     Type(&'static str),
     Plus,
     Shortcut(Key),
     Probe(Check),
+    SavedEditor,
+    Retired,
     Resize,
     Size(u16, u16),
     Minimize,
     Move,
+    QuitRequest,
     Drop,
     Recording,
 }
@@ -43,6 +49,7 @@ enum Input {
     Pointer(Pos2, bool),
     Text(&'static str),
     Key(Key, bool),
+    QuitRequest,
     Drop,
     Recording,
 }
@@ -73,6 +80,12 @@ impl Smoke {
         use Step::*;
         let actions = VecDeque::from([
             Capture("welcome"),
+            Click("Save to · projects"),
+            Capture("save-location"),
+            Shortcut(Key::Escape),
+            Click("Versions"),
+            Capture("guide-drop"),
+            Click("Versions"),
             Click("Pro"),
             Capture("studio"),
             Shortcut(Key::Comma),
@@ -97,6 +110,16 @@ impl Smoke {
             Click("Done"),
             Size(980, 660),
             Capture("compact"),
+            Click("Speech · English"),
+            Click("Hindi"),
+            Capture("compact-hindi"),
+            Click("Auto-detect"),
+            Capture("compact-detect"),
+            Click("English"),
+            Click("Done"),
+            Shortcut(Key::Comma),
+            Capture("compact-appearance"),
+            Click("Done"),
             Click("Animation"),
             Capture("compact-animation"),
             Size(1300, 820),
@@ -117,8 +140,15 @@ impl Smoke {
             Capture("modules"),
             Click("Manage"),
             Capture("manage"),
+            Click("Sessions"),
+            Click("After 10 sec"),
+            Capture("session-settings"),
             Click("Agents"),
             Capture("agent-store"),
+            Click("Updates"),
+            Capture("updates"),
+            Click("Check for updates"),
+            Capture("verified-updates"),
             Click("Done"),
             Click("Simple"),
             Shortcut(Key::L),
@@ -126,8 +156,21 @@ impl Smoke {
             Shortcut(Key::L),
             Drop,
             Capture("footage"),
+            Click("Pro"),
+            Tool(1),
+            Capture("sources"),
+            Tool(0),
+            Click("Simple"),
+            Click("Review"),
+            Capture("guide-brief"),
+            Click("Go to Brief"),
+            Capture("via-guide"),
+            Click("Drop"),
             Click("Continue to brief"),
             Capture("brief"),
+            Click("−"),
+            Capture("four-cuts"),
+            Click("+"),
             Click("Script"),
             Capture("script"),
             Click("Write one for me from the footage"),
@@ -146,9 +189,29 @@ impl Smoke {
             Click("Let Studio choose"),
             Click("Plan versions"),
             Capture("versions"),
+            Click("V5"),
+            Capture("last-version"),
+            Size(980, 660),
+            Capture("compact-versions"),
+            Click("V1"),
+            Size(1300, 820),
+            Click("Later"),
+            Capture("reordered-board"),
+            Drop,
+            Capture("board-guard"),
+            Click("Review changes"),
+            Capture("board-returned"),
+            Click("Reset version"),
+            Capture("board-reset"),
+            Click("Review"),
+            Capture("guide-versions"),
+            Click("Go to Versions"),
             Click("Approve and preview"),
             Capture("review"),
-            Click("At 0:01  ·  Try “faster here” or “use another take”"),
+            Workflow(2),
+            Capture("back-to-versions"),
+            Workflow(3),
+            Click("At 00:00.60  ·  Try “faster here” or “use another take”"),
             Type("Faster here"),
             Click("Add comment"),
             Capture("commented"),
@@ -176,8 +239,34 @@ impl Smoke {
             Capture("paused"),
             Click("Choose export"),
             Capture("export"),
+            Workflow(3),
+            Workflow(4),
+            Capture("via-export-step"),
             Click("Export movies"),
             Capture("finished"),
+            Click("Show exports"),
+            Capture("viewer-wide"),
+            Click("00:02.50    Where did your morning go?"),
+            Capture("viewer-chapter"),
+            Click("00:00.00    Make space for deep work."),
+            Click("Mute"),
+            Click("Play"),
+            Capture("viewer-playing"),
+            Click("Pause"),
+            Scrub(50),
+            Capture("viewer-scrub"),
+            Click("Portrait"),
+            Capture("viewer-tall"),
+            Click("Cut 2"),
+            Capture("viewer-second"),
+            Click("Square"),
+            Size(980, 660),
+            Capture("viewer-square"),
+            Click("Done"),
+            Size(1300, 820),
+            Click("Show publishing copy"),
+            Capture("viewer-post"),
+            Click("Done"),
             Click("Add narration"),
             Recording,
             Capture("voice"),
@@ -255,6 +344,13 @@ impl Smoke {
                 Click("Keep viewing"),
                 Click("Review"),
                 Capture("playback"),
+                Shortcut(Key::O),
+                Capture("recent-projects"),
+                Click("Reopen"),
+                Capture("recent-open"),
+                Shortcut(Key::O),
+                Click("Clear list"),
+                Capture("recent-empty"),
             ])
         } else {
             VecDeque::from([
@@ -267,10 +363,138 @@ impl Smoke {
                 Shortcut(Key::Comma),
                 Click("Iris"),
                 Click("Light"),
+                Click("Hide"),
+                Click("Subtitles only"),
                 Click("Done"),
                 Capture("saved-appearance"),
+                Shortcut(Key::Num1),
+                Click("Try demo"),
+                Capture("demo-ready"),
             ])
         };
+        // Installer verification uses a throwaway profile underneath the
+        // requested test folder. Never install into a regular user profile.
+        if !reopen
+            && std::env::var_os("CUTROOM_VERIFY_OFFLINE_STORE").is_some()
+            && std::env::var_os("CUTROOM_DATA_DIR")
+                .is_some_and(|dir| Path::new(&dir).starts_with(&test.dir))
+            && project::resources().is_some_and(|r| r.join("catalog/index.json").is_file())
+        {
+            test.actions.push_back(Plus);
+            test.actions.extend([
+                Click("Updates"),
+                Click("Check for updates"),
+                Capture("offline-updates"),
+                Click("Editors"),
+            ]);
+            for name in [
+                "added-photo",
+                "added-sound",
+                "added-vector",
+                "added-animation",
+            ] {
+                test.actions
+                    .extend([Click("Install"), Capture(name), Click("Less")]);
+            }
+            test.actions.extend([Click("Done"), Capture("all-editors")]);
+        }
+        test
+    }
+    pub fn tools(dir: PathBuf) -> Self {
+        use Step::*;
+        let mut test = Self::new(dir);
+        test.actions = VecDeque::from([
+            Tool(1),
+            Capture("quick-video"),
+            Click("Mute"),
+            Click("Play"),
+            Capture("quick-play"),
+            Click("Pause"),
+            Scrub(43),
+            Capture("quick-scrub"),
+            Scrub(4),
+            Click("Later"),
+            Capture("quick-reorder"),
+            Click("Export"),
+            Capture("edit-guard"),
+            Click("Review changes"),
+            Capture("quick-returned"),
+            Click("Apply changes"),
+            Capture("quick-applied"),
+            Click("Undo"),
+            Capture("quick-undone"),
+            Click("Picture"),
+            Capture("quick-picture"),
+            Click("Trim"),
+            Scrub(4),
+            Capture("quick-trim"),
+            Click("Trim start"),
+            Click("Apply changes"),
+            Capture("quick-shorter"),
+            Click("Undo"),
+            Click("Scene"),
+            Capture("quick-untrimmed"),
+            Scrub(4),
+            Click("Try “faster here”"),
+            Type("faster here"),
+            Click("Apply note"),
+            Capture("quick-note"),
+            Click("Undo"),
+            Capture("quick-note-undone"),
+            Tool(2),
+            Scrub(4),
+            Capture("quick-motion"),
+            Click("Lower third"),
+            Click("Apply changes"),
+            Capture("quick-title"),
+            Tool(4),
+            Capture("quick-sound"),
+            Click("Duck music"),
+            Click("Apply changes"),
+            Capture("quick-mixed"),
+            Click("Check levels"),
+            Capture("quick-levels"),
+            Tool(3),
+            Scrub(31),
+            Capture("quick-photo"),
+            Click("Save cover"),
+            Capture("quick-cover"),
+            Scrub(57),
+            Click("Saved"),
+            Click("Make space for deep work."),
+            Type("more "),
+            Capture("quick-headline"),
+            Click("Save cover"),
+            Capture("quick-revised-cover"),
+            Click("No. 2"),
+            Scrub(62),
+            Click("Save cover"),
+            Capture("quick-second-cover"),
+            Tool(5),
+            Capture("quick-vector"),
+            Click("Oval"),
+            Capture("quick-layer"),
+            Click("Full editor"),
+            Capture("graphic-guard"),
+            Click("Review changes"),
+            Click("Save artwork"),
+            Capture("quick-svg"),
+            Tool(6),
+            Capture("quick-animation"),
+            Click("End"),
+            Capture("quick-end"),
+            Click("Save scene"),
+            Capture("quick-scene"),
+            Size(980, 660),
+            Tool(1),
+            Capture("small-tools"),
+            Shortcut(Key::L),
+            Tool(2),
+            Capture("light-tools"),
+            Tool(0),
+            Click("Review"),
+            Capture("return-review"),
+        ]);
         test
     }
     pub fn embed(dir: PathBuf) -> Self {
@@ -311,6 +535,32 @@ impl Smoke {
             Click("Find a take"),
             Type("morning"),
             Capture("transcript"),
+            Shortcut(Key::Num2),
+            Click("Quick tools"),
+            Capture("quick-return"),
+            Plus,
+            Click("Sessions"),
+            Click("After 10 sec"),
+            Capture("running-session"),
+            Click("Done"),
+            Capture("unsaved-retained"),
+            Drop,
+            Capture("switch-guard"),
+            Click("Stay here"),
+            QuitRequest,
+            Capture("quit-guard"),
+            Click("Stay here"),
+            Click("Close session"),
+            Capture("close-session"),
+            Click("Close editor"),
+            Capture("released"),
+            Click("Full editor"),
+            SavedEditor,
+            Capture("saved-session"),
+            Tool(0),
+            Retired,
+            Tool(1),
+            Capture("quick-after-idle"),
         ]);
         test
     }
@@ -324,6 +574,12 @@ impl Smoke {
             raw.hovered_files.clear();
         }
         match self.input.pop_front() {
+            Some(Input::QuitRequest) => raw
+                .viewports
+                .entry(raw.viewport_id)
+                .or_default()
+                .events
+                .push(egui::ViewportEvent::Close),
             Some(Input::Text(text)) => raw.events.push(Event::Text(text.into())),
             Some(Input::Pointer(pos, pressed)) => {
                 raw.events.push(Event::PointerMoved(pos));
@@ -335,10 +591,11 @@ impl Smoke {
                 });
             }
             Some(Input::Key(key, pressed)) => {
+                let command = key != Key::Escape;
                 let modifiers = Modifiers {
-                    command: true,
-                    ctrl: !cfg!(target_os = "macos"),
-                    mac_cmd: cfg!(target_os = "macos"),
+                    command,
+                    ctrl: command && !cfg!(target_os = "macos"),
+                    mac_cmd: command && cfg!(target_os = "macos"),
                     shift: key == Key::L,
                     ..Default::default()
                 };
@@ -412,7 +669,11 @@ impl Smoke {
                 _ => return self.finish(ui.ctx(), studio, Some("Window capture failed".into())),
             }
         }
-        if !self.input.is_empty() || studio.busy.is_some() || !studio.store.ready {
+        if !self.input.is_empty()
+            || studio.busy.is_some()
+            || studio.store.updates.busy()
+            || !studio.store.ready
+        {
             return;
         }
         if self.settling > 0 {
@@ -427,6 +688,50 @@ impl Smoke {
             return self.finish(ui.ctx(), studio, Some(format!("Timed out before {next:?}")));
         }
         match next {
+            Step::SavedEditor => {
+                let Some(video) = studio.editors.tabs.get(&1) else {
+                    return self.finish(ui.ctx(), studio, Some("Missing saved editor.".into()));
+                };
+                let state = video.status();
+                if !matches!(
+                    state.phase,
+                    craft_host::Phase::Ready | craft_host::Phase::Starting
+                ) || video.launch.document.is_none()
+                    || self.changed.elapsed().as_secs() > 45
+                {
+                    return self.finish(
+                        ui.ctx(),
+                        studio,
+                        Some("Could not open the saved timeline.".into()),
+                    );
+                }
+                if state.phase != craft_host::Phase::Ready
+                    || !state
+                        .window
+                        .is_some_and(|window| video.pane().matches(&window))
+                {
+                    return;
+                }
+            }
+            Step::Retired => {
+                if self.changed.elapsed().as_secs() > 35 {
+                    return self.finish(
+                        ui.ctx(),
+                        studio,
+                        Some("The saved editor did not retire.".into()),
+                    );
+                }
+                if !studio.editors.tabs.is_empty() {
+                    return;
+                }
+                if self.changed.elapsed() < Duration::from_secs(9) {
+                    return self.finish(
+                        ui.ctx(),
+                        studio,
+                        Some("The saved editor closed too early.".into()),
+                    );
+                }
+            }
             Step::Probe(step) => {
                 match self
                     .checks
@@ -531,6 +836,31 @@ impl Smoke {
                 }
             }
             Step::Type(text) => self.input.push_back(Input::Text(text)),
+            Step::Tool(n) => {
+                let Some((_, r)) = studio
+                    .toolbar
+                    .as_ref()
+                    .and_then(|bar| bar.tools.iter().find(|(id, _)| *id == n))
+                else {
+                    return self.finish(ui.ctx(), studio, Some(format!("Missing tool {n}")));
+                };
+                for pressed in [true, false] {
+                    self.input.push_back(Input::Pointer(r.center(), pressed));
+                }
+            }
+            Step::Scrub(percent) => {
+                let Some(r) = studio
+                    .exports
+                    .as_ref()
+                    .map_or(studio.workspace.ruler, |v| v.ruler)
+                else {
+                    return self.finish(ui.ctx(), studio, Some("No timeline.".into()));
+                };
+                let pos = r.lerp_inside(egui::vec2(percent as f32 / 100., 0.5));
+                for pressed in [true, false] {
+                    self.input.push_back(Input::Pointer(pos, pressed));
+                }
+            }
             Step::Click(name) => {
                 let Some((_, bounds)) = labels(ui).into_iter().find(|(text, _)| text == name)
                 else {
@@ -541,6 +871,18 @@ impl Smoke {
                         .push_back(Input::Pointer(bounds.center(), pressed));
                 }
             }
+            Step::Workflow(index) => {
+                let Some(r) = studio
+                    .workflow
+                    .as_ref()
+                    .and_then(|row| row.steps.get(index))
+                else {
+                    return self.finish(ui.ctx(), studio, Some(format!("Missing step {index}")));
+                };
+                for pressed in [true, false] {
+                    self.input.push_back(Input::Pointer(r.center(), pressed));
+                }
+            }
             Step::Shortcut(key) => {
                 if key == Key::Num2 {
                     self.checks.switch = Some(Instant::now());
@@ -549,9 +891,13 @@ impl Smoke {
                     self.input.push_back(Input::Key(key, pressed));
                 }
             }
+            Step::QuitRequest => self.input.push_back(Input::QuitRequest),
             Step::Drop => self.input.push_back(Input::Drop),
             Step::Recording => self.input.push_back(Input::Recording),
             Step::Capture(name) => {
+                if name == "unsaved-retained" && self.changed.elapsed() < Duration::from_secs(14) {
+                    return;
+                }
                 // A high refresh rate can fit several repaints inside egui's
                 // fade-in. Wait for the actual painted window to settle.
                 if self.changed.elapsed().as_secs_f32() < ui.style().animation_time + 0.08 {
@@ -565,6 +911,23 @@ impl Smoke {
                     return;
                 }
                 if name == "playing" && studio.player.time < 1.25 {
+                    return;
+                }
+                if name.starts_with("viewer-")
+                    && studio.exports.as_ref().is_none_or(|v| {
+                        v.player.frames[0].is_none()
+                            || name == "viewer-playing" && v.player.time < 1.25
+                    })
+                {
+                    return;
+                }
+                if name == "quick-play" && studio.player.time < 1.25 {
+                    return;
+                }
+                if name.starts_with("quick-")
+                    && (1..=4).contains(&studio.persona)
+                    && studio.player.frames[0].is_none()
+                {
                     return;
                 }
                 if name == "transcript" && studio.matches.is_empty() {
@@ -594,7 +957,33 @@ impl Smoke {
                     "rect":coords(rail.bounds),"plus":coords(rail.plus),
                     "tools":rail.tools.iter().map(|&(n,r)| json!({"index":n,"rect":coords(r)})).collect::<Vec<_>>()
                 }));
-                self.shots.insert(name.into(),json!({
+                let flow = studio.workflow.as_ref().map(|flow| {
+                    json!({
+                        "rect":coords(flow.bounds), "steps":flow.steps.map(coords),
+                        "stages":flow.stages.map(|state|format!("{state:?}"))
+                    })
+                });
+                let workspace = json!({
+                    "requested":studio.brief.versions, "selection":studio.selected,
+                    "dirty_board":studio.board_changes.pending().is_some(),
+                    "viewer":studio.exports.as_ref().map(|v| json!({
+                        "screen":v.screen.map(coords), "time":v.player.time,
+                        "playing":v.player.playing, "muted":v.player.muted
+                    })),
+                    "speech":studio.preferences.speech,
+                    "sessions":studio.preferences.sessions,
+                    "project_speech":studio.brain.as_ref().map(|b|b.speech),
+                    "editor_processes":studio.editors.tabs.len(),"full":studio.full_editor(),
+                    "ruler":studio.workspace.ruler.map(coords),
+                    "changed":studio.workspace.has_draft(studio.selected),
+                    "pending":studio.workspace.pending().is_some(),
+                    "catalog_revision":studio.store.updates.verified.as_ref().map(|r|r.revision),
+                    "seconds":studio.plans.first().map(planner::EditPlan::duration),
+                    "first_role":studio.plans.first().and_then(|p| p.beats.first()).map(|b| b.role),
+                    "duck":studio.plans.first().and_then(|p|p.music.as_ref()).map(|m|m.duck_db),
+                });
+                let mut shot = json!({
+                    "workflow":flow, "panel":studio.side,
                     "toolbar":toolbar, "theme":studio.t.theme,
                     "edition":studio.narration.finished,
                     "voice_consent":studio.narration.request.recording.as_ref().is_some_and(|r|r.consent),
@@ -614,7 +1003,11 @@ impl Smoke {
                     "media":studio.lib.media.len(),"missing":studio.lib.missing().map(|l|l.number).collect::<Vec<_>>(),
                     "plans":studio.plans.len(),"approved":studio.approved,"exported":studio.report.is_some(),
                     "scale":ui.ctx().pixels_per_point()
-                }));
+                });
+                if let (Value::Object(main), Value::Object(extra)) = (&mut shot, workspace) {
+                    main.extend(extra);
+                }
+                self.shots.insert(name.into(), shot);
                 eprintln!("Capturing {name}");
                 let path = self.dir.join(format!("{name}.png"));
                 let (tx, rx) = mpsc::channel();

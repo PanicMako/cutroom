@@ -112,6 +112,7 @@ impl Update {
 }
 
 pub enum Edit {
+    Manual(Box<EditPlan>, &'static str),
     Comment(f64, String),
     Retry(u64),
     Mix([String; 3]),
@@ -161,6 +162,9 @@ impl EditTask {
         };
         self.queue.control.check()?;
         let summary = match edit {
+            Edit::Manual(edited, summary) => {
+                review::revise(p, &lib, plan, &edited, summary)?.summary
+            }
             Edit::Comment(_, _) => unreachable!(),
             Edit::Retry(number) => {
                 let note = review::comments(p)?
@@ -245,12 +249,19 @@ impl Studio {
             return;
         };
         let rating = matches!(edit, Edit::Rate(_));
+        if !rating && !matches!(edit, Edit::Manual(..)) && !self.check_drafts(false) {
+            return;
+        }
         if !rating && !self.require(&[craft_adapter::App::Video]) {
             return;
         }
         self.dialog = None;
         self.player.playing = false;
         let (title, guidance) = match &edit {
+            Edit::Manual(..) => (
+                "Saving your changes and updating the preview",
+                "The edit couldn’t finish. Check that the media is available, then refresh the preview in Review.",
+            ),
             Edit::Rate(_) => (
                 "Updating your taste profile",
                 "Your preference could not be saved. Check the app data folder and retry.",
@@ -338,6 +349,62 @@ impl Studio {
             self.review_edit(edit);
         }
     }
+    pub fn moment_note(&mut self, ui: &mut Ui) {
+        let t = self.t;
+        line(ui, t);
+        let plan = &self.plans[self.selected];
+        let length = plan.duration();
+        let tag = format!("{}   ·   {:.2} s", plan.id.to_uppercase(), self.player.time);
+        ui.horizontal(|ui| {
+            ui.label(heading("Edit this moment", 13., t.text));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                pill(ui, &tag, t.strong)
+            });
+        });
+        let hint = if self.persona == 4 {
+            "Try “louder music”"
+        } else {
+            "Try “faster here”"
+        };
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut self.comment)
+                .id_salt("workspace comment")
+                .desired_width(f32::INFINITY)
+                .char_limit(2000)
+                .hint_text(hint),
+        );
+        if field.gained_focus() {
+            self.player.playing = false;
+        }
+        let clicked = ui
+            .horizontal(|ui| {
+                let send = ui
+                    .add_enabled_ui(!self.comment.trim().is_empty(), |ui| {
+                        button(ui, t, "Apply note", Some(Icon::Comment), Kind::Chip).clicked()
+                    })
+                    .inner;
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if glyph(ui, t, Icon::Clock, "View comments and edits") {
+                        self.dialog = Some(Dialog::History);
+                    }
+                });
+                send
+            })
+            .inner;
+        if clicked || (field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+            self.send_note(length);
+        }
+    }
+    fn send_note(&mut self, length: f64) {
+        if self.comment.trim().is_empty() {
+            self.status = "Write a change at the playhead, such as “louder music”.".into();
+        } else {
+            self.review_edit(Edit::Comment(
+                self.player.time.min(length - 0.001),
+                self.comment.clone(),
+            ));
+        }
+    }
     pub fn review_comment(&mut self, ui: &mut Ui, length: f64) {
         let t = self.t;
         let mut send = false;
@@ -349,7 +416,7 @@ impl Studio {
                         .char_limit(2000)
                         .hint_text(format!(
                             "At {}  ·  Try “faster here” or “use another take”",
-                            duration(self.player.time)
+                            crate::workspace::timecode(self.player.time)
                         )),
                 );
                 send = (response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
@@ -357,14 +424,7 @@ impl Studio {
             });
         });
         if send {
-            if self.comment.trim().is_empty() {
-                self.status = "Write a change at the playhead, such as “louder music”.".into();
-            } else {
-                self.review_edit(Edit::Comment(
-                    self.player.time.min(length - 0.001),
-                    self.comment.clone(),
-                ));
-            }
+            self.send_note(length);
         }
         if let Some(last) = self
             .review
@@ -380,7 +440,11 @@ impl Studio {
                     if last.resolved { t.strong } else { t.warning },
                 );
                 ui.label(label(
-                    format!("{}  ·  {}", duration(last.at_s), last.text),
+                    format!(
+                        "{}  ·  {}",
+                        crate::workspace::timecode(last.at_s),
+                        last.text
+                    ),
                     13.,
                     t.text,
                 ));

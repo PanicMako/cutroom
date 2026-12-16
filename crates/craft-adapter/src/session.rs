@@ -2,7 +2,7 @@ use crate::{APPS, App, Control, Intent, Mcp};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::Path, process::Command, sync::LazyLock};
+use std::{collections::BTreeMap, path::Path, sync::LazyLock};
 
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
@@ -42,7 +42,7 @@ impl App {
     }
     pub fn catalog(self) -> Result<Vec<CommandEntry>> {
         let _lease = self.lease()?;
-        let mut command = Command::new(self.cli());
+        let mut command = project::worker_command(self.cli());
         command.arg("commands");
         if self != App::Animation {
             command.arg("--json");
@@ -132,6 +132,32 @@ impl Session {
     pub fn execute(&mut self, intent: Intent<'_>) -> Result<Value> {
         self.execute_with(intent, &mut |_| Ok(()))
     }
+    /// A hidden editor can be retired only when its public API confirms that
+    /// every open document is clean. A missing field or failed read keeps it
+    /// warm. In particular, Photo can have several documents and its active
+    /// document alone cannot answer this question.
+    pub fn can_suspend(&mut self, ui: &Value) -> bool {
+        if !ui.is_object()
+            || !ui["dialog"].is_null()
+            || ui["dialogs"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty())
+            || ui["playing"] == true
+            || ui["playback"]["playing"] == true
+            || ui["sourcePlayback"]["playing"] == true
+        {
+            return false;
+        }
+        match self.app {
+            App::Video | App::Motion | App::Sound => self
+                .execute(Intent::Inspect)
+                .is_ok_and(|project| project["dirty"] == false),
+            App::Vector => ui["documents"]
+                .as_array()
+                .is_some_and(|docs| docs.iter().all(|d| d["dirty"] == false)),
+            App::Photo | App::Animation => false,
+        }
+    }
     /// Progress is None on a heartbeat. Returning an error cancels this session's worker.
     pub fn execute_with(
         &mut self,
@@ -215,7 +241,7 @@ impl Session {
 /// Read a video project in a new CLI process. This also catches bad paths and corrupt files.
 pub fn inspect_sequence(path: &Path) -> Result<Value> {
     let _lease = App::Video.lease()?;
-    let out = Command::new(App::Video.cli())
+    let out = project::worker_command(App::Video.cli())
         .arg("--project")
         .arg(path)
         .args(["inspect", "sequence"])

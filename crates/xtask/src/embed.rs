@@ -51,6 +51,7 @@ pub fn check() -> Result<()> {
     ui::run(
         Command::new(ui::executable("shell"))
             .env("CUTROOM_DATA_DIR", dir.join("profile"))
+            .env_remove("CUTROOM_IDLE_MINUTES")
             .arg("--pro")
             .arg("--embed-check")
             .arg(&dir)
@@ -88,6 +89,11 @@ pub fn check() -> Result<()> {
     for (record, name) in records.iter().zip(expected) {
         let pane = &record["pane"];
         let window = &record["window"];
+        #[cfg(target_os = "macos")]
+        ensure!(
+            window["accessory"] == true,
+            "The hosted editor appeared as a separate Dock app at {name}."
+        );
         ensure!(
             record["check"] == name
                 && window["decorated"] == false
@@ -134,6 +140,43 @@ pub fn check() -> Result<()> {
         ),
         ("documents", &["Choose a timeline", "Keep editing"][..]),
         ("transcript", &["morning", "intro.mp4", "intro-alt.mp4"][..]),
+        (
+            "quick-return",
+            &["Video timeline", "Full editor", "Close session"][..],
+        ),
+        (
+            "switch-guard",
+            &[
+                "Switch projects?",
+                "Resume Video",
+                "Stay here",
+                "Close and switch",
+            ][..],
+        ),
+        (
+            "quit-guard",
+            &[
+                "Close open editors?",
+                "Resume Video",
+                "Stay here",
+                "Close editors and quit",
+            ][..],
+        ),
+        ("close-session", &["Resume editor", "Close editor"][..]),
+        (
+            "running-session",
+            &["Sessions", "1 open", "Resume", "Close session"][..],
+        ),
+        ("unsaved-retained", &["Video timeline", "Close session"][..]),
+        (
+            "saved-session",
+            &["Quick tools", "Render saved preview"][..],
+        ),
+        ("quick-after-idle", &["Full editor", "Video timeline"][..]),
+        (
+            "released",
+            &["Full editor", "Video timeline", "Edit this moment"][..],
+        ),
     ] {
         let image = image::open(dir.join(format!("{name}.png")))?.to_rgb8();
         for label in labels {
@@ -143,7 +186,29 @@ pub fn check() -> Result<()> {
             );
         }
     }
+    ensure!(
+        data["shots"]["quick-return"]["editor_processes"] == 1
+            && data["shots"]["quick-return"]["full"] == false
+            && data["shots"]["switch-guard"]["editor_processes"] == 1
+            && data["shots"]["quit-guard"]["editor_processes"] == 1
+            && data["project"] == project.root.to_string_lossy().as_ref()
+            && data["shots"]["released"]["editor_processes"] == 0,
+        "The full editor did not close after explicit confirmation."
+    );
     let opened = &records[0];
+    let shots = &data["shots"];
+    ensure!(
+        shots["running-session"]["sessions"] == "soon"
+            && shots["unsaved-retained"]["editor_processes"] == 1
+            && shots["saved-session"]["editor_processes"] == 1
+            && shots["saved-session"]["full"] == true
+            && shots["quick-after-idle"]["editor_processes"] == 0
+            && shots["quick-after-idle"]["full"] == false,
+        "Automatic closing failed to protect unsaved work or relaunched a saved editor."
+    );
+    println!(
+        "Idle sessions · protected the recovered edit, closed a saved editor and returned to quick tools without relaunching"
+    );
     let warm = &records[4];
     let recovered = &records[5];
     ensure!(
@@ -164,6 +229,7 @@ pub fn check() -> Result<()> {
         warm["journal"].is_number()
             && warm["live_mcp"] == true
             && recovered["recovered"] == true
+            && recovered["idle_protected"] == true
             && recovered["sequence"] == warm["sequence"],
         "Unsaved changes were lost."
     );

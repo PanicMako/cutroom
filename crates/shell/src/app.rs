@@ -2,7 +2,7 @@ use crate::{
     Options,
     player::Player,
     smoke::Smoke,
-    worker::{Brain, Bus, EditTask, Message, Picker},
+    worker::{Brain, Bus, EditTask, Import, Message, Picker},
 };
 use acp_client::{Detected, Entry, Event, Manager};
 use egui::{Context, Key, TextureHandle, Ui};
@@ -14,13 +14,91 @@ use render_farm::{Queue, Report};
 use std::{
     collections::HashMap,
     fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::mpsc::{self, Receiver, Sender},
     time::{Duration, Instant},
 };
 use ui_kit::{PERSONAS, Palette};
+
+// A fast press and release can arrive in the same frame. Read the modifier
+// snapshot on the press, including Shift for redo, even if all keys are up now.
+fn shortcut(ctx: &Context, key: Key, shift: bool) -> bool {
+    ctx.input(|input| {
+        input.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::Key {
+                    key: pressed, pressed: true, repeat: false, modifiers, ..
+                } if *pressed == key && modifiers.shift == shift
+                    && !modifiers.alt && (modifiers.command || modifiers.ctrl)
+            )
+        })
+    })
+}
+
+#[test]
+fn quick_shortcuts_remember_the_modifiers_at_key_down() {
+    use egui::{Event, Modifiers, RawInput};
+    let context = Context::default();
+    let press = |key, modifiers| Event::Key {
+        key,
+        modifiers,
+        pressed: true,
+        repeat: false,
+        physical_key: None,
+    };
+    for command in [Modifiers::COMMAND, Modifiers::CTRL] {
+        let mut input = RawInput::default();
+        for (key, shift) in [
+            (Key::O, false),
+            (Key::Num2, false),
+            (Key::Z, true),
+            (Key::Comma, false),
+            (Key::L, true),
+        ] {
+            let modifiers = Modifiers { shift, ..command };
+            input.events.extend([
+                Event::ModifiersChanged(modifiers),
+                press(key, modifiers),
+                Event::Key {
+                    key,
+                    modifiers,
+                    pressed: false,
+                    repeat: false,
+                    physical_key: None,
+                },
+                Event::ModifiersChanged(Modifiers::NONE),
+            ]);
+        }
+        input.events.push(press(Key::Num1, Modifiers::NONE));
+        input.events.push(press(
+            Key::Num3,
+            Modifiers {
+                alt: true,
+                ..command
+            },
+        ));
+        let mut frame = context.run_ui(input, |ui| {
+            let ctx = ui.ctx();
+            assert_eq!(ctx.input(|i| i.modifiers), Modifiers::NONE);
+            for key in [Key::O, Key::Num2, Key::Comma] {
+                assert!(shortcut(ctx, key, false));
+            }
+            for key in [Key::Z, Key::L] {
+                assert!(shortcut(ctx, key, true));
+                assert!(!shortcut(ctx, key, false));
+            }
+            assert!(!shortcut(ctx, Key::Num1, false));
+            assert!(!shortcut(ctx, Key::Num3, false));
+        });
+        // This input-only test has no renderer to consume the initial font atlas.
+        frame.textures_delta.clear();
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Busy {
+    Editor,
     Hook,
     Review,
     Index,
@@ -32,10 +110,15 @@ pub enum Busy {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dialog {
+    Pending(crate::workspace::Pending),
+    LeaveEditors { quit: bool },
+    EndEditor { tab: usize, replace: bool },
+    Cuts,
     ChangeDocument { tab: usize, index: usize },
     Documents,
     Sound,
     Narration,
+    Exports,
     Brand,
     Styles,
     Library,
@@ -45,6 +128,8 @@ pub enum Dialog {
     Mix,
     History,
     Appearance,
+    Speech,
+    Projects,
     Agents,
     Store,
     Needs,
@@ -52,10 +137,13 @@ pub enum Dialog {
 }
 pub struct Studio {
     pub editors: crate::editors::Editors,
+    pub workspace: crate::workspace::Workspace,
+    pub board_changes: crate::storyboards::Changes,
     pub store: crate::modules::Store,
     pub t: Palette,
     pub preferences: crate::appearance::Preferences,
     pub toolbar: Option<ui_kit::Toolbar>,
+    pub workflow: Option<ui_kit::Workflow>,
     pub pro: bool,
     pub side: bool,
     pub persona: usize,
@@ -64,9 +152,9 @@ pub struct Studio {
     pub live: bool,
     pub available: Vec<usize>,
     pub project: Option<Project>,
+    landing: Option<usize>,
     pub lib: Library,
     pub brain: Option<Brain>,
-    pub output: PathBuf,
     pub pictures: HashMap<String, TextureHandle>,
     pub covers: Vec<TextureHandle>,
     pub plans: Vec<EditPlan>,
@@ -77,6 +165,7 @@ pub struct Studio {
     pub approved: bool,
     pub ready: Vec<String>,
     pub report: Option<Report>,
+    pub exports: Option<crate::exports::Viewer>,
     pub busy: Option<Busy>,
     pub progress: (String, f32),
     pub error: Option<String>,
@@ -117,22 +206,18 @@ impl Studio {
             ctx: ctx.clone(),
             tx,
         };
-        let (preferences, t) = crate::appearance::Preferences::open(bus.clone(), args.light);
+        let (mut preferences, t, layout) =
+            crate::appearance::Preferences::open(bus.clone(), args.light);
         t.apply(ctx);
-        let output = args.output.unwrap_or_else(|| {
-            directories::UserDirs::new()
-                .and_then(|d| {
-                    d.video_dir()
-                        .map(Path::to_owned)
-                        .or_else(|| d.document_dir().map(Path::to_owned))
-                })
-                .unwrap_or_else(std::env::temp_dir)
-                .join(&project::BRAND.name)
-        });
+        if let Some(path) = args.output {
+            // A launch argument is temporary and never changes the saved preference.
+            preferences.destination = crate::projects::Destination::Automatic(Some(path));
+        }
         let checking = args.embed_check.is_some();
         let smoke = args
             .embed_check
             .map(Smoke::embed)
+            .or_else(|| args.tools_check.map(Smoke::tools))
             .or_else(|| {
                 args.default_check
                     .map(|dir| Smoke::defaults(dir, args.path.is_some()))
@@ -141,11 +226,14 @@ impl Studio {
         let agent = if smoke.is_some() { "mock" } else { "rules" }.into();
         let mut studio = Self {
             editors: crate::editors::Editors::new(checking),
+            workspace: Default::default(),
+            board_changes: Default::default(),
             t,
             preferences,
             toolbar: None,
-            pro: args.pro,
-            side: true,
+            workflow: None,
+            pro: args.pro || layout.pro,
+            side: !layout.panel_hidden,
             persona: 0,
             step: 0,
             dialog: None,
@@ -153,9 +241,9 @@ impl Studio {
             available: vec![0],
             store: Default::default(),
             project: None,
+            landing: None,
             lib: Library::default(),
             brain: None,
-            output,
             pictures: HashMap::new(),
             covers: vec![],
             plans: vec![],
@@ -166,6 +254,7 @@ impl Studio {
             approved: false,
             ready: vec![],
             report: None,
+            exports: None,
             busy: None,
             progress: (String::new(), 0.),
             error: None,
@@ -246,22 +335,72 @@ impl Studio {
         self.note(text);
     }
     pub fn import(&mut self, paths: Vec<PathBuf>) {
-        if self.busy.is_some() || paths.is_empty() {
+        self.request_import(Import::Files(paths));
+    }
+    pub fn request_import(&mut self, request: Import) {
+        let paths = request.paths();
+        if !paths.is_empty() && paths.iter().all(|p| media_brain::reference_path(p)) {
+            self.error = Some(
+                "Choose your original footage here. Add references in Brief under Style library."
+                    .into(),
+            );
             return;
         }
-        self.persona = 0;
+        if self.busy.is_some() || paths.is_empty() || !self.check_drafts(true) {
+            return;
+        }
+        if self.any_session() {
+            self.editors.next_project = Some(request);
+            self.dialog = Some(Dialog::LeaveEditors { quit: false });
+            return;
+        }
+        self.begin_import(request);
+    }
+    pub(crate) fn begin_import(&mut self, request: Import) {
+        self.live = false;
+        self.use_quick_tools();
+        self.editors.following = None;
+        self.editors.seek = None;
+        let sessions = self.editors.tabs.drain().map(|(_, e)| e).collect();
+        self.landing = (self.project.is_none() && self.persona != 0).then_some(self.persona);
+        self.switch(0);
         self.step = 0;
         self.notes.clear();
         self.start(Busy::Index, "Organizing footage");
         self.bus.import(
-            paths,
-            self.output.clone(),
+            request,
+            self.preferences.destination.clone(),
             self.agent.clone(),
             self.manager.stop.clone(),
+            sessions,
+            self.preferences.speech,
         );
     }
     pub fn submit(&mut self, action: Action) {
         if self.busy.is_some() {
+            return;
+        }
+        // Approval saves storyboard edits itself. Other actions may replace
+        // the plans and must offer a way back to every unsaved change.
+        if action == Action::Preview {
+            if let Some(pending) = self.workspace.pending_cut() {
+                self.dialog = Some(Dialog::Pending(pending));
+                return;
+            }
+            if let Some(i) = self
+                .plans
+                .iter()
+                .position(|p| p.validate(&self.lib).is_err())
+            {
+                self.selected = i;
+                self.step = 2;
+                self.error = Some(format!(
+                    "Check V{} for empty captions or titles and invalid shot lengths, then approve again.",
+                    i + 1
+                ));
+                return;
+            }
+        } else if !self.check_drafts(false) {
             return;
         }
         let Some(mut p) = self.project.clone() else {
@@ -312,6 +451,7 @@ impl Studio {
         let task = self.edit_task(p, action);
         if self.live && action == Action::Preview && !self.approved && self.available.contains(&1) {
             self.switch(1);
+            self.editors.full = Some(1);
             self.editors.pending = Some(task);
             self.note("Opening the selected storyboard in Video.");
         } else {
@@ -352,8 +492,12 @@ impl Studio {
             self.require(&[craft_adapter::APPS[persona - 1]]);
             return;
         }
-        if persona > 0 {
+        if persona > 0 && !self.pro {
             self.pro = true;
+            self.preferences.layout(self.pro, self.side);
+        }
+        if self.persona != persona {
+            self.player.suspend();
         }
         self.persona = persona;
         self.dialog = None;
@@ -396,7 +540,19 @@ impl Studio {
         if paths.is_empty() {
             return;
         }
+        if matches!(
+            picker,
+            Picker::Logo | Picker::Lut | Picker::Voice | Picker::Script
+        ) && media_brain::reference_path(&paths[0])
+        {
+            self.error = Some("Choose your own file outside the reference folder. Use Style library to measure references.".into());
+            return;
+        }
         match picker {
+            Picker::Destination => {
+                self.preferences.set_destination(Some(paths[0].clone()));
+                self.dialog = Some(Dialog::Projects);
+            }
             Picker::Voice => {
                 if self.dialog == Some(Dialog::Narration) {
                     self.narration.select(paths[0].clone());
@@ -408,6 +564,9 @@ impl Studio {
             | Picker::Lut
             | Picker::Analytics => self.creative_pick(picker, paths),
             Picker::Script => {
+                if self.busy.is_some() || !self.check_drafts(false) {
+                    return;
+                }
                 let Some(project) = self.project.clone() else {
                     return;
                 };
@@ -415,6 +574,10 @@ impl Studio {
                 self.bus.do_work(
                     "The script could not be loaded. Choose a readable text file.",
                     move |bus| {
+                        anyhow::ensure!(
+                            media_brain::can_import(&paths[0]),
+                            "Choose your own script."
+                        );
                         crate::creative::store_script(
                             &project,
                             &fs::read_to_string(&paths[0])?,
@@ -423,11 +586,21 @@ impl Studio {
                     },
                 );
             }
+            Picker::Open => self.request_import(Import::Saved(paths[0].clone())),
             _ => self.import(paths),
         }
     }
     fn receive(&mut self, msg: Message) {
         match msg {
+            Message::Updates(result) => self.store.updates.receive(result),
+            Message::EditorClosed { tab, replace } => {
+                self.busy = None;
+                if replace && self.persona == tab {
+                    self.open_editor();
+                } else {
+                    self.note(format!("Closed the full {} editor.", PERSONAS[tab]));
+                }
+            }
             Message::Levels(text) => {
                 self.status = text;
                 self.busy = None;
@@ -513,6 +686,7 @@ impl Studio {
                     self.player.time = time;
                     self.player.second = second;
                     self.player.compare = compare;
+                    self.workspace.discard_changed(&update.plans);
                 }
                 self.busy = None;
                 self.review = update.review;
@@ -540,8 +714,19 @@ impl Studio {
             Message::Loaded(loaded) => {
                 self.busy = None;
                 self.step = 0;
+                self.live = false;
+                self.ready.clear();
                 self.editors.tabs.clear();
+                self.editors.full = None;
+                self.editors.seek = None;
+                self.editors.graphic = 0;
+                self.editors.cover = 0;
+                self.workspace = Default::default();
+                self.board_changes = Default::default();
+                self.workspace.artwork = loaded.artwork;
+                self.workspace.covers = loaded.designs;
                 self.store.required = loaded.required;
+                self.preferences.remember(&loaded.project.root);
                 self.project = Some(loaded.project);
                 self.check_requirements();
                 self.lib = loaded.library;
@@ -579,6 +764,14 @@ impl Studio {
                 ));
                 if self.lib.missing().count() > 0 {
                     self.note("Some lines need a shot. Choose what to do in the brief.");
+                }
+                if let Some(tab) = self.landing.take()
+                    && self.persona == 0
+                    && self.available.contains(&tab)
+                    && self.dialog.is_none()
+                    && self.pro
+                {
+                    self.switch(tab);
                 }
             }
             Message::Indexing(p) => {
@@ -623,6 +816,8 @@ impl Studio {
             }
             Message::Storyboards(plans) => {
                 self.busy = None;
+                self.board_changes = Default::default();
+                self.workspace.reset_plans();
                 self.step = 2;
                 self.plans = plans;
                 self.remember_brief();
@@ -631,6 +826,7 @@ impl Studio {
                 self.report = None;
                 self.note("Review the beats and approve your storyboards to render previews.");
             }
+            Message::BoardSaved(index) => self.board_changes.saved(index),
             Message::Previews => {
                 if let Some(id) = self.editors.following.take()
                     && let Some(editor) = self.editors.tabs.get_mut(&1)
@@ -651,6 +847,22 @@ impl Studio {
                 self.note("The previews are ready to compare.");
             }
             Message::Covers(covers) => self.covers = covers,
+            Message::ArtworkSaved(app, doc) => {
+                self.workspace.artwork.saved(app, doc);
+                self.busy = None;
+                let text = if app == craft_adapter::App::Vector {
+                    "Saved editable artwork, SVG and PNG. Choose Logo to use it in your brand kit."
+                } else {
+                    "Saved the editable scene, poster and movie. Choose Scenes to show the files."
+                };
+                self.status = text.into();
+                self.note(text);
+            }
+            Message::CoverSaved(i, preview, texture, choice) => {
+                self.workspace.covers.saved(i, preview, texture, *choice);
+                self.busy = None;
+                self.note(format!("Saved cover {} and its editable layers.", i + 1));
+            }
             Message::Exported(output) => {
                 self.busy = None;
                 self.step = 4;
@@ -682,6 +894,8 @@ impl Studio {
                 }
             }
             Message::UpdatedLibrary(lib) => {
+                self.board_changes = Default::default();
+                self.workspace.reset_plans();
                 self.creative.hooks = planner::hooks(&lib);
                 self.creative.current_hook = 0;
                 self.creative.preview = None;
@@ -729,6 +943,18 @@ impl Studio {
         }
     }
     fn input(&mut self, ctx: &Context) {
+        if self.dialog != Some(Dialog::LeaveEditors { quit: false }) {
+            self.editors.next_project = None;
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && !self.editors.exit_confirmed {
+            if !self.check_drafts(true) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            } else if self.any_session() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.dialog = Some(Dialog::LeaveEditors { quit: true });
+            }
+            return;
+        }
         let paths = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -756,26 +982,31 @@ impl Studio {
         if self.dialog.is_some() {
             return;
         }
-        if self.persona == 0
-            && self.step == 3
+        if self.busy.is_none() && shortcut(ctx, Key::O, false) {
+            self.dialog = Some(Dialog::Projects);
+            return;
+        }
+        let redo = shortcut(ctx, Key::Z, true);
+        if self.uses_player()
+            && self.approved
+            && !self.revised_brief()
+            && !self.workspace.has_draft(self.selected)
             && self.dialog.is_none()
             && !ctx.egui_wants_keyboard_input()
-            && ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Z))
-        {
-            let redo = ctx.input(|i| i.modifiers.shift);
-            if self.review.revisions.get(self.selected).is_some_and(|r| {
+            && (redo || shortcut(ctx, Key::Z, false))
+            && self.review.revisions.get(self.selected).is_some_and(|r| {
                 if redo {
                     r.redo.is_some()
                 } else {
                     !r.changes.is_empty()
                 }
-            }) {
-                self.review_edit(crate::review::Edit::Restore(if redo {
-                    planner::review::Direction::Redo
-                } else {
-                    planner::review::Direction::Undo
-                }));
-            }
+            })
+        {
+            self.review_edit(crate::review::Edit::Restore(if redo {
+                planner::review::Direction::Redo
+            } else {
+                planner::review::Direction::Undo
+            }));
         }
         let keys = [
             Key::Num1,
@@ -790,9 +1021,7 @@ impl Studio {
         ];
         for (i, key) in keys.into_iter().enumerate() {
             if let Some(&tab) = self.available.get(i)
-                && ctx.input(|input| {
-                    (input.modifiers.command || input.modifiers.ctrl) && input.key_pressed(key)
-                })
+                && shortcut(ctx, key, false)
             {
                 self.switch(tab);
             }
@@ -817,17 +1046,16 @@ impl eframe::App for Studio {
         }
         self.input(&ctx);
         self.editor_input(&ctx);
-        if ctx.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(Key::L)) {
+        if shortcut(&ctx, Key::L, true) {
             self.change_appearance(ui_kit::Appearance {
                 light: !self.t.light,
                 ..self.t.appearance()
             });
         }
-        if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Comma)) {
+        if shortcut(&ctx, Key::Comma, false) {
             self.dialog = Some(Dialog::Appearance);
         }
-        if self.persona == 0
-            && self.step == 3
+        if self.uses_player()
             && self.dialog.is_none()
             && !ctx.egui_wants_keyboard_input()
             && ctx.input(|i| i.key_pressed(Key::Space))
@@ -835,7 +1063,7 @@ impl eframe::App for Studio {
             self.player.playing = !self.player.playing;
         }
         self.chrome(ui);
-        if self.persona != 0 || self.step != 3 {
+        if !self.uses_player() {
             self.player.suspend();
         } else if self.dialog.is_some() {
             self.player.playing = false;
@@ -843,11 +1071,10 @@ impl eframe::App for Studio {
         if self.dialog != Some(Dialog::Hooks) {
             self.creative.player.suspend();
         }
-        self.editors.hide_except(if self.dialog.is_some() {
-            0
-        } else {
-            self.persona
-        });
+        if self.dialog != Some(Dialog::Exports) {
+            self.exports = None;
+        }
+        self.update_session_visibility();
         if self.busy.is_some() || self.smoke.is_some() {
             ctx.request_repaint_after(Duration::from_millis(6));
         }

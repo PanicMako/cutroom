@@ -7,7 +7,9 @@ publish.workspace = true
 [dependencies]
 project.workspace = true
 ui-kit.workspace = true
-eframe = { version = "=0.37.0", default-features = false, features = ["wgpu","default_fonts","clipboard","wayland","x11"] }
+eframe = { version = "=0.37.0", default-features = false, features = [
+    "wgpu", "default_fonts", "system_fonts", "accesskit", "clipboard", "wayland", "x11",
+] }
 egui = "=0.37.0"
 cpal = "0.18.2"
 rtrb = "0.3"
@@ -37,10 +39,14 @@ winit = { version = "0.30", default-features = false, features = ["x11"] }
 workspace = true
 
 [features]
-gpu-tests = ["dep:egui_kittest"]
+gpu-tests = ["dep:egui_kittest", "dep:egui_system_font_provider"]
 translations = ["mcp-hub/translations", "render-farm/translations"]
 
 [dependencies.egui_kittest]
 version = "=0.37.0"
 optional = true
 features = ["wgpu"]
+
+[dependencies.egui_system_font_provider]
+version = "=0.37.0"
+optional = true

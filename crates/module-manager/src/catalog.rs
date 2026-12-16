@@ -2,6 +2,7 @@ use crate::{App, Error, Result, pins};
 use minisign_verify::{PublicKey, Signature};
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashSet},
     fs::File,
@@ -117,18 +118,68 @@ impl Manifest {
         if legal { Ok(()) } else { Err(Error::Catalog) }
     }
 }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShellRelease {
+    pub version: Version,
+    pub artifacts: BTreeMap<String, BTreeMap<String, Artifact>>,
+}
+
+pub fn installer_formats(target: &str) -> &'static [&'static str] {
+    match target.split_once('-').map(|p| p.0) {
+        Some("macos") => &["dmg"],
+        Some("windows") => &["msi"],
+        Some("linux") => &["AppImage", "deb", "flatpak", "json"],
+        _ => &[],
+    }
+}
+impl ShellRelease {
+    fn validate(&self) -> Result<()> {
+        if self.artifacts.len() != TARGETS.len() || self.version.to_string().len() > 80 {
+            return Err(Error::Catalog);
+        }
+        for target in TARGETS {
+            let files = self.artifacts.get(target).ok_or(Error::Catalog)?;
+            let formats = installer_formats(target);
+            if files.len() != formats.len() {
+                return Err(Error::Catalog);
+            }
+            for &format in formats {
+                let file = files.get(format).ok_or(Error::Catalog)?;
+                if !(1..=2 * 1024 * 1024 * 1024u64).contains(&file.size)
+                    || file.sha256.len() != 64
+                    || !file.sha256.bytes().all(|c| c.is_ascii_hexdigit())
+                    || !Url::parse(&file.url).is_ok_and(|url| {
+                        url.scheme() == "https"
+                            && permitted(&url)
+                            && url.path().ends_with(&format!("-{target}.{format}"))
+                    })
+                {
+                    return Err(Error::Catalog);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Catalog {
     pub schema: u32,
     pub revision: u64,
     pub modules: Vec<Manifest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell: Option<ShellRelease>,
 }
 impl Catalog {
     pub fn validate(&self) -> Result<()> {
         let mut seen = HashSet::new();
         if self.schema != 1 || self.revision == 0 || self.modules.is_empty() {
             return Err(Error::Catalog);
+        }
+        if let Some(shell) = &self.shell {
+            shell.validate()?;
         }
         for module in &self.modules {
             module.validate()?;
@@ -169,30 +220,42 @@ impl Catalog {
 pub struct Repository {
     url: Url,
     key: PublicKey,
+    pub(crate) publisher: String,
 }
 impl Repository {
+    pub fn is_offline(&self) -> bool {
+        self.url.scheme() == "file"
+    }
     pub fn new(address: &str, key: &str) -> Result<Self> {
         let url = Url::parse(address).map_err(|_| Error::Network)?;
-        let key = PublicKey::from_base64(key.trim())
-            .or_else(|_| PublicKey::decode(key))
-            .map_err(|_| Error::Signature)?;
+        // Compare publishers by the key itself. Neither changing mirrors nor
+        // rewriting an untrusted comment may reset the anti-replay counter.
+        let encoded = key.trim();
+        let encoded = encoded.lines().nth(1).unwrap_or(encoded).trim();
+        let key = PublicKey::from_base64(encoded).map_err(|_| Error::Signature)?;
         if !permitted(&url) || url.query().is_some() || url.fragment().is_some() {
             return Err(Error::Network);
         }
-        Ok(Self { url, key })
+        Ok(Self {
+            url,
+            key,
+            publisher: hex::encode(Sha256::digest(encoded)),
+        })
     }
     pub fn local(index: &Path, key: &str) -> Result<Self> {
         let url = Url::from_file_path(index).map_err(|_| Error::Network)?;
         Self::new(url.as_str(), key)
     }
     pub fn configured() -> Result<Self> {
-        let key = option_env!("CUTROOM_INDEX_PUBLIC_KEY")
-            .unwrap_or(include_str!("../../../modules/index.pub"));
+        let key = Self::trusted_key();
         if let Ok(address) = std::env::var("CUTROOM_INDEX_URL") {
             return Self::new(&address, key);
         }
         if let Some(address) = option_env!("CUTROOM_INDEX_URL") {
             return Self::new(address, key);
+        }
+        if let Some(directory) = project::resources() {
+            return Self::local(&directory.join("catalog/index.json"), key);
         }
         let bundle = std::env::current_exe()?
             .parent()
@@ -205,6 +268,10 @@ impl Repository {
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist/modules/index.json"),
             key,
         )
+    }
+    pub fn trusted_key() -> &'static str {
+        option_env!("CUTROOM_INDEX_PUBLIC_KEY")
+            .unwrap_or(include_str!("../../../modules/index.pub"))
     }
     fn read(&self, url: &Url) -> Result<Box<dyn Read>> {
         if !permitted(url) {
@@ -334,6 +401,7 @@ mod tests {
             schema: 1,
             revision: 1,
             modules: vec![],
+            shell: None,
         };
         for rev in [1, 2, 10, 11, 12] {
             let mut m = Manifest::pinned(app, rev);

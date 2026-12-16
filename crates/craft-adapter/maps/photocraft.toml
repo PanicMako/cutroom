@@ -12,5 +12,6 @@
 "photo.apply_brand" = "type.create"
 [control]
 "ui.inspect" = "ui.inspect"
+"ui.keep_software_graphics" = "ui.dialog.confirm"
 "ui.screenshot" = "ui.screenshot"
 "ui.quit" = "app.quit"

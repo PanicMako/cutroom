@@ -1,9 +1,12 @@
 mod bundle;
+mod distribution;
 mod edits;
 mod embed;
 mod fixtures;
 mod full;
+mod installed;
 mod module_e2e;
+mod release;
 mod ui;
 mod verify;
 use clap::{Parser, Subcommand};
@@ -16,12 +19,42 @@ struct Args {
 #[derive(Subcommand)]
 enum Task {
     MakeFixtures,
+    ReleaseIndex(release::Options),
+    #[command(hide = true)]
+    CheckCandidate {
+        module: String,
+        assets: PathBuf,
+        destination: PathBuf,
+    },
+    /// Build a target-specific editor release and its manifest.
+    PackageModule {
+        module: String,
+        #[arg(long, default_value = "dist/editors")]
+        out: PathBuf,
+        #[arg(long, default_value = "third_party/bin")]
+        bin: PathBuf,
+    },
+    /// Prepare immutable app resources for a native installer.
+    StageShell {
+        dest: PathBuf,
+        #[arg(long)]
+        offline_catalog: Option<PathBuf>,
+    },
     VerifyOutputs {
         dir: PathBuf,
     },
+    /// Test a local offline installation using this build's trusted publisher.
+    InstalledCheck {
+        content: PathBuf,
+    },
     UiSmoke,
+    WorkspaceCheck,
     EmbedCheck,
     ModuleE2e,
+    /// Sign all six installed modules for one self-contained offline build.
+    OfflineSnapshot {
+        out: PathBuf,
+    },
     #[command(hide = true)]
     ModuleProbe {
         #[arg(long)]
@@ -50,7 +83,21 @@ fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     std::env::set_current_dir(root())?;
     match args.task {
+        Task::ReleaseIndex(opts) => release::run(opts),
+        Task::CheckCandidate {
+            module,
+            assets,
+            destination,
+        } => distribution::check_candidate(&module, &assets, &destination),
+        Task::PackageModule { module, out, bin } => {
+            distribution::module(&module, &out, &bin).map(|_| ())
+        }
+        Task::StageShell {
+            dest,
+            offline_catalog,
+        } => distribution::stage(&dest, offline_catalog),
         Task::ModuleFeed { out, initialize } => bundle::local_feed(out, initialize),
+        Task::OfflineSnapshot { out } => bundle::offline_snapshot(&out),
         Task::ModuleE2e => module_e2e::check(),
         Task::ModuleProbe {
             enabled,
@@ -61,9 +108,21 @@ fn main() -> anyhow::Result<()> {
         Task::E2eFull => full::exercise(),
         Task::EditCheck => edits::check(),
         Task::UiSmoke => ui::smoke(),
+        Task::WorkspaceCheck => ui::workspace_check(),
         Task::EmbedCheck => embed::check(),
         Task::VerifyOutputs { dir } => verify::verify(&dir),
-        _ => anyhow::bail!("This task is still in development. Check the progress log."),
+        Task::InstalledCheck { content } => installed::check(&content),
+        Task::CiLocal => {
+            let python = std::env::var_os("CUTROOM_PYTHON").unwrap_or_else(|| "python3".into());
+            let result = std::process::Command::new(python)
+                .args(["scripts/ci.py", "--local"])
+                .status()?;
+            anyhow::ensure!(
+                result.success(),
+                "Native CI failed. See the failed step above."
+            );
+            Ok(())
+        }
     }
 }
 #[test]

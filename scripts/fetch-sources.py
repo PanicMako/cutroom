@@ -1,4 +1,5 @@
 """Clone exactly the upstream releases in the module lockfile. Never reset user checkouts."""
+import argparse
 import concurrent.futures
 import pathlib
 import subprocess
@@ -18,7 +19,10 @@ def fetch(pin):
     print(pin["repo"], pin["tag"], pin["commit"], flush=True)
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("modules", nargs="*", help="module ids (default all)")
+    args = parser.parse_args()
     with (ROOT / "modules/index.toml").open("rb") as source:
         modules = tomllib.load(source)["modules"]
     with concurrent.futures.ThreadPoolExecutor(4) as workers:
-        list(workers.map(fetch, modules.values()))
+        list(workers.map(fetch, [modules[key] for key in args.modules or modules]))

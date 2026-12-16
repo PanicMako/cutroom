@@ -1,2 +1,7 @@
 # A blank context line in a unified diff must retain its one-space prefix.
 patches/*/*.patch text eol=lf whitespace=-blank-at-eol
+# The detached signature covers the precise bytes, including line endings.
+modules/**/index.json text eol=lf
+modules/**/index.json.minisig text eol=lf
+modules/**/index.pub text eol=lf
+scripts/*.sh text eol=lf

@@ -1,3 +1,5 @@
+set windows-shell := ["bash", "-cu"]
+
 build:
     cargo build --release --workspace
 test: fixtures
@@ -28,7 +30,7 @@ module-e2e: fixtures
     cargo build --release -p mock-agent
     cargo run -p xtask -- module-e2e
 ci-local:
-    cargo run -p xtask -- ci-local
+    CUTROOM_PYTHON="{{python}}" cargo run -p xtask -- ci-local
 
 # Python 3.11+ provisions pinned dependencies. Prefer a recent interpreter
 # when a version manager also exposes an older python3.
@@ -57,3 +59,17 @@ patch-check:
 # Explicit extra diagnostic. Requires the six patched native desktops.
 editor-probes:
     @for id in 0 1 2 3 4 5; do cargo run -p craft-host --example inspect -- "$id" || exit 1; done
+
+watch-test:
+    cd scripts && "{{python}}" -m unittest discover -s tests -v
+watch-check:
+    "{{python}}" scripts/check_watcher.py
+media-tools:
+    bash scripts/build-media-tools.sh
+package *options: build fixtures
+    "{{python}}" scripts/package.py {{options}}
+package-offline *options: fixtures
+    "{{python}}" scripts/package_offline.py {{options}}
+
+workspace-check: fixtures
+    cargo run -p xtask -- workspace-check

@@ -1,2 +1,15 @@
 [alias]
 xtask = "run -p xtask --"
+
+# The same release runs on CPUs older than the build machine. Turning off
+# native tuning alone enables several optional x86 extensions in ggml.
+[env]
+# Also pass the shell's target to C/C++ dependencies built by cc and CMake.
+MACOSX_DEPLOYMENT_TARGET = "11.0"
+GGML_NATIVE = "OFF"
+GGML_SSE42 = "OFF"
+GGML_AVX = "OFF"
+GGML_AVX2 = "OFF"
+GGML_BMI2 = "OFF"
+GGML_FMA = "OFF"
+GGML_F16C = "OFF"

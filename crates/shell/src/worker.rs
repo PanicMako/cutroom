@@ -1,9 +1,10 @@
 //! All IO and remote process lifetimes belong to background workers.
+use crate::projects::Destination;
 use acp_client::{Agent, Detected, Entry, Event, Manager};
 use anyhow::{Context, Result, ensure};
 use egui::{ColorImage, TextureHandle};
 use mcp_hub::{Action, SessionRequest};
-use media_brain::{Hit, Index, Library, Progress};
+use media_brain::{Hit, Index, Library, Progress, Speech, SpeechUnavailable};
 use planner::{Brief, EditPlan};
 use project::Project;
 use render_farm::{Queue, Report};
@@ -13,7 +14,7 @@ use std::{
     fs,
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     sync::mpsc::{self, Sender},
     thread,
     time::{Duration, Instant},
@@ -22,6 +23,7 @@ use style_lib::StyleCard;
 pub struct Brain {
     child: Option<Child>,
     pub address: String,
+    pub speech: Speech,
     _socket: tempfile::TempDir,
 }
 impl Drop for Brain {
@@ -35,6 +37,8 @@ impl Drop for Brain {
     }
 }
 pub struct Loaded {
+    pub artwork: crate::workspace::artwork::Artwork,
+    pub designs: crate::workspace::covers::Covers,
     pub project: Project,
     pub required: Vec<craft_adapter::App>,
     pub library: Library,
@@ -54,11 +58,34 @@ pub enum Picker {
     Analytics,
     Files,
     Folder,
+    Destination,
     Open,
     Style,
     Script,
 }
+
+/// An explicit request to open a saved edit must never be reinterpreted
+/// as a raw shoot, even if the project moved or its manifest was removed.
+pub enum Import {
+    Files(Vec<PathBuf>),
+    Saved(PathBuf),
+}
+impl Import {
+    pub fn paths(&self) -> &[PathBuf] {
+        match self {
+            Self::Files(files) => files,
+            Self::Saved(root) => std::slice::from_ref(root),
+        }
+    }
+}
 pub enum Message {
+    Updates(crate::modules::updates::ResultMessage),
+    EditorClosed {
+        tab: usize,
+        replace: bool,
+    },
+    ArtworkSaved(craft_adapter::App, PathBuf),
+    CoverSaved(usize, bool, TextureHandle, Box<render_farm::CoverChoice>),
     Levels(String),
     Published,
     Edition(PathBuf),
@@ -85,6 +112,7 @@ pub enum Message {
     Agent(Event),
     Approve(String, Sender<bool>),
     Storyboards(Vec<EditPlan>),
+    BoardSaved(usize),
     Documents(Vec<craft_adapter::App>),
     Previews,
     Covers(Vec<TextureHandle>),
@@ -115,7 +143,12 @@ impl Bus {
                 if cfg!(debug_assertions) && std::env::var_os("CUTROOM_DIAGNOSTICS").is_some() {
                     eprintln!("{what} {error:#}");
                 }
-                bus.send(Message::Error(what.into()));
+                let guidance = if error.is::<SpeechUnavailable>() {
+                    "Local transcription stopped. Connect once to download the model or choose Subtitles only before importing a new edit."
+                } else {
+                    what
+                };
+                bus.send(Message::Error(guidance.into()));
             }
         });
     }
@@ -125,6 +158,17 @@ impl Bus {
             move |bus| {
                 let dialog = rfd::FileDialog::new();
                 let chosen = match mode {
+                    Picker::Destination => {
+                        let Some(folder) = dialog.set_title("Save new projects to").pick_folder()
+                        else {
+                            return Ok(());
+                        };
+                        if let Err(message) = Destination::Selected(folder.clone()).prepare(&[]) {
+                            bus.send(Message::Error(message.to_owned()));
+                            return Ok(());
+                        }
+                        vec![folder]
+                    }
                     Picker::Voice => dialog
                         .add_filter(
                             "Own recording",
@@ -185,19 +229,52 @@ impl Bus {
             .ctx
             .load_texture("footage", data, egui::TextureOptions::LINEAR))
     }
-    pub fn import(&self, paths: Vec<PathBuf>, out: PathBuf, agent: String, stop: acp_client::Stop) {
+    pub fn import(
+        &self,
+        request: Import,
+        destination: Destination,
+        agent: String,
+        stop: acp_client::Stop,
+        sessions: Vec<craft_host::Editor>,
+        speech: Speech,
+    ) {
         self.do_work(
-            "Indexing stopped. Check the footage, FFmpeg and free disk space, then retry.",
+            match request {
+                Import::Saved(_) => "The project couldn’t open. Reconnect its drive or use Open project to locate the .cutroom folder.",
+                Import::Files(_) => "Indexing stopped. Check the footage, FFmpeg and free disk space, then retry.",
+            },
             move |bus| {
+                // Finish the previous project's sessions before touching any
+                // of its files, including when reopening the same project.
+                for session in &sessions {
+                    session.close();
+                }
+                for mut session in sessions {
+                    session.shutdown();
+                }
+                let paths = request.paths();
                 ensure!(!paths.is_empty(), "Choose media first.");
-                let opening = paths.len() == 1 && paths[0].join("project.toml").is_file();
+                let opening = matches!(request, Import::Saved(_))
+                    || (paths.len() == 1 && paths[0].join("project.toml").is_file());
                 let project = if opening {
                     Project::open(&paths[0])?
-                } else if paths.len() == 1 && paths[0].is_dir() {
-                    render_farm::stage(&paths[0], &out, &agent, &Queue::default())?
                 } else {
-                    selected_files(&paths, &out, &agent)?
+                    let out = match destination.prepare(paths) {
+                        Ok(out) => out,
+                        Err(message) => {
+                            bus.send(Message::Error(message.to_owned()));
+                            return Ok(());
+                        }
+                    };
+                    if paths.len() == 1 && paths[0].is_dir() {
+                        render_farm::stage(&paths[0], &out, &agent, &Queue::default())?
+                    } else {
+                        selected_files(paths, &out, &agent)?
+                    }
                 };
+                if !opening {
+                    speech.save(&project)?;
+                }
                 // Checking source digests on reopen also catches an edited
                 // script, replaced media and moved project folders. The
                 // daemon reuses cached analysis for unchanged sources.
@@ -219,6 +296,8 @@ impl Bus {
                 let review = crate::review::Update::load(&project, brief.versions)?;
                 let local = crate::creative::LocalLibrary::open(&library)?;
                 bus.send(Message::Loaded(Box::new(Loaded {
+                    artwork: crate::workspace::artwork::Artwork::load(&project),
+                    designs: crate::workspace::covers::Covers::load(bus, &project, &review.plans),
                     covers: review
                         .report
                         .as_ref()
@@ -260,6 +339,9 @@ fn selected_files(paths: &[PathBuf], out: &Path, agent: &str) -> Result<Project>
     fs::create_dir(&base)?;
     let mut sources = vec![];
     for path in paths {
+        if !media_brain::can_import(path) {
+            continue;
+        }
         if path.is_dir() {
             sources.extend(media_brain::sources(path)?);
         } else if media_brain::kind(path).is_some() {
@@ -269,52 +351,72 @@ fn selected_files(paths: &[PathBuf], out: &Path, agent: &str) -> Result<Project>
         }
     }
     for (i, path) in sources.iter().enumerate() {
-        if path.components().any(|c| {
-            matches!(
-                c.as_os_str()
-                    .to_string_lossy()
-                    .to_ascii_lowercase()
-                    .as_str(),
-                "style-ref" | "style-refs" | "style-references"
-            )
-        }) {
-            continue;
-        }
         let dest = base.join(format!(
             "{i:03}-{}",
             path.file_name().unwrap_or_default().to_string_lossy()
         ));
-        if fs::hard_link(path, &dest).is_err() {
+        if path.is_symlink() || fs::hard_link(path, &dest).is_err() {
             fs::copy(path, &dest)?;
         }
-        for ext in ["srt", "vtt"] {
-            if path.with_extension(ext).is_file() {
-                fs::copy(path.with_extension(ext), dest.with_extension(ext))?;
+        for ext in ["srt", "SRT", "vtt", "VTT"] {
+            let side = path.with_extension(ext);
+            if side.is_file() && media_brain::can_import(&side) {
+                fs::copy(side, dest.with_extension(ext))?;
+                break;
             }
         }
     }
     render_farm::stage(&base, out, agent, &Queue::default())
 }
+#[test]
+fn selected_files_keep_local_subtitles_and_skip_reference_assets() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let base = dir.path().canonicalize()?;
+    let refs = base.join("style-references");
+    fs::create_dir(&refs)?;
+    fs::write(refs.join("preview.mp4"), b"reference")?;
+    fs::write(refs.join("script.md"), b"reference text")?;
+    let take = base.join("पहला shot.mov");
+    fs::write(&take, b"original")?;
+    fs::write(take.with_extension("VTT"), b"WEBVTT")?;
+    let project = selected_files(
+        &[refs.join("preview.mp4"), refs.join("script.md"), take],
+        &base.join("edits"),
+        "rules",
+    )?;
+    let media = project.root.join("media");
+    assert_eq!(fs::read_dir(&media)?.count(), 2);
+    assert_eq!(fs::read(media.join("000-पहला shot.mov"))?, b"original");
+    assert_eq!(fs::read(media.join("000-पहला shot.VTT"))?, b"WEBVTT");
+    Ok(())
+}
+
 fn daemon(p: &Project, bus: &Bus, stop: &acp_client::Stop) -> Result<Brain> {
+    let speech = Speech::load(p)?;
     let socket = tempfile::tempdir()?;
     let address = if cfg!(target_os = "macos") {
         socket.path().join("brain").to_string_lossy().into_owned()
     } else {
         format!("brain-{}", uuid::Uuid::new_v4())
     };
-    let mut cmd = Command::new(mcp_hub::sibling("cutroom-brain")?);
+    let mut cmd = project::worker_command(mcp_hub::sibling("cutroom-brain")?);
     cmd.arg("--project")
         .arg(&p.root)
         .arg("--socket")
         .arg(&address)
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    cmd.arg("--model").arg(speech.model());
+    if let Some(lang) = speech.language() {
+        cmd.arg("--language").arg(lang);
+    }
     cmd.arg("--in").arg(p.scoped(Path::new("media"))?);
     let mut child = cmd.spawn()?;
     let stdout = child.stdout.take().unwrap();
     let mut brain = Brain {
         child: Some(child),
         address,
+        speech,
         _socket: socket,
     };
     let (tx, rx) = mpsc::channel();
@@ -328,10 +430,13 @@ fn daemon(p: &Project, bus: &Bus, stop: &acp_client::Stop) -> Result<Brain> {
         }
     });
     loop {
-        ensure!(
-            !stop.cancelled() && brain.child.as_mut().unwrap().try_wait()?.is_none(),
-            "Indexing stopped."
-        );
+        ensure!(!stop.cancelled(), "Indexing stopped.");
+        if let Some(status) = brain.child.as_mut().unwrap().try_wait()? {
+            if status.code() == Some(SpeechUnavailable::EXIT_CODE) {
+                return Err(SpeechUnavailable.into());
+            }
+            anyhow::bail!("Indexing stopped.");
+        }
         while let Ok(p) = rx.try_recv() {
             bus.send(Message::Indexing(p));
         }
@@ -373,7 +478,7 @@ impl EditTask {
         let library = Index::open(&p.root)?.load()?;
         let inputs = planner::Inputs::capture(p, &library)?;
         if self.action == Action::Preview {
-            for plan in &self.plans {
+            for (index, plan) in self.plans.iter().enumerate() {
                 if planner::agent::read_plan(&p.root, &plan.id).as_ref().ok() != Some(plan) {
                     planner::review::save_plan(
                         p,
@@ -383,6 +488,7 @@ impl EditTask {
                         "Edited the storyboard before preview",
                     )?;
                 }
+                bus.send(Message::BoardSaved(index));
             }
         }
         if self.agent == "rules" {

@@ -2,6 +2,81 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
 
+/// Only these modes are accepted from a project file. Raw model paths are
+/// available exclusively to the user who starts the daemon from the CLI.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum Speech {
+    #[default]
+    English,
+    Multilingual,
+    Hindi,
+    Sidecars,
+}
+impl Speech {
+    pub fn model(self) -> &'static str {
+        match self {
+            Self::English => "base.en",
+            Self::Multilingual => "base",
+            Self::Hindi => "small-q5_1",
+            Self::Sidecars => "sidecars",
+        }
+    }
+    pub fn language(self) -> Option<&'static str> {
+        match self {
+            Self::Hindi => Some("hi"),
+            _ => None,
+        }
+    }
+    pub fn options(self) -> crate::Options {
+        crate::Options {
+            model: self.model().to_owned(),
+            language: self.language().map(str::to_owned),
+            ..Default::default()
+        }
+    }
+    pub fn load(project: &project::Project) -> Result<Self> {
+        let path = project.scoped(Path::new("speech.json"))?;
+        match fs::read(path) {
+            Ok(raw) => Ok(serde_json::from_slice(&raw)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e.into()),
+        }
+    }
+    pub fn save(self, project: &project::Project) -> Result<()> {
+        project::save_json(&project.scoped(Path::new("speech.json"))?, &self)
+    }
+}
+
+#[test]
+fn projects_keep_the_selected_speech_mode_and_reject_external_models() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let project = project::Project::create(dir.path(), Default::default())?;
+    assert_eq!(Speech::load(&project)?, Speech::English);
+    for choice in [Speech::Sidecars, Speech::Hindi, Speech::Multilingual] {
+        choice.save(&project)?;
+        assert_eq!(Speech::load(&project::Project::open(dir.path())?)?, choice);
+    }
+    fs::write(dir.path().join("speech.json"), r#""/tmp/untrusted.bin""#)?;
+    assert!(Speech::load(&project).is_err());
+    Ok(())
+}
+
+/// A distinct error category keeps model failures actionable across the daemon boundary.
+#[derive(Debug)]
+pub struct SpeechUnavailable;
+impl std::fmt::Display for SpeechUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "Local speech recognition could not finish. Check the model or supply subtitles.",
+        )
+    }
+}
+impl std::error::Error for SpeechUnavailable {}
+impl SpeechUnavailable {
+    pub const EXIT_CODE: i32 = 3;
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Word {
     pub start: f64,
@@ -80,8 +155,11 @@ mod local {
             "tiny.en" => "921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f",
             "small.en" => "c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d",
             "base" => "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+            "small-q5_1" => "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
             path if Path::new(path).is_file() => return Ok(PathBuf::from(path)),
-            _ => bail!("Choose base.en, base, small.en, tiny.en or an installed Whisper model."),
+            _ => bail!(
+                "Choose base.en, base, small-q5_1, small.en, tiny.en or an installed Whisper model."
+            ),
         };
         let dir = model_dir()?;
         fs::create_dir_all(&dir)?;
@@ -117,6 +195,7 @@ mod local {
     }
     pub struct Transcriber {
         model: String,
+        language: Option<String>,
         ctx: Mutex<Option<WhisperContext>>,
     }
     impl Default for Transcriber {
@@ -128,8 +207,25 @@ mod local {
         pub fn new(name: &str) -> Self {
             Self {
                 model: name.into(),
+                language: name.ends_with(".en").then(|| "en".to_owned()),
                 ctx: Mutex::new(None),
             }
+        }
+        pub fn with_language(mut self, language: Option<&str>) -> Result<Self> {
+            if let Some(lang) = language {
+                ensure!(
+                    (2..=3).contains(&lang.len())
+                        && lang.bytes().all(|c| c.is_ascii_lowercase())
+                        && whisper_rs::get_lang_id(lang).is_some(),
+                    "Choose a supported speech language code, such as hi or en."
+                );
+                ensure!(
+                    !self.model.ends_with(".en") || lang == "en",
+                    "Use a multilingual model for this language."
+                );
+                self.language = Some(lang.to_owned());
+            }
+            Ok(self)
         }
         pub fn transcribe(&self, path: &Path) -> Result<Vec<Word>> {
             whisper_rs::install_logging_hooks();
@@ -172,11 +268,12 @@ mod local {
                         beam_size: 4,
                         patience: -1.,
                     });
-                    params.set_language(if self.model.ends_with(".en") {
-                        Some("en")
-                    } else {
-                        None
-                    });
+                    params.set_language(self.language.as_deref());
+                    // Hindi and Urdu share much of their spoken vocabulary.
+                    // Provide a Devanagari context when Hindi was selected.
+                    if self.language.as_deref() == Some("hi") {
+                        params.set_initial_prompt("यह हिन्दी भाषा में लिखा गया है।");
+                    }
                     params.set_n_threads(4);
                     params.set_print_special(false);
                     params.set_print_progress(false);
@@ -216,11 +313,38 @@ impl Transcriber {
     pub fn new(_model: &str) -> Self {
         Self
     }
+    pub fn with_language(self, _language: Option<&str>) -> Result<Self> {
+        Ok(self)
+    }
     pub fn transcribe(&self, _path: &Path) -> Result<Vec<Word>> {
         anyhow::bail!(
             "Speech recognition is unavailable in this build. Add an SRT beside the clip or enable Whisper."
         )
     }
+}
+
+#[cfg(all(test, feature = "whisper"))]
+#[test]
+fn language_selection_is_local_and_validated_before_inference() {
+    let speech = Speech::Hindi;
+    assert!(
+        Transcriber::new(speech.model())
+            .with_language(speech.language())
+            .is_ok()
+    );
+    for invalid in ["", "hi\0", "hindi", "HI", "हिं"] {
+        assert!(
+            Transcriber::new("base")
+                .with_language(Some(invalid))
+                .is_err()
+        );
+    }
+    assert!(
+        Transcriber::new("base.en")
+            .with_language(Some("hi"))
+            .is_err()
+    );
+    assert!(serde_json::from_str::<Speech>(r#""/tmp/untrusted.bin""#).is_err());
 }
 
 #[test]

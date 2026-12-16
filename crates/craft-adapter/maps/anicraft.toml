@@ -1,4 +1,13 @@
 [engine]
+"artwork.rectangle" = "draw.rect"
+"artwork.ellipse" = "draw.ellipse"
+"artwork.select_all" = "edit.select_all"
+"artwork.translate" = "element.translate"
+"animation.key" = "timeline.insert_keyframe"
+"animation.tween" = "timeline.create_tween"
+"animation.goto" = "timeline.goto"
+"animation.frame" = "file.export_png"
+"animation.frames" = "file.export_png_sequence"
 "project.new" = "file.new"
 "project.open" = "file.open"
 "project.save" = "file.save"

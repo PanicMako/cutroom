@@ -1,4 +1,4 @@
-use crate::{KNOWN_AGENTS, launch_args};
+use crate::{KNOWN_AGENTS, launch_args, search};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -7,7 +7,7 @@ use std::{
     env, fs,
     io::{self, Read, Seek},
     path::{Component, Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     time::Duration,
 };
 
@@ -212,7 +212,7 @@ fn installed(folder: &Path, id: &str) -> Option<Agent> {
     }
     let agent: Agent =
         serde_json::from_slice(&fs::read(folder.join(format!("{id}.json"))).ok()?).ok()?;
-    (agent.id == id && executable(&agent.command)).then_some(agent)
+    (agent.id == id && agent.command.is_absolute() && executable(&agent.command)).then_some(agent)
 }
 pub fn discover_at(dirs: &[PathBuf], folder: &Path, extra: &[Agent]) -> Vec<Detected> {
     let mut found = vec![];
@@ -270,7 +270,7 @@ pub fn discover_at(dirs: &[PathBuf], folder: &Path, extra: &[Agent]) -> Vec<Dete
         {
             a.command = path;
         }
-        if executable(&a.command) {
+        if a.command.is_absolute() && executable(&a.command) {
             found.retain(|d| d.id != a.id);
             found.push(Detected {
                 id: a.id.clone(),
@@ -288,14 +288,10 @@ pub fn discover() -> Result<Vec<Detected>> {
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
-    Ok(discover_at(
-        &env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect::<Vec<_>>(),
-        &folder,
-        &extra,
-    ))
+    Ok(discover_at(&search::dirs(), &folder, &extra))
 }
 pub fn authenticated(agent: &Detected) -> Option<bool> {
-    let mut cmd = Command::new(agent.cli.as_ref()?);
+    let mut cmd = search::command(agent.cli.as_ref()?);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -435,8 +431,8 @@ fn install_npm(pkg: &Package, dir: &Path) -> Result<(PathBuf, Vec<String>)> {
             && version.starts_with(|x: char| x.is_ascii_digit()),
         "Invalid adapter package."
     );
-    let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
-    let done = Command::new(npm)
+    let npm = locate("npm", &search::dirs()).context("Install Node.js to add this adapter.")?;
+    let done = search::command(npm)
         .current_dir(dir)
         .args([
             "install",
@@ -516,11 +512,7 @@ impl Entry {
                 slug(executable_name) && !executable_name.starts_with('-') && slug(version),
                 "Invalid Python adapter."
             );
-            let uvx = locate(
-                "uvx",
-                &env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect::<Vec<_>>(),
-            )
-            .context("Install uv to add this adapter.")?;
+            let uvx = locate("uvx", &search::dirs()).context("Install uv to add this adapter.")?;
             let mut args = vec![name];
             args.extend(pkg.args.clone());
             let agent = Agent::new(id, &self.name, uvx, args);

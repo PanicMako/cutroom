@@ -115,7 +115,7 @@ fn asset_record(p: &Project, file: &Path, source: &str) -> Result<()> {
 }
 fn import_logo(path: &Path, dir: &Path) -> Result<String> {
     ensure!(
-        path.metadata()?.len() <= 32 * 1024 * 1024,
+        media_brain::can_import(path) && path.metadata()?.len() <= 32 * 1024 * 1024,
         "Choose a smaller graphic."
     );
     let (w, h) = image::image_dimensions(path)?;
@@ -176,7 +176,7 @@ pub fn attach_assets(p: &Project, lib: &Library, kit: &BrandKit, bus: &Bus) -> R
         let mut db = Index::open(&p.root)?;
         let mut updated = db.scan(
             &p.root.join("media"),
-            &media_brain::Options::default(),
+            &media_brain::Speech::load(p)?.options(),
             |_| {},
         )?;
         updated.lines = lib.lines.clone();
@@ -453,6 +453,7 @@ impl Studio {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if action(ui, t, "Match to footage")
+                    && self.check_drafts(false)
                     && let Some(p) = self.project.clone()
                 {
                     let script = self.creative.script.clone();

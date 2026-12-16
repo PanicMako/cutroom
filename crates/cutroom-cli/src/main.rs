@@ -9,8 +9,11 @@ struct Args {
 #[derive(Subcommand)]
 enum Action {
     Run {
-        #[arg(long = "in")]
-        input: PathBuf,
+        #[arg(long = "in", required_unless_present = "demo")]
+        input: Option<PathBuf>,
+        /// Use the sample project included with this installation.
+        #[arg(long, conflicts_with = "input")]
+        demo: bool,
         #[arg(long)]
         out: PathBuf,
         /// Override the brief's version count. Defaults to five for a new brief.
@@ -18,6 +21,9 @@ enum Action {
         versions: Option<u8>,
         #[arg(long, default_value = "rules")]
         agent: String,
+        /// Local speech mode. Sidecars reads matching SRT or WebVTT files without a download.
+        #[arg(long, value_enum, default_value = "english")]
+        speech: media_brain::Speech,
         /// Include widescreen, square and portrait masters with publishing copy.
         #[arg(long)]
         full_pack: bool,
@@ -50,12 +56,15 @@ fn read_brief(
 fn run(args: Args) -> anyhow::Result<()> {
     let Action::Run {
         input,
+        demo: _,
         out,
         versions,
         agent,
+        speech,
         full_pack,
         brief,
     } = args.command;
+    let input = input.unwrap_or_else(project::demo);
     let brief = read_brief(brief, versions, full_pack)?;
     let selected = match agent.as_str() {
         "rules" => None,
@@ -70,7 +79,7 @@ fn run(args: Args) -> anyhow::Result<()> {
     let label = selected.as_ref().map_or("rules", |a| a.id.as_str());
     let queue =
         render_farm::Queue::new(|e| eprintln!("{}  {}  {:.0}%", e.id, e.stage, e.fraction * 100.));
-    let (project, library) = render_farm::import(&input, &out, label, &queue)?;
+    let (project, library) = render_farm::import_with_speech(&input, &out, label, &queue, speech)?;
     brief.save(&project)?;
     let report = if let Some(agent) = selected {
         let binary = mcp_hub::sibling("cutroom-mcp")?;
@@ -131,6 +140,12 @@ fn run(args: Args) -> anyhow::Result<()> {
 }
 fn main() {
     if let Err(e) = run(Args::parse()) {
+        if e.is::<media_brain::SpeechUnavailable>() {
+            eprintln!(
+                "Local transcription stopped. Connect once for the speech model or use --speech sidecars to work offline."
+            );
+            std::process::exit(media_brain::SpeechUnavailable::EXIT_CODE);
+        }
         eprintln!(
             "{} could not finish the export. Check the source files, available space and installed modules.",
             project::BRAND.name
@@ -169,5 +184,18 @@ fn cli_enforces_version_limits() {
             &n.to_string(),
         ]);
         assert_eq!(args.is_ok(), (1..=10).contains(&n));
+    }
+}
+
+#[test]
+fn cli_requires_one_source_and_never_guesses_the_sample() {
+    for (fields, valid) in [
+        (vec![], false),
+        (vec!["--in", "clips", "--demo"], false),
+        (vec!["--demo"], true),
+        (vec!["--in", "clips"], true),
+    ] {
+        let args = ["cli", "run", "--out", "pack"].into_iter().chain(fields);
+        assert_eq!(Args::try_parse_from(args).is_ok(), valid);
     }
 }

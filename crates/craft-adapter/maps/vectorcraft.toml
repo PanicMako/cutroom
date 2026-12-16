@@ -8,4 +8,6 @@
 "ui.screenshot" = "ui.screenshot"
 "ui.quit" = "app.quit"
 [tools]
+"artwork.draw" = "draw_shape"
+"artwork.export" = "export"
 "module.commands" = "command_list"

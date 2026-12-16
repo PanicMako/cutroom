@@ -1,0 +1,154 @@
+"""Run a complete edit from a relocated, read-only (where possible) package."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from releases import APP, ROOT
+
+
+def clean_env(folder):
+    # In particular, no editor path overrides, downloaded agents, developer
+    # defaults, or credentials from the release environment.
+    keys = {"HOME", "USER", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "USERPROFILE",
+            "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "LOCALAPPDATA", "APPDATA",
+            "DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY"}
+    env = {k: v for k, v in os.environ.items() if k.upper() in keys}
+    if os.name == "nt":
+        env["PATH"] = os.pathsep.join([str(Path(env["SYSTEMROOT"]) / "System32"), env["SYSTEMROOT"]])
+    else:
+        env["PATH"] = "/usr/bin:/bin"
+    env["CUTROOM_DATA_DIR"] = str(folder / "profile")
+    return env
+
+
+def verify(content, native=False):
+    content = content.resolve()
+    resource = content / "Resources"
+    tools = content / ("MacOS" if (content / "MacOS").is_dir() else "bin")
+    ext = ".exe" if os.name == "nt" else ""
+    for name in ["Inter-OFL.txt", "demo/NOTICE", "media-tools/COPYING-FFmpeg",
+                 "media-tools/COPYING-x264", "media-tools/build-media-tools.sh"]:
+        if (resource / "licenses" / name).stat().st_size == 0:
+            raise ValueError(f"Missing package notice or recipe {name}")
+    for app in ["video", "motion"]:
+        base = resource / "modules" / app
+        for name in ["module.toml", "LICENSE-APACHE", "LICENSE-MIT", "NOTICE", "ATTRIBUTION.md"]:
+            if (base / name).stat().st_size == 0:
+                raise ValueError(f"Missing {app} notice {name}")
+    for name in [APP, "cutroom-cli", "cutroom-brain", "cutroom-index", "cutroom-mcp",
+                 "mock-agent", "ffmpeg", "ffprobe"]:
+        if not os.access(tools / (name + ext), os.X_OK):
+            raise ValueError(f"Missing package executable {name}")
+    folder = ROOT / "out/package-check"
+    folder.mkdir(parents=True, exist_ok=True)
+    # Spaces exercise process arguments and the editor file grants.
+    data = Path(tempfile.mkdtemp(prefix="clean profile ", dir=folder)).resolve()
+    env = clean_env(data)
+    print(f"Checking installed tools from {data}", flush=True)
+
+    def run(tool, *args, capture=False, environment=env):
+        result = subprocess.run([tools / (tool + ext), *args], cwd=data, env=environment, check=True,
+                                timeout=300, stdout=subprocess.PIPE if capture else None)
+        return result.stdout
+
+    if native:
+        # Keep the CLI smoke on a separate, unused profile to exercise the
+        # standard two-editor package even after testing optional installs.
+        with tempfile.TemporaryDirectory(dir=data) as tmp:
+            native_env = clean_env(Path(tmp))
+            catalog = (resource / "catalog/index.json").is_file()
+            if catalog:
+                native_env["CUTROOM_VERIFY_OFFLINE_STORE"] = "1"
+            run(APP, "--default-check", data, "--output", data / "projects", environment=native_env)
+            screen = json.loads((data / "smoke.json").read_text(encoding="utf-8"))
+            shots = screen["shots"]
+            if (screen["error"] is not None or "demo-ready" not in shots
+                    or shots["bundled"]["available"] != [0, 1, 2]
+                    or not (data / "projects/launch-demo.cutroom/index.sqlite").is_file()):
+                raise ValueError("The installed Studio could not open its bundled demo")
+            profile = Path(native_env["CUTROOM_DATA_DIR"])
+            prefs = json.loads((profile / "appearance.json").read_text(encoding="utf-8"))
+            if prefs != {"theme": "iris", "light": True}:
+                raise ValueError("Installed appearance settings did not persist")
+            layout = json.loads((profile / "layout.json").read_text(encoding="utf-8"))
+            if layout != {"pro": True, "panel_hidden": True} or shots["demo-ready"]["panel"]:
+                raise ValueError("The installed app did not save the workspace layout")
+            speech = json.loads((profile / "speech.json").read_text(encoding="utf-8"))
+            project_speech = data / "projects/launch-demo.cutroom/speech.json"
+            if (speech != "sidecars" or shots["demo-ready"]["project_speech"] != speech
+                    or json.loads(project_speech.read_text(encoding="utf-8")) != speech):
+                raise ValueError("The installed app did not respect offline speech preferences")
+            recent = json.loads((profile / "recent.json").read_text(encoding="utf-8"))
+            if len(recent) != 1 or not Path(recent[0]).samefile(data / "projects/launch-demo.cutroom"):
+                raise ValueError("The installed app did not remember the project it just opened")
+            print("Native Studio opened the sample, indexed the footage and saved Appearance.")
+            if catalog:
+                catalog_data = json.loads((resource / "catalog/index.json").read_text(encoding="utf-8"))
+                if shots["offline-updates"]["catalog_revision"] != catalog_data["revision"]:
+                    raise ValueError("The installed shell did not verify its bundled update catalog")
+                for i, editor in enumerate(["photo", "sound", "vector", "animation"], start=4):
+                    if shots[f"added-{editor}"]["available"] != list(range(i)):
+                        raise ValueError(f"Installed {editor} failed its health check")
+                if len(shots["all-editors"]["toolbar"]["tools"]) != 7:
+                    raise ValueError("Missing editor tabs after installation")
+                print("Offline store · four verified installs, seven visible tools.")
+        if sys.platform == "linux":
+            # Minimal desktops and Flatpak profiles can omit XDG user directories.
+            # Simulate a clean home and a separate, disposable temporary volume.
+            with tempfile.TemporaryDirectory(dir=data) as tmp:
+                base = Path(tmp)
+                home, volatile = base / "home", base / "temporary"
+                (home / ".config").mkdir(parents=True)
+                volatile.mkdir()
+                for name, folder in [("fallback", home / APP), ("selected", home / "मेरे प्रोजेक्ट")]:
+                    screen = base / name
+                    screen.mkdir()
+                    environment = dict(clean_env(screen), HOME=str(home), TMPDIR=str(volatile),
+                                       XDG_CONFIG_HOME=str(home / ".config"))
+                    profile = Path(environment["CUTROOM_DATA_DIR"])
+                    if name == "selected":
+                        profile.mkdir()
+                        folder.mkdir()
+                        (profile / "project-folder.json").write_text(json.dumps(str(folder)), encoding="utf-8")
+                    run(APP, "--default-check", screen, environment=environment)
+                    target = folder / "launch-demo.cutroom"
+                    summary = json.loads((screen / "smoke.json").read_text(encoding="utf-8"))
+                    if (summary["error"] or Path(summary["project"]) != target
+                            or not (target / "index.sqlite").is_file() or (volatile / APP).exists()):
+                        raise ValueError(f"Studio did not keep the {name} project in its permanent folder")
+                    print(f"Studio · saved the {name} project under {folder.name} outside temporary storage.")
+
+    run("cutroom-cli", "run", "--agent", "mock", "--demo", "--versions", "1", "--out", data / "batch")
+    report = json.loads((data / "batch/report.json").read_text(encoding="utf-8"))
+    project = data / "batch" / report["project"]
+    pack = report["pack"]
+    if report["agent"] != "mock" or report["versions"] != 1 or len(pack["thumbnails"]) != 3:
+        raise ValueError("Incomplete demo export")
+    for image in pack["thumbnails"]:
+        if not (project / image).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError("The fallback cover is not a PNG")
+    for name, expected in [("masters", (1920, 1080)), ("previews", (640, 360))]:
+        output, = pack[name]
+        tracks = json.loads(run("ffprobe", "-v", "error", "-of", "json", "-count_frames",
+                                  "-show_streams", project / output["movie"], capture=True))["streams"]
+        video, = [t for t in tracks if t["codec_type"] == "video"]
+        audio, = [t for t in tracks if t["codec_type"] == "audio"]
+        if ((video["width"], video["height"]) != expected or video["codec_name"] != "h264"
+                or video["nb_read_frames"] != "360" or audio["codec_name"] != "aac"
+                or int(audio["nb_read_frames"]) < 1 or not (project / output["film"]).is_file()
+                or "-->" not in (project / output["srt"]).read_text(encoding="utf-8")):
+            raise ValueError("Invalid timeline, captions or media in the packaged export")
+    print("Installed demo · 360 frames in both renders, H.264, AAC, captions, three PNGs and editor projects.")
+    return project
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("content", type=Path, help="Contents on macOS or the directory containing bin")
+    parser.add_argument("--native", action="store_true", help="also launch the foreground interface")
+    options = parser.parse_args()
+    verify(options.content, options.native)

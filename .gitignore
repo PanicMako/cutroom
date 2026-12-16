@@ -8,3 +8,5 @@
 *.cutroom/
 
 /.fastembed_cache/
+__pycache__/
+*.pyc

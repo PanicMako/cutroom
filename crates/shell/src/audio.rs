@@ -10,7 +10,7 @@ use rtrb::{Consumer, Producer, RingBuffer};
 use std::{
     io::Read,
     path::PathBuf,
-    process::{Command, Stdio},
+    process::Stdio,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -132,11 +132,13 @@ fn output(path: PathBuf, start: f64, clock: Arc<Clock>) -> Result<()> {
     if clock.stop.load(Ordering::Acquire) {
         return Ok(());
     }
-    let mut decoder = Command::new("ffmpeg")
+    let mut decoder = project::ffmpeg()
         .args([
             "-v",
             "error",
             "-nostdin",
+            "-protocol_whitelist",
+            "file,pipe",
             "-ss",
             &format!("{start:.6}"),
             "-i",

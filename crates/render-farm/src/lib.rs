@@ -9,6 +9,7 @@ fn reserves_cpu_for_interactive_work() {
     assert_eq!(concurrency(64), 4);
 }
 
+pub mod artwork;
 mod assets;
 mod delivery;
 pub mod edition;
@@ -22,11 +23,12 @@ pub mod publishing;
 mod queue;
 pub mod screen;
 mod subtitles;
-pub use assets::{import, record_outputs, stage};
+pub use assets::{import, import_with_speech, record_outputs, stage};
 pub use delivery::{
     MediaPack, Output, Report, current, export, previews, refresh_preview, render_one, thumbnails,
 };
 pub use film::frame;
+pub use photo::{CoverChoice, cover_headline};
 pub use queue::{Control, Event, Queue};
 pub use subtitles::{srt, vtt};
 mod photo;

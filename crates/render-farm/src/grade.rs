@@ -51,7 +51,9 @@ fn validate(bytes: &[u8]) -> Result<()> {
 }
 pub fn import_lut(project: &Project, source: &Path, library: &Path) -> Result<String> {
     ensure!(
-        source.is_file() && source.metadata()?.len() <= 24 * 1024 * 1024,
+        media_brain::can_import(source)
+            && source.is_file()
+            && source.metadata()?.len() <= 24 * 1024 * 1024,
         "Choose a .cube file smaller than 24 MB."
     );
     let data = fs::read(source)?;

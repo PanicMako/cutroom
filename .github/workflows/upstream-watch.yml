@@ -1,0 +1,51 @@
+name: Watch editor releases
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: daily-upstream-scan
+  cancel-in-progress: false
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    outputs:
+      updates: ${{ steps.find.outputs.matrix }}
+      count: ${{ steps.find.outputs.count }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - id: find
+        name: Compare stable releases with local pins
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/upstream.py discover
+      - name: Report a failed scan
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/upstream.py issue discovery
+  release:
+    needs: discover
+    if: needs.discover.outputs.count != '0'
+    permissions:
+      contents: write
+      issues: write
+    strategy:
+      fail-fast: false
+      # Serialize promotions to the shared pin file. Each editor builds on
+      # all six runners concurrently inside the reusable workflow.
+      max-parallel: 1
+      matrix: ${{ fromJSON(needs.discover.outputs.updates) }}
+    uses: ./.github/workflows/release-module.yml
+    with:
+      module: ${{ matrix.module }}
+      upstream_tag: ${{ matrix.upstream_tag }}
+    secrets:
+      INDEX_SIGNING_KEY: ${{ secrets.INDEX_SIGNING_KEY }}

@@ -47,13 +47,8 @@ pub fn hooks(lib: &Library) -> Vec<Hook> {
                 in_s: start,
                 line: (!lib.lines.is_empty()).then_some(line.number),
                 words: line.text.clone(),
-                title: line
-                    .text
-                    .split_whitespace()
-                    .take(7)
-                    .collect::<Vec<_>>()
-                    .join(" "),
-                reason: if line.text.ends_with('?') {
+                title: crate::text::spoken_title(&line.text).to_owned(),
+                reason: if line.text.ends_with(['?', '؟', '？']) {
                     "Start with a question viewers can answer."
                 } else if line.number == lines.len() {
                     "Lead with the invitation."
@@ -191,7 +186,7 @@ impl Hook {
             cues,
             motion_graphics: vec![Graphic {
                 kind: GraphicKind::Title,
-                text: title.chars().take(100).collect(),
+                text: crate::bounded_text(title, 100).to_owned(),
                 at_s: 0.,
                 duration_s: 1.25,
             }],

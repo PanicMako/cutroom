@@ -4,7 +4,7 @@ use crate::{
     kind, probe,
     visual::{Keyframe, Visual},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -65,19 +65,7 @@ impl Media {
             .join(" ")
     }
     pub fn shots(&self) -> Vec<crate::Span> {
-        if self.probe.fps == 0. {
-            return vec![];
-        }
-        let mut times = vec![0.];
-        times.extend(self.visual.cuts.iter().map(|&n| n as f64 / self.probe.fps));
-        times.push(self.probe.duration);
-        times
-            .windows(2)
-            .map(|t| crate::Span {
-                start: t[0],
-                end: t[1],
-            })
-            .collect()
+        self.visual.shots(&self.probe)
     }
     pub fn source(&self, preview: bool) -> &Path {
         if preview
@@ -216,9 +204,19 @@ impl Library {
         }
     }
 }
+/// Vowel signs and viramas are meaningful parts of words. Dropping them
+/// breaks both script coverage and FTS queries for Indic languages.
+pub fn word_character(c: char) -> bool {
+    use unicode_general_category::{GeneralCategory::*, get_general_category};
+    c.is_alphanumeric()
+        || matches!(
+            get_general_category(c),
+            NonspacingMark | SpacingMark | EnclosingMark
+        )
+}
 pub(crate) fn token(s: &str) -> String {
     s.chars()
-        .filter(|c| c.is_alphanumeric())
+        .filter(|&c| word_character(c))
         .flat_map(char::to_lowercase)
         .collect()
 }
@@ -263,19 +261,20 @@ pub(crate) fn sidecar(path: &Path) -> Option<PathBuf> {
     ["srt", "SRT", "vtt", "VTT"]
         .into_iter()
         .map(|ext| path.with_extension(ext))
-        .find(|p| p.is_file())
+        .find(|p| p.is_file() && super::can_import(p))
 }
 pub(crate) fn analyze(
     path: &Path,
     root: &Path,
     id: &str,
     sha: String,
-    model: &Transcriber,
+    model: Option<&Transcriber>,
 ) -> Result<Media> {
     let kind = kind(path).unwrap();
     let probe = probe(path)?;
     let proxy = if probe.needs_proxy() {
-        let dest = root.join("proxies").join(format!("{sha}.mp4"));
+        // Older proxies may have duplicated frames to force a constant cadence.
+        let dest = root.join("proxies").join(format!("{sha}-pts.mp4"));
         if !dest.is_file() {
             crate::probe::proxy(path, &dest)?
         }
@@ -292,7 +291,7 @@ pub(crate) fn analyze(
     let frames = if visual.frames > 0 {
         crate::visual::keyframes(
             source,
-            &root.join("index/frames").join(&sha),
+            &root.join("index/frames").join(format!("{sha}-pts")),
             &visual,
             &probe,
         )?
@@ -306,8 +305,12 @@ pub(crate) fn analyze(
     };
     let words = if let Some(side) = sidecar(path) {
         crate::read_srt(&side)?
-    } else if probe.channels > 0 && audio.energy > 0.003 && !audio.music_like {
-        model.transcribe(path)?
+    } else if let Some(model) = model
+        && probe.channels > 0
+        && audio.energy > 0.003
+        && !audio.music_like
+    {
+        model.transcribe(path).context(crate::SpeechUnavailable)?
     } else {
         vec![]
     };

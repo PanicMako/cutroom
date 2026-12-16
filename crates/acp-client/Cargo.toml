@@ -19,6 +19,7 @@ zip = { version = "9.9", default-features = false, features = ["deflate"] }
 flate2 = "1"
 tar = "0.4"
 libc = "0.2"
+semver = "1"
 
 [features]
 draft-v2 = []

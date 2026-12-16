@@ -46,6 +46,13 @@ impl ModuleHome {
             cli: None,
         }
     }
+    /// Point an isolated profile at an explicit read-only editor distribution.
+    pub fn with_bundle(root: impl Into<PathBuf>, bundle: impl Into<PathBuf>) -> Self {
+        Self {
+            bundled: Some(bundle.into()),
+            ..Self::isolated(root)
+        }
+    }
     pub fn standard() -> Self {
         let root = env::var_os("CUTROOM_DATA_DIR")
             .map(PathBuf::from)
@@ -72,6 +79,7 @@ impl ModuleHome {
         let dev = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/bin");
         let bundled = env::var_os("CUTROOM_MODULE_DIR")
             .map(PathBuf::from)
+            .or_else(|| project::resources().map(|root| root.join("modules")))
             .or(bundle)
             .or_else(|| dev.is_dir().then_some(dev));
         Self {
@@ -194,11 +202,14 @@ impl App {
         }
     }
     pub fn executable(self, cli: bool) -> String {
+        self.executable_for(cli, cfg!(windows))
+    }
+    pub fn executable_for(self, cli: bool, windows: bool) -> String {
         format!(
             "{}{}{}",
             self.slug(),
             if cli { "-cli" } else { "" },
-            std::env::consts::EXE_SUFFIX
+            if windows { ".exe" } else { "" }
         )
     }
     pub fn lease(self) -> Result<File> {

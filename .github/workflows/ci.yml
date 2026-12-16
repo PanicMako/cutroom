@@ -1,0 +1,57 @@
+name: Native CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.read.outputs.targets }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - id: read
+        run: echo "targets=$(jq -c . .github/matrix.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Lint all workflows
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+      - name: Check media build recipe
+        run: shellcheck scripts/build-media-tools.sh
+  native:
+    needs: matrix
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.matrix.outputs.targets) }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+        with:
+          target: ${{ matrix.target }}
+      - name: Format, lint, build, test, and run the selected end-to-end checks
+        shell: bash
+        env:
+          NATIVE_TARGET: ${{ matrix.target }}
+        run: python scripts/ci.py --target "$NATIVE_TARGET"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.e2e
+        with:
+          name: verified-demo-${{ matrix.target }}
+          path: |
+            out/e2e/report.json
+            out/e2e/*.cutroom/renders/final
+          if-no-files-found: error
+          retention-days: 5

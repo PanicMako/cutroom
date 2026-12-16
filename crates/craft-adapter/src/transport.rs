@@ -74,7 +74,7 @@ impl Mcp {
         app: App,
         lease: Option<std::fs::File>,
     ) -> Result<Self> {
-        let mut cmd = Command::new(cli);
+        let mut cmd = project::worker_command(cli);
         cmd.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

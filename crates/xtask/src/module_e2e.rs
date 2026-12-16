@@ -289,6 +289,7 @@ pub fn check() -> Result<()> {
                 schema: 1,
                 revision,
                 modules: list,
+                shell: None,
             },
             &keys,
         )
@@ -384,8 +385,26 @@ pub fn check() -> Result<()> {
         "Installed r1, blocked changes while leased, disabled both launch paths and enabled r1"
     );
     publish(2, 2)?;
+    let offers = manager.check_updates()?;
+    ensure!(
+        offers.revision == 2
+            && !offers.offline
+            && offers.installers.is_empty()
+            && offers.editors
+                == [module_manager::EditorUpdate {
+                    app: APP,
+                    installed: version(1),
+                    offered: version(2),
+                }]
+            && manager.status(APP)?.version == Some(version(1)),
+        "The read-only update check selected an incompatible target or changed the installation."
+    );
     manager.apply(APP, Update)?;
     current(2)?;
+    ensure!(
+        manager.check_updates()?.editors.is_empty(),
+        "An installed update was offered twice."
+    );
     manager.apply(APP, Rollback)?;
     current(1)?;
     manager.apply(APP, Uninstall)?;
@@ -439,6 +458,37 @@ pub fn check() -> Result<()> {
     println!(
         "Signed r4 failed command health and automatically restored r3. Replay rejected. Manual rollback to r2 passed"
     );
+    publish(1, 5)?;
+    let requests = mirror.downloads.load(Ordering::SeqCst);
+    ensure!(
+        manager.apply(APP, Reinstall) == Err(Error::OlderRelease)
+            && requests == mirror.downloads.load(Ordering::SeqCst),
+        "Reinstall silently downgraded an editor when the exact build went missing."
+    );
+    current(2)?;
+    println!("A fresh index offering only r1 could not silently downgrade r2 during reinstall");
+    let offline = Manager::new(ModuleHome::with_bundle(base.join("packaged"), &src), None);
+    let original = offline.status(APP)?;
+    ensure!(
+        original.bundled && original.enabled,
+        "Missing included Sound."
+    );
+    offline.apply(APP, Uninstall)?;
+    ensure!(
+        !offline.status(APP)?.enabled && offline.home.resolve(APP, true).is_none(),
+        "Uninstalled Sound was still usable."
+    );
+    let restored = offline.apply(APP, Reinstall)?;
+    ensure!(
+        restored.bundled
+            && restored.enabled
+            && restored.version == original.version
+            && !offline.home.folder(APP).exists(),
+        "Reinstall did not restore the shipped editor in place."
+    );
+    println!(
+        "Offline reinstall · restored the bundled editor without a network or a duplicate copy"
+    );
     check_agent(&profile.join("agents"), &site, &mirror.base)?;
     let defaults = base.join("defaults");
     ui::default_bundle(&defaults, false)?;
@@ -449,9 +499,9 @@ pub fn check() -> Result<()> {
         .args(["module-probe", "--defaults"])
         .arg(&evidence);
     ui::run(&mut test, 180)?;
-    let result = json!({"target":platform(),"module":APP.id(),"revision":4,"artifact_requests":mirror.downloads.load(Ordering::SeqCst),
+    let result = json!({"target":platform(),"module":APP.id(),"revision":5,"artifact_requests":mirror.downloads.load(Ordering::SeqCst),
         "active":manager.status(APP)?.version,"actions":["install","disable","enable","update","rollback","uninstall","reinstall"],
-        "rejections":["wrong key","catalog tampering","incompatible shell","architecture","corrupt archive","running module","failed health","replay"],"agent_lifecycle":true,"kept_projects":true,"default_editors":["video","motion"]});
+        "rejections":["wrong key","catalog tampering","incompatible shell","architecture","corrupt archive","running module","failed health","replay","silent downgrade"],"agent_lifecycle":true,"kept_projects":true,"default_editors":["video","motion"],"offline_restore":true});
     project::save_json(&evidence.join("report.json"), &result)?;
     println!("Module checks passed in {}", evidence.display());
     Ok(())

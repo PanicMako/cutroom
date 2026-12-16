@@ -3,9 +3,9 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    io::Read,
+    io::{BufReader, Read},
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Child, ChildStderr, Command, Stdio},
 };
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -37,7 +37,7 @@ impl Probe {
     }
 }
 pub fn probe(path: &Path) -> Result<Probe> {
-    let out = Command::new("ffprobe")
+    let out = project::ffprobe()
         .args([
             "-v",
             "error",
@@ -124,7 +124,7 @@ pub fn probe(path: &Path) -> Result<Probe> {
 }
 
 pub(crate) fn ffmpeg(path: &Path) -> Command {
-    let mut command = Command::new("ffmpeg");
+    let mut command = project::ffmpeg();
     command
         .args([
             "-nostdin",
@@ -145,6 +145,13 @@ pub(crate) fn ffmpeg(path: &Path) -> Command {
 }
 pub(crate) struct Decode(Child);
 impl Decode {
+    pub fn with_timestamps(mut cmd: Command) -> Result<(Self, BufReader<ChildStderr>)> {
+        cmd.stderr(Stdio::piped());
+        let mut child = Self::start(cmd)?;
+        let timestamps = child.0.stderr.take().context("Cannot read video timing.")?;
+        Ok((child, BufReader::new(timestamps)))
+    }
+
     pub fn start(mut cmd: Command) -> Result<Self> {
         Ok(Self(
             cmd.stdout(Stdio::piped())
@@ -188,6 +195,10 @@ pub(crate) fn proxy(path: &Path, dest: &Path) -> Result<()> {
             "0:a:0?",
             "-vf",
             "scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1",
+            "-fps_mode",
+            "passthrough",
+            "-enc_time_base:v",
+            "demux",
             "-c:v",
             "libx264",
             "-pix_fmt",

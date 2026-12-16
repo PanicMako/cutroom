@@ -1,90 +1,49 @@
-# Module system
+# Editors, agents and updates
 
-Every Craft app, and every optional feature pack, is a module the user can install, disable,
-enable, uninstall, reinstall, update or roll back independently. The shell itself is small.
+## Managing your tools
 
-## Default set
-- Installed by default: Video (FilmCraft) and Motion (EffectCraft).
-- Offered on first run: Photo (PhotoCraft), Sound (SoundCraft).
-- Optional: Vector (VectorCraft), Animate (AniCraft).
-- Not offered (out of scope): PdfCraft, WordCraft, DeckCraft, GridCraft, CADCraft,
-  TextureCraft, MaterialCraft, DesignCraft, FigCraft, Craft Anything.
+Open **+** at the end of the toolbar. **Editors** lists each tool with its version and installation status. **Pro** shows the enabled tools in the toolbar. You can use **Simple** to work through Studio without opening a desktop editor.
 
-## Manifest (`module.toml`, one per module version)
-```toml
-id = "video"                     # our id, also the tab id
-display_name = "Video"
-upstream = { repo = "storytold/filmcraft", tag = "v0.6.0", commit = "<sha>" }
-version = "0.6.0+cutroom.1"      # upstream version + our patch revision
-shell_api = ">=0.1, <0.2"        # compatible shell API range
-embed_tiers = { macos = 3, windows = 3, linux = 1 }
-intents = ["timeline.*", "captions.*", "export.mp4", "render.frame_png"]
-icon = "icons/video.svg"
+| Tool | Availability in a fresh install | Purpose |
+|---|---|---|
+| Video | Included | Timelines, captions and delivery |
+| Motion | Included | Titles and graphics |
+| Photo | Recommended at first launch | Layered covers |
+| Sound | Recommended at first launch | Music and effects mixing |
+| Vector | Optional | Editable shapes and logos |
+| Animation | Optional | Keyframed scenes |
 
-[artifacts.macos-aarch64]
-url = "https://…/video-0.6.0+cutroom.1-macos-aarch64.tar.zst"
-sha256 = "…"
-size = 123456789
-# also: macos-x86_64, windows-x86_64, windows-aarch64, linux-x86_64, linux-aarch64
-```
+Select **Install** or expand **Manage**. An open full editor has a **Session open** badge. Save in that editor first. Use **Close session** to release it. Finish any exports before changing the installation.
 
-## Index
-`index.json` lists all modules with their versions, signed with minisign (an ed25519 key). The shell
-ships the public key. The index URL is configurable; tests use a local HTTP server.
+**Sessions** shows the documents open in full editors. Resume a session, close it after saving, or change how long to keep saved editors running after you switch away. This preference is local to the device. Photo and Animation need manual closure because they cannot confirm that every document is saved through the current control protocol.
 
-## Actions
-| Action | Behavior |
+| Action | Result |
 |---|---|
-| Install | Resolve compatible version → download → verify sha256 and the index signature → unpack into `modules/<id>/<version>/` → atomically switch the `current` symlink → health check (launch headless and run `command_list`) |
-| Disable | Keep the files. Hide the tab, never spawn. Zero RAM |
-| Enable | Reverse of disable |
-| Uninstall | Stop the process, remove `modules/<id>/`, keep user projects and settings |
-| Reinstall | Install the last-used version, or the latest compatible one |
-| Update | Install alongside, switch `current`, health check. If it fails, auto-rollback and notify |
-| Rollback | Switch `current` to the previous version (keep the last 2) |
+| Install | Verify the newest compatible archive and check its command catalog before activation. |
+| Disable | Hide the tab and block desktop and headless launches. Keep the files. |
+| Enable | Check the installed files and make the tool available again. |
+| Uninstall | Delete managed copies. A bundled copy stays in the read-only app and is marked as removed for this profile. Projects and settings remain. |
+| Reinstall | Restore the last version when possible, or offer a compatible newer one. A removed default tool can be restored directly from the app. |
+| Update | Stage and verify the replacement. Restore the previous activation if its health check fails. |
+| Roll back | Reactivate the previous working installation. Keep only the current and previous managed versions. |
 
-Never replace files of a running module. Ask to restart the tab first.
+If a project needs an unavailable editor, install or enable it from the prompt or choose **Keep viewing**. Existing previews and deliveries stay playable. With only the defaults enabled, Video mixes effects on A3 and music on A4, ducks under dialogue and produces three still covers. Install Photo before exporting to get layered PSDs.
 
-## Missing module in a project
-If a project uses a module that's missing or disabled, its rendered outputs still play, the
-pane offers "Install Motion to edit these graphics", and nothing is deleted.
+**Agents** manages registry adapters independently of editors. An adapter can be installed, disabled, enabled or removed. The user's own command-line installation and its login are left alone. See [Agents](AGENTS_ACP.md).
 
-## Agents as modules
-Agents installed through the ACP Registry appear in the same store under "Agents" with the
-same install, disable and uninstall actions (the install method comes from the registry
-entry: binary, npx or uvx).
+## Choosing an update
 
-## Local operation
+**+ → Updates → Check for updates** verifies the catalog on demand. The offline distribution reads its included archive list. Its temporary publisher key signs only this build. To change the application itself, install a newer build. A copy built with a signed HTTPS feed also offers compatible newer editors and native app installers. See [Releases](CI.md).
 
-A packaged install includes Video and Motion. The first launch offers Photo and Sound. In
-a development checkout, pairs of desktop and CLI binaries in `third_party/bin` also count
-as bundled editors. Run `just sources`, `just cli-tools` and `just desktop` to supply all six.
-Select **+** to see the installed versions. **Manage** shows available actions. Changing an
-open editor asks you to save and close its tab. **Agents** manages registry installations.
-The user's own command-line tools and credentials stay outside those installations.
+Select an editor's **Update** to activate it. For the app itself, select a download. The client rechecks the signed offer before transfer, verifies the file length and SHA-256, then moves the complete installer into the profile's `updates` folder. **Stop download** discards the partial file. Open the folder from the app and quit before starting the installer. Cutroom never runs an installer automatically.
 
-The store uses the platform's local app data folder. `CUTROOM_DATA_DIR` selects a different
-profile and `CUTROOM_MODULE_DIR` selects an explicit bundle root. Each app under that root
-has a `bin` directory containing the two executables. On Unix the active managed version
-is an atomic relative symlink. Windows uses an atomically replaced pointer file so the user
-does not need symlink privileges. Uninstalling a bundled editor records a removal in the
-profile, keeping the original read-only app package intact.
+## Storage and trust
 
-Set `CUTROOM_INDEX_URL` to an HTTPS index or a fully qualified local file URL. Only numeric
-loopback hosts can serve test indexes over HTTP. A shell build pins the public key from
-`modules/index.pub` or the build-time `CUTROOM_INDEX_PUBLIC_KEY` override. Changing the URL
-does not change trust. The checked-in catalog describes the local macOS arm64 build and
-has a disposable development signature. Its matching artifacts live in the ignored
-`dist/modules` directory on the build machine. Release publishers supply their own key
-pair. Never use the development catalog as the production trust root.
+- `modules/index.toml` pins each repository, tag, commit and platform CLI archive digest. `module.toml` inside an editor bundle identifies its upstream origin, semantic version, shell API range, supported embedding tiers, intents and icon. The version suffix `+cutroom.2` identifies this revision of the integration.
+- A minisign signature authenticates `index.json`. The index repeats the module metadata and supplies URLs, byte counts and SHA-256 digests for each target. The archive omits its own digest. See the [manifest and catalog types](../crates/module-manager/src/catalog.rs). Installation verifies both copies of the metadata, archive entries, executable architecture, API compatibility, licenses and attribution.
+- The shell trusts the public key compiled from `CUTROOM_INDEX_PUBLIC_KEY` or `modules/index.pub`. A runtime `CUTROOM_INDEX_URL` overrides the address only. HTTPS and absolute local file URLs are supported. HTTP is restricted to numeric loopback addresses for tests. The highest authenticated revision is recorded per publisher, including after a tool is removed or a mirror changes.
+- The development catalog in `modules` describes the original macOS arm64 snapshot. Its artifacts are in the ignored `dist/modules` folder on the build machine. The private key was discarded. An offline installer gets a fresh, separate catalog. Distribution publishers must provide their own key.
+- The platform's local application data directory holds `modules/<id>/<version>`, active records under `module-state`, editor profiles under `editors` and local appearance and layout settings. Unix switches a relative `current` symlink atomically. Windows atomically replaces a pointer file. A shared process lock prevents replacement during use.
+- `CUTROOM_DATA_DIR` selects another profile. `CUTROOM_MODULE_DIR` points to a read-only tree with a `bin` subdirectory per editor. Development builds also discover executable pairs in `third_party/bin`. Packaged copies resolve tools relative to their own executable.
 
-The signed index contains a module's full metadata and per-target artifact hashes. The
-archive contains the same `module.toml` metadata with the artifact table omitted to avoid
-a self-referential hash. Installation compares both copies and checks size, SHA-256,
-archive members, licenses, architecture, API compatibility and the headless command list.
-`just module-e2e` builds its own ephemeral publisher, local mirror and isolated profiles.
-
-When Sound is unavailable, Video places effects on A3 and music on A4, with dialogue
-ducking. Without Photo, Video provides three PNG stills. Enable Photo before exporting to
-get layered PSDs. Reopening a project prompts for its actual editable documents. Existing
-movies and previews remain available with missing editors.
+Use `just module-e2e` to rehearse installation, removal, recovery, integrity failures, missing editors and signed updates on loopback with a disposable profile. `just package-offline --native` also tests all four optional installs from the packaged app.

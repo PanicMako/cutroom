@@ -40,6 +40,10 @@ impl Pane {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 pub struct Window {
     pub serial: u64,
+    /// A hosted Mac window must stay out of the Dock. Older module
+    /// revisions do not report this field.
+    #[serde(default)]
+    pub accessory: Option<bool>,
     pub visible: Option<bool>,
     pub decorated: bool,
     pub position: Option<[i32; 2]>,
@@ -137,6 +141,7 @@ mod tests {
         };
         let mut window = Window {
             serial: 3,
+            accessory: None,
             visible: Some(true),
             decorated: false,
             position: Some([-100, 57]),
@@ -176,6 +181,7 @@ mod tests {
             );
             let stale = Window {
                 serial: 0,
+                accessory: None,
                 position: Some([-100, 40]),
                 size: [900, 700],
                 visible: Some(true),

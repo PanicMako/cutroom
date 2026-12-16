@@ -23,8 +23,8 @@ agent the user already has.
     and style cards.
   - `cutroom-render`: render a preview or export, render a frame, get a job's status.
   - The Craft MCP servers (`filmcraft-cli mcp --bridge …` when the app is open, headless
-    otherwise), and the same for EffectCraft, PhotoCraft and SoundCraft. They're exposed under
-    prefixed names (`video.*`, `motion.*`, …) by `mcp-hub`.
+    otherwise), with separate namespaces for Video, Motion, Photo, Sound, Vector
+    and Animation. Only available, enabled tools are passed to the agent.
 - Permissions: read-only tools are auto-allowed. Writes inside the project are allowed with
   history. Deleting user media or anything outside the project needs explicit approval in the
   agent panel.
@@ -61,7 +61,16 @@ on PATH or in the application data folder's `agents/custom.json` can be used dir
 The latter accepts an array of `id`, `name`, `command`, `args` objects. Only provide
 public launch options. Keep credentials in the agent's own login system.
 
-Seven stdio server specifications are passed to the session. Each is an invocation
+On packaged Unix builds launched from Finder or a desktop menu, discovery also
+checks user-local tools, Bun, OpenCode, Volta, npm, Cargo and versioned NVM
+directories, plus Homebrew on macOS. The normal absolute PATH entries take
+precedence. Only the agent processes get this extra search path. The shell
+does not source a login script.
+
+The full installation passes nine stdio server specifications to a session.
+The three core services are always present. A fresh two-editor package adds
+`video` and `motion`. Enabling all extras adds `photo`, `sound`, `vector` and
+`animation`. Each is an invocation
 of the hub restricted to one tool namespace and the canonical project directory.
 The editor servers proxy a subset of the adapter intents, with version IDs in place
 of arbitrary local paths. They expose no raw command dispatcher. Direct ACP file and

@@ -10,8 +10,12 @@ struct Args {
     input: Option<PathBuf>,
     #[arg(long)]
     socket: Option<String>,
+    /// Local Whisper model name or path. Use sidecars to read only SRT and WebVTT.
     #[arg(long, default_value = "base.en")]
     model: String,
+    /// Force a spoken language, e.g. hi with --model base. Otherwise auto-detect.
+    #[arg(long)]
+    language: Option<String>,
     #[arg(long)]
     semantic: bool,
 }
@@ -22,6 +26,7 @@ fn run(args: Args) -> anyhow::Result<()> {
             &input,
             &Options {
                 model: args.model,
+                language: args.language,
                 semantic: args.semantic,
                 ..Default::default()
             },
@@ -38,7 +43,13 @@ fn run(args: Args) -> anyhow::Result<()> {
     Ok(())
 }
 fn main() {
-    if run(Args::parse()).is_err() {
+    if let Err(err) = run(Args::parse()) {
+        if err.is::<media_brain::SpeechUnavailable>() {
+            eprintln!(
+                "Local transcription stopped. Connect once to get the model or retry with --model sidecars."
+            );
+            std::process::exit(media_brain::SpeechUnavailable::EXIT_CODE);
+        }
         eprintln!(
             "Indexing stopped. Check the source files, speech model, FFmpeg and available disk space. Retry to resume."
         );

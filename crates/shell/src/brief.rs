@@ -66,7 +66,7 @@ impl Studio {
                 || (p.blend.is_some() && self.creative.percent != p.percent)
         })
     }
-    fn restore_brief(&mut self) {
+    pub fn restore_brief(&mut self) {
         if let Some(p) = &self.planned {
             let full_pack = self.brief.full_pack;
             self.brief = p.brief.clone();
@@ -94,7 +94,31 @@ impl Studio {
         ui.horizontal(|ui| {
             ui.label(heading("Set the brief", 25., t.text));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add(egui::DragValue::new(&mut self.brief.versions).range(1..=10));
+                let count = &mut self.brief.versions;
+                ui.spacing_mut().item_spacing.x = 4.;
+                if ui
+                    .add_enabled_ui(*count < 10, |ui| {
+                        named_button(ui, t, "+", None, Kind::Chip, "Make one more version")
+                            .on_hover_text("Make one more version")
+                    })
+                    .inner
+                    .clicked()
+                {
+                    *count += 1;
+                }
+                ui.add(egui::DragValue::new(count).range(1..=10))
+                    .on_hover_text("Enter a number from 1 to 10");
+                if ui
+                    .add_enabled_ui(*count > 1, |ui| {
+                        named_button(ui, t, "−", None, Kind::Chip, "Make one fewer version")
+                            .on_hover_text("Make one fewer version")
+                    })
+                    .inner
+                    .clicked()
+                {
+                    *count -= 1;
+                }
+                ui.add_space(5.);
                 ui.label(label("Versions", 13., t.muted));
             });
         });

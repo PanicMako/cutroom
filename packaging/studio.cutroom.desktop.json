@@ -1,0 +1,38 @@
+{
+  "id": "studio.cutroom.desktop",
+  "runtime": "org.freedesktop.Platform",
+  "runtime-version": "25.08",
+  "sdk": "org.freedesktop.Sdk",
+  "command": "cutroom",
+  "build-options": {
+    "no-debuginfo": true
+  },
+  "finish-args": [
+    "--share=ipc",
+    "--socket=x11",
+    "--socket=wayland",
+    "--device=dri",
+    "--socket=pulseaudio",
+    "--filesystem=home",
+    "--filesystem=/media",
+    "--filesystem=/run/media",
+    "--filesystem=/mnt",
+    "--share=network"
+  ],
+  "modules": [
+    {
+      "name": "cutroom",
+      "buildsystem": "simple",
+      "build-commands": [
+        "ar p package.deb data.tar.xz | tar -xJf - --strip-components=2 -C /app ./usr/bin ./usr/lib ./usr/share"
+      ],
+      "sources": [
+        {
+          "type": "file",
+          "path": "package.deb",
+          "dest-filename": "package.deb"
+        }
+      ]
+    }
+  ]
+}

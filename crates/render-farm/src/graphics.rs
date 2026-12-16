@@ -4,6 +4,7 @@ use craft_adapter::{App, Intent::*, Session, Transform as T};
 use planner::{Brief, EditPlan, GraphicKind};
 use project::Project;
 use std::{fs, path::PathBuf};
+use unicode_segmentation::UnicodeSegmentation;
 
 pub(crate) struct Layer {
     pub path: PathBuf,
@@ -12,26 +13,63 @@ pub(crate) struct Layer {
 }
 
 fn lines(text: &str, limit: usize) -> Vec<String> {
-    let mut rows = vec![];
-    let mut row = String::new();
+    // A short title only has a few possible line breaks. Minimize the
+    // number of rows first, then the squared unused space on every row.
+    let mut words = vec![];
     for word in text.split_whitespace() {
-        if !row.is_empty() && row.chars().count() + word.chars().count() + 1 > limit {
-            rows.push(std::mem::take(&mut row));
-        }
-        if !row.is_empty() {
-            row.push(' ');
-        }
-        for ch in word.chars() {
-            if row.chars().count() == limit {
-                rows.push(std::mem::take(&mut row));
+        let mut start = 0;
+        let mut width = 0;
+        for (index, cluster) in word.grapheme_indices(true) {
+            let len = cluster.chars().count();
+            if width > 0 && width + len > limit {
+                words.push((&word[start..index], width));
+                start = index;
+                width = 0;
             }
-            row.push(ch);
+            width += len;
         }
+        words.push((&word[start..], width));
     }
-    if !row.is_empty() {
-        rows.push(row);
+    let mut costs = vec![(0, 0, 0); words.len() + 1];
+    for i in (0..words.len()).rev() {
+        let mut best = (usize::MAX, usize::MAX, 0);
+        let mut width = 0;
+        for j in i..words.len() {
+            width += words[j].1 + usize::from(j != i);
+            if j > i && width > limit {
+                break;
+            }
+            let (count, penalty, _) = costs[j + 1];
+            best = best.min((
+                count + 1,
+                penalty + limit.saturating_sub(width).pow(2),
+                j + 1,
+            ));
+        }
+        costs[i] = best;
+    }
+    let mut rows = vec![];
+    let mut i = 0;
+    while i < words.len() {
+        let end = costs[i].2;
+        rows.push(
+            words[i..end]
+                .iter()
+                .map(|w| w.0)
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+        i = end;
     }
     rows
+}
+
+#[test]
+fn motion_titles_balance_rows_without_splitting_clusters() {
+    assert_eq!(lines("Cut a scene in two", 14), ["Cut a scene", "in two"]);
+    assert_eq!(lines("एकीकृत", 2).concat(), "एकीकृत");
+    assert!(lines("किकिकि", 3).iter().all(|row| row == "कि"));
+    assert_eq!(lines("👩🏽‍💻", 2), ["👩🏽‍💻"]);
 }
 
 /// Each graphic lives in its own, independently editable composition. The
@@ -64,7 +102,7 @@ pub(crate) fn build(
                 at: at + g.at_s,
                 duration: g.duration_s,
             });
-            let signature = serde_json::to_vec(&(2, g, plan.target.fps, kit))?;
+            let signature = serde_json::to_vec(&(3, g, plan.target.fps, kit))?;
             if comp.is_file()
                 && path.is_file()
                 && fs::read(&stamp).ok().as_ref() == Some(&signature)
@@ -93,11 +131,13 @@ pub(crate) fn build(
             };
             let rows = lines(&g.text, if width < height { 20 } else { 36 });
             let longest = rows.iter().map(|s| s.chars().count()).max().unwrap_or(1) as f64;
+            let height_limit = if fullscreen { 0.65 } else { 0.24 };
+            let line_box = 2. + (rows.len() - 1) as f64 * 1.18;
             let size = (w * if width < height { 0.067 } else { 0.038 })
                 .min(w * 1.32 / longest)
-                .min(h * (if fullscreen { 0.65 } else { 0.24 }) / (rows.len() as f64 * 1.18));
+                .min(h * height_limit / line_box);
             let bar = (size * (0.62 * longest + 2.)).clamp(w * 0.28, w * 0.91);
-            let block = size * (2. + (rows.len() - 1) as f64 * 1.18);
+            let block = size * line_box;
             let x = if g.kind == GraphicKind::LowerThird {
                 w * 0.05 + bar * 0.5
             } else {

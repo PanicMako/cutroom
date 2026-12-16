@@ -7,7 +7,7 @@ use std::{
     collections::BTreeMap,
     io::{BufRead, BufReader, Write},
     path::Path,
-    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    process::{Child, ChildStdin, ChildStdout, Stdio},
 };
 
 const SCRIPT: [&str; 3] = ["index.scan", "project.plan", "render.export"];
@@ -30,8 +30,8 @@ impl Peer {
             spec.command.is_absolute() && spec.env.is_empty(),
             "Local project servers required."
         );
-        let mut child = Command::new(&spec.command)
-            .args(&spec.args)
+        let mut child = spec
+            .launch_command()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

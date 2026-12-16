@@ -302,7 +302,11 @@ fn filmcraft_edit_and_roundtrip() -> Result<()> {
     )?;
     assert_eq!(probe(&r.join("program.png"), "v:0")?["width"], 320);
     let project = r.join("movie.fcproj");
+    assert!(!s.can_suspend(&serde_json::json!({})));
     run(s, Save(&project))?;
+    assert!(s.can_suspend(&serde_json::json!({})));
+    assert!(!s.can_suspend(&serde_json::json!({"dialog":"Save"})));
+    assert!(!s.can_suspend(&serde_json::json!({"playback":{"playing":true}})));
     let movie = r.join("movie.mp4");
     run(
         s,
@@ -402,7 +406,9 @@ fn effectcraft_edit_and_roundtrip() -> Result<()> {
         },
     )?;
     let project = r.join("title.ecproj");
+    assert!(!s.can_suspend(&serde_json::json!({})));
     run(&mut s, Save(&project))?;
+    assert!(s.can_suspend(&serde_json::json!({})));
     drop(s);
     let mut s = Session::headless(App::Motion, &r)?;
     run(&mut s, Open(&project))?;
@@ -480,7 +486,9 @@ fn soundcraft_edit_and_roundtrip() -> Result<()> {
     let track = number(&doc["tracks"][0]["id"])?;
     run(&mut s, TrackGain { track, db: -5. })?;
     let project = r.join("mix.scraft");
+    assert!(!s.can_suspend(&serde_json::json!({})));
     run(&mut s, Save(&project))?;
+    assert!(s.can_suspend(&serde_json::json!({})));
     drop(s);
     let mut s = Session::headless(App::Sound, &r)?;
     run(&mut s, Open(&project))?;
@@ -526,6 +534,87 @@ fn health_checks_the_real_mcp_command_catalog_of_each_candidate() -> Result<()> 
             .with_context(|| format!("Probe {app:?}"))?;
         eprintln!("{app:?} health verified {count} known commands");
         assert!(count > 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn quick_artwork_and_two_key_scene_are_editable_and_render() -> Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path().canonicalize()?;
+    for app in [App::Vector, App::Animation] {
+        let mut s = Session::headless(app, &root)?;
+        run(
+            &mut s,
+            Canvas {
+                width: 320,
+                height: 180,
+            },
+        )?;
+        for oval in [false, true] {
+            run(
+                &mut s,
+                Shape {
+                    oval,
+                    bounds: [if oval { 32. } else { 20. }, 40., 40., 40.],
+                    radius: 8.,
+                    fill: if oval { "#F367A1" } else { "#80A7EF" },
+                },
+            )?;
+        }
+        if app == App::Animation {
+            run(&mut s, AnimationKey(12))?;
+            run(&mut s, GoToFrame(12))?;
+            run(&mut s, SelectAll)?;
+            run(&mut s, Translate(160., 40.))?;
+            run(&mut s, Tween { smooth: true })?;
+            run(&mut s, GoToFrame(0))?;
+        }
+        let path = root.join(format!("artwork.{}", app.slug()));
+        run(&mut s, Save(&path))?;
+        drop(s);
+        let mut s = Session::headless(app, &root)?;
+        run(&mut s, Open(&path))?;
+        run(&mut s, Inspect)?;
+        if app == App::Vector {
+            let svg = root.join("logo.svg");
+            run(&mut s, Artwork(&svg))?;
+            let bitmap = root.join("logo.png");
+            run(&mut s, ArtworkPng(&bitmap))?;
+            assert_eq!(probe(&bitmap, "v")?["width"], 320);
+            let text = fs::read_to_string(&svg)?.to_lowercase();
+            assert!(text.contains("<svg") && text.contains("80a7ef") && text.contains("f367a1"));
+        } else {
+            for (frame, x) in [(0, 46.), (6, 126.), (12, 206.)] {
+                let file = root.join(format!("frame-{frame}.png"));
+                run(&mut s, DrawFrame { frame, path: &file })?;
+                let image = Command::new("ffmpeg")
+                    .args(["-v", "error", "-i"])
+                    .arg(&file)
+                    .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+                    .output()?;
+                assert!(image.status.success());
+                assert_eq!(image.stdout.len(), 320 * 180 * 4);
+                let xs = image
+                    .stdout
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p[3] > 128)
+                    .map(|(i, _)| i % 320)
+                    .collect::<Vec<_>>();
+                assert!(xs.len() > 1200, "Artwork disappeared at frame {frame}.");
+                let center = xs.iter().sum::<usize>() as f64 / xs.len() as f64;
+                assert!(
+                    (center - x).abs() < 5.,
+                    "Frame {frame} center {center}, expected {x}"
+                );
+            }
+            let sequence = root.join("frames");
+            run(&mut s, DrawFrames(&sequence))?;
+            assert_eq!(fs::read_dir(sequence)?.count(), 13);
+        }
     }
     Ok(())
 }

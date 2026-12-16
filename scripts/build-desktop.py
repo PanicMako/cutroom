@@ -14,6 +14,18 @@ TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
 PINS = tomllib.loads((ROOT / "modules/index.toml").read_text())["modules"]
 
 
+def build_environment(app):
+    env = os.environ.copy()
+    env.setdefault("CARGO_PROFILE_RELEASE_LTO", "false")
+    env.setdefault("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16")
+    env.setdefault("CARGO_NET_GIT_FETCH_WITH_CLI", "true")
+    # The engine and UI crates can together exhaust 7–8 GB runners.
+    # Only limit the affected builds, and respect an explicit job count.
+    if env.get("GITHUB_ACTIONS") == "true" and app in {"photocraft", "vectorcraft"}:
+        env.setdefault("CARGO_BUILD_JOBS", "1")
+    return env
+
+
 def prepare(pin, check_only):
     app = pin["repo"].split("/")[-1]
     source = ROOT / "third_party" / app
@@ -49,13 +61,9 @@ def prepare(pin, check_only):
             if not any(extracted.rglob("window_embed.rs")):
                 raise RuntimeError("The embed patch did not apply to the extracted tree")
             extracted.rename(build)
-    env = os.environ.copy()
-    env.setdefault("CARGO_PROFILE_RELEASE_LTO", "false")
-    env.setdefault("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16")
-    env.setdefault("CARGO_NET_GIT_FETCH_WITH_CLI", "true")
     artifacts = TARGET / "craft-desktop"
     subprocess.run(["cargo", "build", "--locked", "--release", "--target-dir", artifacts,
-                    "-p", app], cwd=build, env=env, check=True)
+                    "-p", app], cwd=build, env=build_environment(app), check=True)
     name = app + (".exe" if os.name == "nt" else "")
     output = ROOT / "third_party" / "bin" / name
     output.parent.mkdir(parents=True, exist_ok=True)

@@ -1,7 +1,27 @@
 # Embedding Craft apps inside the Cutroom window
 
-Goal: each Craft app appears inside a Cutroom tab pane as if it were part of Cutroom, with no
-separate window chrome, full frame rate, and working input.
+## What opens a window
+
+Selecting an editor tab shows Cutroom's own [quick tools](RENDERING.md#quick-tools).
+Opening a project, moving the playhead, rendering a preview and switching
+between tools keep this one window. Background CLI processes have no desktop UI.
+
+Choose **Full editor** or **Open in Video** to open a professional editor in
+the pane. **Live** is an explicit opt-in for watching a timeline being built.
+These modes use the tier 1 implementation below. The embedded controls belong
+to the upstream editor and retain its own appearance and keyboard behavior.
+The shell's theme stays active around the pane.
+
+- **Quick tools** hides the full editor and preserves its session. A dot below
+  a tool in Pro and **Session open** in **+ → Editors** identify these sessions.
+- **+ → Sessions** lists active editors and their documents. Choose **Resume**
+  to return to an editor. **Close session** releases the desktop process. Save the document first.
+  The action is also under **+ → Editors → Manage**. When switching projects
+  or quitting with sessions open, choose **Resume** to return and save work.
+- If a window manager hides a dock, use **Bring editor forward**. The control
+  under the dock also lets you return directly to quick tools.
+
+## Design options
 
 Upstream apps are native egui + wgpu. There's no web view, so iframes are out. Each app is a
 separate process (see ARCHITECTURE.md). Pick the highest tier that works per OS and record it.
@@ -41,8 +61,7 @@ separate process (see ARCHITECTURE.md). Pick the highest tier that works per OS 
 ## Health
 - craft-host pings each app's control channel every 2 s. If 3 pings are missed, the pane shows
   "Video stopped responding → Restart", and the project autosave is reloaded.
-- Craft apps start lazily on first tab open and stay warm. Apps idle for more than 15 minutes
-  can be suspended (configurable).
+- Full editors start on request. The idle interval is configurable.
 
 ## embed-check (xtask)
 Launches the shell plus FilmCraft and verifies: the pane is non-blank and shows a known
@@ -62,27 +81,37 @@ remain untouched. `cargo xtask embed-check` needs the generated fixtures and
 the Video desktop. It builds a missing Video desktop from the local pinned
 checkout. `just embed-check` generates the fixtures too.
 
-This implementation uses tier 1. The host provides a loopback listener port in
+This implementation uses tier 1. See [Progress](../PROGRESS.md) for the actual
+platforms exercised. The host provides a loopback listener port in
 `CUTROOM_EMBED`, sets `CUTROOM_EMBED_DOCK=1` and gives the new process a
 single-use random challenge. With either switch absent the app uses its own
 normal window settings. The private connection carries only physical bounds,
 visibility, level, focus and tab shortcuts. It never executes editor commands.
 The window reports its actual post-placement state and corrects unexpected
 moves at the next update. Mouse, keyboard, IME and native dialogs use the
-editor's normal input stack. On macOS the borderless window follows the
-active Space and can join a full-screen Space. Desktop focus changes lower
-the window level. No Accessibility or screen recording permission is needed.
+editor's normal input stack. On macOS the dock uses the accessory activation
+policy so the editor does not get a separate Dock icon. It follows the active
+Space and can join a full-screen Space. Desktop focus changes lower the
+window level. No Accessibility or screen recording permission is needed.
+Windows requests an editor window without a separate taskbar entry.
 On Linux, run an X11 session or enable XWayland. Native Wayland compositors
 do not expose global window placement.
 
 Supervisors check the public control endpoint every two seconds. A process
 exit, a dead window connection or three consecutive missed checks offer a
 restart. FilmCraft journals are isolated per project or document. Recovery
-also reopens the active sequence recorded by the supervisor. Hidden tabs stay
-warm for 15 minutes. Set `CUTROOM_IDLE_MINUTES` to change that interval or
-use zero to keep them warm until the project closes. Save work in the editor
-before changing documents. Recovery of unsaved work depends on each editor's
-own journal support.
+also reopens the active sequence recorded by the supervisor. After 15 minutes
+away from that editor, a supervisor checks whether every document is saved
+before releasing the process. Change the delay to 10 seconds or keep sessions
+open in **+ → Sessions**. A task, a modal or a return to the editor invalidates
+a pending close. Revisiting an automatically closed session opens quick tools.
+Video, Motion and Sound report a project-level dirty flag.
+Vector reports each open document. Photo and Animation remain open until
+explicitly closed because a complete answer is unavailable over their current
+control surfaces. A failed read also keeps the editor open. Set
+`CUTROOM_IDLE_MINUTES` to override the local setting or use zero to keep sessions
+warm until explicitly closed. Save work before switching documents.
+Recovery of unsaved work depends on each editor's own journal support.
 
 In Pro mode, turn on **Live**, return to Studio and approve a new storyboard.
 A blank Video tab builds the selected preview through the bridge while the
@@ -92,7 +121,9 @@ are never replaced by the agent's open tool. Agent-facing editor services on
 warm tabs use scoped, task-lifetime local sockets. The shell keeps the control
 credential and launches the matching CLI bridge.
 
-The acceptance harness records independent GPU readbacks of the shell and
+The foreground acceptance harness uses disposable projects and profiles. It
+deliberately kills Video after adding an unsaved “Recovery proof” sequence,
+then restarts the editor. It records independent GPU readbacks of the shell and
 editor in a new folder under `out/embed-check`, plus actual window geometry,
 minimize, input, bridge and recovery results in `smoke.json`. For a separate geometry
 probe run `cargo run -p craft-host --example inspect -- 0`, replacing 0 with

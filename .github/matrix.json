@@ -1,0 +1,10 @@
+{
+  "include": [
+    { "target": "macos-aarch64", "runner": "macos-26", "triple": "aarch64-apple-darwin", "e2e": true },
+    { "target": "macos-x86_64", "runner": "macos-26-intel", "triple": "x86_64-apple-darwin", "e2e": false },
+    { "target": "windows-x86_64", "runner": "windows-latest", "triple": "x86_64-pc-windows-msvc", "e2e": false },
+    { "target": "windows-aarch64", "runner": "windows-11-arm", "triple": "aarch64-pc-windows-msvc", "e2e": false },
+    { "target": "linux-x86_64", "runner": "ubuntu-24.04", "triple": "x86_64-unknown-linux-gnu", "e2e": true },
+    { "target": "linux-aarch64", "runner": "ubuntu-24.04-arm", "triple": "aarch64-unknown-linux-gnu", "e2e": false }
+  ]
+}

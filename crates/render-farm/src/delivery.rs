@@ -258,11 +258,17 @@ pub fn thumbnails(
     fs::create_dir_all(&dir)?;
     (0..3)
         .map(|i| {
+            let choice = crate::CoverChoice::load(project, i);
+            let selected = choice
+                .as_ref()
+                .and_then(|c| plans.iter().position(|p| p == &c.plan));
+            let index = selected.unwrap_or(i % plans.len());
             crate::photo::cover(
                 project,
-                &plans[i % plans.len()],
-                &outputs[i % outputs.len()],
+                &plans[index],
+                &outputs[index],
                 i,
+                choice.as_ref().filter(|_| selected.is_some()),
                 queue,
             )
         })

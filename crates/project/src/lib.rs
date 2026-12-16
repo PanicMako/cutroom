@@ -1,5 +1,7 @@
 //! Shared project layout, metadata and branding.
+mod runtime;
 use anyhow::{Result, ensure};
+pub use runtime::{demo, ffmpeg, ffprobe, resources, worker_command};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,

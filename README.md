@@ -1,17 +1,110 @@
-# Cutroom spec pack for Codex
+# Cutroom
 
-1. Unzip into an empty folder and `git init`.
-2. Install: Rust stable, `just`, `actionlint`, and optionally `ffmpeg` (used for test fixtures only) and `act`.
-3. Log in to Codex, then run `codex features enable goals`.
-4. Open Codex in this folder, enable full-auto mode, and paste the line from `GOAL.txt`.
-5. Check progress any time with `/goal` and read `PROGRESS.md`.
+Cutroom is a local-first video studio built in Rust with egui and wgpu. Turn a shoot into several editable cuts, compare them and export movies, subtitles, covers and posting copy. Start with the built-in rule planner or connect your own ACP agent.
 
-Files:
-- `PROMPT.md`: what to build and when it's finished
-- `AGENTS.md`: hard rules (Codex reads this automatically)
-- `PLAN.md`: milestones M0 to M12, each with an acceptance check
-- `docs/`: architecture, product/UX, embedding, modules, agents (ACP), media brain, style library, CI, risks, references
-- `PROGRESS.md`: Codex's log
-- `templates/`: starter manifest, EditPlan schema and justfile
+![Video quick tools with a preview, scene inspector, captions and audio aligned on one timeline](docs/screenshots/video.png)
 
-"Cutroom" is a placeholder name. Change it in `branding.toml` once Codex creates it.
+The [storyboards](docs/screenshots/versions.png), Video timeline and [five themes](docs/screenshots/appearance.png) shown here come from the native app running the sample project with its scripted test agent.
+
+## Open the app
+
+Use the installer matching your processor. The standalone app runs without a source checkout, Rust or a separate FFmpeg installation. Build products stay out of Git. On a new checkout, follow [Build from source](#build-from-source). The Linux examples use the ARM64 files for version 0.1.0. Substitute your downloaded filename if it differs.
+
+| Platform | Install or update | Remove the app |
+|---|---|---|
+| Mac | Open the DMG and drag Cutroom into Applications. Choose **Replace** to update. On this Apple silicon build you can also open `dist/Cutroom.app` directly. The local build is ad hoc signed and has no Apple notarization. | Quit Cutroom and move the app to the Trash. |
+| Ubuntu 24.04 | Open the matching `.deb` in App Center or use `sudo apt install ./Cutroom-0.1.0-linux-aarch64.deb`. | Use App Center or `sudo apt remove cutroom`. |
+| Linux portable | Allow the `.AppImage` file to run as a program, then open it. Replace the file to update. | Delete that AppImage. |
+| Linux Flatpak | Open the `.flatpak` bundle in your software center, or run `flatpak install --user --bundle ./Cutroom-0.1.0-linux-aarch64.flatpak`. The Freedesktop 25.08 runtime is required. | Run `flatpak uninstall --user studio.cutroom.desktop`. |
+| Windows | Open the MSI for your processor. Keep the same architecture when replacing a build. | Use **Settings → Apps → Installed apps**. |
+
+Quit before replacing an existing copy. Keep your project folders and local profile to resume work after reinstalling. To remove an individual editor, use **+ → Editors → Manage** inside Cutroom.
+
+On Linux, choose one installer format. To replace a deb with a newer build of the same version, use `sudo apt install --reinstall ./Cutroom-0.1.0-linux-aarch64.deb`. For Flatpak use `flatpak install --user --bundle --reinstall ./Cutroom-0.1.0-linux-aarch64.flatpak`. If the portable copy cannot mount, run `APPIMAGE_EXTRACT_AND_RUN=1 ./Cutroom-0.1.0-linux-aarch64.AppImage`. Full editors need X11 or XWayland. Install a desktop file-picker portal on minimal Linux desktops. The deb and AppImage also support Zenity. For Hindi titles and captions install `fonts-noto-core`.
+
+The standalone build includes the sample footage, media tools, Video and Motion. **Your tools** offers Photo and Sound on first launch. Use **+** in the toolbar whenever you want to add Vector, Animation or another editor. In the offline build all six are available from the app itself. A fresh profile can finish the demo without an account or network connection.
+
+To get the timeline shown above, choose **Try demo**, follow **Brief → Plan versions → Approve and preview**, then switch to **Pro → Video**. Turn on the other four tools in **+ → Editors** to see the complete toolbar.
+
+## Make a first edit
+
+1. Choose **Speech** before importing, then **Drop** a folder of clips or choose **Try demo**. Include `script.md` and matching `.srt` or `.vtt` files if you have them. Open an existing `.cutroom` folder with **Open project**.
+2. **Brief** sets the audience, platform, length and style. Choose how to handle each missing shot. Use **−** and **+** to request one to ten versions. Five lets you compare all the story structures.
+3. **Versions** shows each proposed cut beside its scenes. Select a card, move a scene earlier or later and check the captions and titles. **Reset version** discards changes to just that cut. **Approve and preview** saves the edits and renders previews.
+4. **Review** two cuts in sync. Move the playhead and try “faster here”, or combine the opening, middle and ending of different cuts. Check the change in History and undo it if needed.
+5. **Export** creates full-size movies from the originals. **Show exports** opens an in-app player. Switch formats, jump to a chapter or **Copy post**. **Show folder** reveals the movies in `renders/final`.
+
+Use the **Save to** button on Drop or **Cmd/Ctrl + O → Change folder** to choose a location for new projects. Cutroom remembers the folder on this device. **Use default** restores the Cutroom folder in Movies or Videos, then Documents or your home folder if those locations are unavailable. Reconnect a missing drive before importing or choose another location. Existing edits stay in place. Some editor links are absolute, so keep a project in its original location while editing.
+
+**Simple** guides you through Studio. **Pro** puts all enabled tools in one rounded toolbar. Edit the timeline, titles, covers, sound, shapes and animations in place. **Apply changes** updates the selected version. Save a cover, artwork or scene with its own save button.
+
+Only **Full editor**, **Open in Video** and **Live** request a professional editor window. These sessions have their own native controls. Save there before changing documents. **Quick tools** returns to Cutroom while keeping the session available. A dot under the tool marks an open session. **Close session** releases it. The app also runs headless workers for indexing, agent tools and rendering. See the [editing guide](docs/RENDERING.md#quick-tools) and [window behavior](docs/EMBEDDING.md).
+
+Open **+ → Sessions** to see the full editors still running and resume or close one. Choose **After 10 sec** to release saved editors soon after switching away, **After 15 min** for the default delay or **Keep open** for frequent switching. Unsaved and unconfirmed sessions stay open. After automatic closure, the tab returns to quick tools.
+
+Open **Appearance** with the sliders button. Cutroom remembers your theme, color mode, Simple or Pro choice and agent panel visibility. The next launch starts in Studio with no full editors open. Use **Recent projects** on the start screen or click the project name above your edit to reopen one of the last six projects or show its folder. **Clear list** removes only the saved paths on this device.
+
+| Shortcut | Action |
+|---|---|
+| Cmd/Ctrl + 1 through 9 | Select Studio or an enabled tool in toolbar order |
+| Cmd/Ctrl + , | Choose Sky, Mint, Iris, Apricot or Graphite in Appearance |
+| Cmd/Ctrl + O | Open Projects and switch edits |
+| Cmd/Ctrl + Shift + L | Toggle light and dark mode |
+| Space | Play or pause the preview |
+| Cmd/Ctrl + Z, add Shift to redo | Undo or redo a change to the selected version |
+
+## Privacy and updates
+
+The default **Local editor** uses deterministic rules. **Speech** on Drop or in Appearance selects English, Hindi, Auto-detect or Subtitles only for new edits. Choose Hindi for Devanagari captions. For exact wording, put `take.srt` beside `take.mp4`. [Local recognition](docs/MEDIA_BRAIN.md#local-transcription) downloads a verified model the first time it needs one. Subtitles only works without a download.
+
+External [agents](docs/AGENTS_ACP.md) are opt-in and can share project text and transcripts with their providers. Sign in through the agent CLI. Use local style references you have permission to analyze. The [Style Library](docs/STYLE_LIBRARY.md) keeps derived measurements only.
+
+Open **+ → Editors → Manage** to disable, reinstall, update, remove or roll back an editor. Projects and settings survive removal. **+ → Updates** checks the trusted catalog on demand. An offline copy checks its bundled catalog. Distribution builds with a configured publisher can download a verified installer for this computer. You decide when to install it. See [Modules](docs/MODULES.md) and [Releases](docs/CI.md).
+
+For a fresh build from your own GitHub repository, choose **Actions → Release desktop → Run workflow**. Select a branch and a target. In the completed run's **Summary**, choose **Download Cutroom** for your computer. Extract the archive and use the installer above. The included **Read me.txt** identifies the exact source commit, even if two builds have the same version. All six editors are available offline. Repository artifact permissions control who can download the build. Manual builds leave the release feed unchanged. See [Build a branch](docs/CI.md#build-a-branch).
+
+## Build from source
+
+Use stable Rust with rustfmt and Clippy, Git, Python 3.11 or newer, just, a C/C++ toolchain, CMake, pkg-config, Clang, and FFmpeg 6.1 or newer with ffprobe and libx264. The [native setup action](.github/actions/prepare/action.yml) lists the platform libraries. The first build downloads locked dependencies and editor archives. Provision extra disk space for the six separate release builds.
+
+```sh
+just cli-tools
+just fixtures
+cargo build --release --workspace --locked
+target/release/cutroom-cli run --demo --agent rules --versions 1 --out out/example
+```
+
+To use every tool in a development checkout, also fetch and build the pinned desktops. `just desktop video motion` builds just the two defaults. Compiled editors go under `third_party/bin`. Upstream checkouts stay unchanged.
+
+```sh
+just sources
+just patch-check
+just desktop
+target/release/shell
+```
+
+For a standalone offline installer, run `just media-tools` and `just package-offline` after the six desktop builds. Add `--native` to exercise the first-run window and install the optional tools in a temporary profile. Local packaging compiles a disposable catalog's public key into this build. See [CI and packaging](docs/CI.md) for distribution builds.
+
+The packaged Mac CLI is `Cutroom.app/Contents/MacOS/cutroom-cli`. Use an output directory outside the source folder.
+
+```sh
+target/release/cutroom-cli run --in /path/to/shoot --out /path/to/edits --agent rules --versions 5 --full-pack
+```
+
+## Verify a checkout
+
+| Command | Coverage |
+|---|---|
+| `just build && just test` | Release workspace and test suite |
+| `just contracts` | Real headless operations for all six pinned editor CLIs |
+| `just e2e` | Five distinct cuts through the local scripted ACP agent, with media verification |
+| `just edit-check && just e2e-full` | Saved editor changes, review, undo and redo, templates and multi-format delivery |
+| `just ui-smoke && just workspace-check` | GPU screenshots, timing, Studio flow, six interactive workspaces and draft protection |
+| `just embed-check` | Real desktop windows, input and recovery after intentionally killing a temporary Video process |
+| `just module-e2e` | Signed local downloads, lifecycle, rollback and playback with only the defaults |
+| [Installed package check](docs/CI.md#standalone-builds) | All six editors, offline reinstall and a five-cut export from a standalone build |
+| `actionlint && just ci-local` | Host CI and the simulated release feed |
+| `just watch-check` | Real pinned Video build and isolated update rehearsal |
+| `just e2e-real-agent` | Explicit external ACP session, which may incur provider charges |
+
+The checks requiring all editors use the complete development setup above. See [Progress](PROGRESS.md) for measured results, platform coverage and known gaps. [Architecture](docs/ARCHITECTURE.md) maps the crates. [Branding](branding.toml) controls the display name, colors and icon. The app credits its editor dependencies in About and retains their licenses and attribution in each bundle.

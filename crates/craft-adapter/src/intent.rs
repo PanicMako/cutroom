@@ -31,6 +31,30 @@ pub enum Transform {
 
 #[derive(Clone, Copy, Debug)]
 pub enum Intent<'a> {
+    Canvas {
+        width: u32,
+        height: u32,
+    },
+    Shape {
+        oval: bool,
+        bounds: [f64; 4],
+        radius: f64,
+        fill: &'a str,
+    },
+    Artwork(&'a Path),
+    ArtworkPng(&'a Path),
+    AnimationKey(u32),
+    GoToFrame(u32),
+    SelectAll,
+    Translate(f64, f64),
+    Tween {
+        smooth: bool,
+    },
+    DrawFrame {
+        frame: u32,
+        path: &'a Path,
+    },
+    DrawFrames(&'a Path),
     Commands,
     New(&'a str),
     Open(&'a Path),
@@ -178,6 +202,9 @@ pub enum Intent<'a> {
     },
     Autosave,
     UiInspect,
+    /// The disposable desktop probe may accept Photo's software-only startup
+    /// notice. No generic dialog confirmation is exposed to the shell.
+    KeepSoftwareGraphics(&'a Value),
     Elements(&'a str),
     Click(&'a str),
     Key(&'a str),
@@ -203,6 +230,63 @@ impl Intent<'_> {
     pub(crate) fn encode(self, app: App) -> Result<(&'static str, Value)> {
         use Intent::*;
         let op = match self {
+            Canvas { width, height } => (
+                "project.new",
+                if app == App::Animation {
+                    json!({"width":width, "height":height, "fps":24})
+                } else {
+                    json!({"width":width, "height":height})
+                },
+            ),
+            Shape {
+                oval,
+                bounds: [x, y, w, h],
+                radius,
+                fill,
+            } => {
+                ensure!(
+                    [x, y, w, h, radius].iter().all(|v| v.is_finite())
+                        && w > 0.
+                        && h > 0.
+                        && radius >= 0.,
+                    "Choose valid artwork bounds."
+                );
+                let (name, mut shape) = if app == App::Animation {
+                    (
+                        if oval {
+                            "artwork.ellipse"
+                        } else {
+                            "artwork.rectangle"
+                        },
+                        json!({"x":x,"y":y,"w":w,"h":h,"fill":fill,"stroke":null,"object":true}),
+                    )
+                } else {
+                    (
+                        "artwork.draw",
+                        json!({"shape":if oval {"ellipse"} else {"rectangle"},
+                        "x":x,"y":y,"width":w,"height":h,"fill":fill,"strokeWidth":0}),
+                    )
+                };
+                if !oval {
+                    shape["radius"] = json!(radius);
+                }
+                (name, shape)
+            }
+            Artwork(path) => ("artwork.export", json!({"path":path,"format":"svg"})),
+            ArtworkPng(path) => ("artwork.export", json!({"path":path,"format":"png"})),
+            AnimationKey(frame) => ("animation.key", json!({"frame":frame})),
+            GoToFrame(frame) => ("animation.goto", json!({"frame":frame})),
+            SelectAll => ("artwork.select_all", json!({})),
+            Translate(x, y) => ("artwork.translate", json!({"dx":x,"dy":y})),
+            Tween { smooth } => (
+                "animation.tween",
+                json!({"frame":0,"easing":if smooth {"QuadInOut"}else{"Linear"}}),
+            ),
+            DrawFrame { frame, path } => (
+                "animation.frame",
+                json!({"path":path,"frame":frame,"background":false}),
+            ),
+            DrawFrames(dir) => ("animation.frames", json!({"dir":dir,"background":true})),
             Commands => ("module.commands", json!({})),
             New(name) => (
                 "project.new",
@@ -388,6 +472,26 @@ impl Intent<'_> {
             ),
             Autosave => ("project.autosave", json!({})),
             UiInspect => ("ui.inspect", json!({})),
+            KeepSoftwareGraphics(state) => {
+                let dialog = &state["dialogs"][0];
+                let id = dialog["id"].as_str().unwrap_or_default();
+                ensure!(
+                    app == App::Photo
+                        && state["gpuFallbackNotice"]
+                            == "No compatible hardware graphics adapter; using software graphics."
+                        && state["perf"]["renderPath"]["current"]["kind"] == "softwareAdapter"
+                        && state["dialog"].is_null()
+                        && state["document"]["dirty"] != true
+                        && id.bytes().all(|b| b.is_ascii_digit())
+                        && id.parse::<u64>().is_ok()
+                        && state["dialogs"]
+                            == json!([{
+                                "id": id, "key": null, "parent": null, "fields": {"choice":"proceed"}
+                            }]),
+                    "Photo needs your attention. Review the open dialog and retry."
+                );
+                ("ui.keep_software_graphics", json!({"dialog":id}))
+            }
             Elements(prefix) => ("ui.elements", json!({"prefix":prefix})),
             Click(id) => ("ui.click", json!({"id":id})),
             Key(key) => ("ui.key", json!({"key":key})),

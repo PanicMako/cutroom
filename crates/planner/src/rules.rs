@@ -125,7 +125,9 @@ pub fn script_from_footage(library: &Library) -> Vec<Line> {
     for media in takes {
         let mut start = 0;
         for (i, word) in media.words.iter().enumerate() {
-            if !word.text.ends_with(['.', '?', '!'])
+            if !word
+                .text
+                .ends_with(['.', '?', '!', '।', '॥', '؟', '。', '？', '！'])
                 && i - start < 11
                 && media
                     .words
@@ -210,7 +212,7 @@ fn storyboard<'a>(
         .map(|(i, l)| {
             let role = if lines.len() > 1 && i + 1 == lines.len() {
                 Cta
-            } else if l.text.ends_with('?') {
+            } else if l.text.ends_with(['?', '؟', '？']) {
                 Problem
             } else if i == 0 {
                 Setup
@@ -671,13 +673,15 @@ impl<'a> Director<'a> {
                 m.text()
                     .split_once(',')
                     .map_or(m.text(), |(_, tail)| tail.trim().trim_end_matches('.'))
+            } else if self.library.lines.is_empty() {
+                crate::text::spoken_title(m.text())
             } else {
                 introduced.unwrap_or(m.text())
             };
             if !text.trim().is_empty() {
                 b.motion_graphics.push(Graphic {
                     kind,
-                    text: text.chars().take(200).collect(),
+                    text: bounded_text(text, 200).to_owned(),
                     at_s: 0.,
                     duration_s: if missing { duration } else { duration.min(1.5) },
                 });

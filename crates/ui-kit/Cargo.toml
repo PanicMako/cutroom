@@ -8,3 +8,7 @@ publish.workspace = true
 egui = "=0.37.0"
 project.workspace = true
 serde.workspace = true
+
+[build-dependencies]
+resvg = { version = "0.48.1", default-features = false }
+toml.workspace = true

@@ -100,14 +100,23 @@ pub fn capabilities(server: &str) -> Vec<Value> {
             ),
         ],
         persona if app(persona).is_some() => {
-            let mut tools = vec![
+            let open = if matches!(persona, "vector" | "animation") {
+                simple(
+                    &format!("{persona}.open"),
+                    "Open the latest artwork or scene saved in this project.",
+                    true,
+                )
+            } else {
                 tool(
                     &format!("{persona}.open"),
                     "Open this project's editable version.",
                     json!({"id":id,"index":{"type":"integer","minimum":1,"maximum":100}}),
                     &["id"],
                     true,
-                ),
+                )
+            };
+            let mut tools = vec![
+                open,
                 simple(
                     &format!("{persona}.inspect"),
                     "Inspect the active project through the editor's public MCP.",
