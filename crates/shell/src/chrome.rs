@@ -341,7 +341,14 @@ impl Studio {
                 .id_salt("proposed action")
                 .max_height(76.)
                 .show(ui, |ui| {
-                    ui.add(egui::Label::new(label(reason, 13., t.text)).wrap());
+                    // Keep the time range and its unit on the same line in
+                    // the standard dock. The underlying proposal is unchanged.
+                    let text = if reason.starts_with("Update V") {
+                        reason.replacen("? ", "?\n", 1)
+                    } else {
+                        reason
+                    };
+                    ui.add(egui::Label::new(label(text, 13., t.text)).wrap());
                 });
             ui.horizontal(|ui| {
                 for (text, val) in [("Allow once", true), ("Decline", false)] {

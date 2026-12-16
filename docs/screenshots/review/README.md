@@ -6,12 +6,13 @@ Start with [first launch](pairs/first-first-run.webp), [both docks open](pairs/s
 [footage](pairs/studio-footage.webp), [the storyboard](pairs/studio-versions.webp),
 [review](pairs/studio-review.webp), [the Video timeline](pairs/tools-quick-video.webp),
 [Live editing](pairs/session-host.webp) and [delivery](pairs/studio-export.webp).
-The [agent setup comparisons](acp/INDEX.md) cover installed adapters and the clean first-run experience.
+The [agent comparisons](acp/INDEX.md) cover installed adapters, clean installations and a complete chat edit with each adapter using local responses.
 
 ## What changed during review
 
 | Comparison | Finding and correction |
 |---|---|
+| [Claude approval](acp/pairs/claude-chat-approval.webp) and [Codex result](acp/pairs/codex-chat-edited.webp) | A long adapter warning pushed the request out of view, and a time unit wrapped onto its own line. Show a concise warning in the conversation, keep it out of follow-up prompts and put timing on the next line of the approval. |
 | [Agent picker at 980 pt](acp/pairs/connections-registry-compact.webp) | The registry scrollbar touched Install and the dialog moved as results changed. Reserved a gutter and a stable number of whole rows. Display the runtime alongside each package and keep login instructions with the relevant provider. |
 | Unified switcher and the Video toolbar | Separate tinted pills competed with the document. Grouped the tools and add control in one well. One solid segment marks the workspace. A highlighted tab and an underline indicate the current version. Short names stay visible even at 980 pt. |
 | Publisher panels and the Photo inspector | Repeated rounded containers added a second edge around panels. Aligned dock tabs, content and resize handles. Moved spacing inside each pane and used a single divider. Dock width follows the workspace and the accent marks the active tab. |

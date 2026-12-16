@@ -37,6 +37,30 @@ enum Entry {
     Reply(String),
     Tool(String, Option<bool>),
 }
+
+/// Some adapters send startup diagnostics as ordinary assistant chunks.
+/// Recognize only the complete notice, so no subsequent answer or other
+/// warning disappears. Reassemble split packets before matching.
+fn message_parts(message: &str) -> (Option<&'static str>, &str) {
+    let text = message.trim_start();
+    let (line, answer) = text.split_once('\n').unwrap_or((text, ""));
+    let line = line.trim_end();
+    let notice = if line.starts_with("Warning: Model metadata for ")
+        && line.contains("not found. Defaulting to fallback metadata")
+        && line.ends_with("cause issues.")
+    {
+        "Codex couldn’t load the model details. Check the selected model if results look wrong."
+    } else if line.starts_with("> **Warning:** Auto mode can't check actions in this session.")
+        && line.contains("Actions that need the check now ask for your approval.")
+        && line.ends_with("#feature-pass-through")
+    {
+        "Claude can’t check actions automatically on this connection. Review each approval request."
+    } else {
+        return (None, message);
+    };
+    (Some(notice), answer.trim_start())
+}
+
 impl Conversation {
     /// egui's consume_key also matches Shift and Alt. Consume only an
     /// unmodified press, leaving multiline input and IME commits to TextEdit.
@@ -80,7 +104,10 @@ impl Conversation {
             .iter()
             .filter_map(|e| match e {
                 Entry::Question(s) => Some(("user".into(), s.clone())),
-                Entry::Reply(s) => Some(("assistant".into(), s.clone())),
+                Entry::Reply(s) => {
+                    let (_, answer) = message_parts(s);
+                    (!answer.is_empty()).then(|| ("assistant".into(), answer.to_owned()))
+                }
                 Entry::Status(_) | Entry::TaskReply(_) | Entry::Tool(..) => None,
             })
             .collect()
@@ -140,6 +167,16 @@ impl Conversation {
             self.push(Entry::Tool(name.into(), status));
         }
     }
+    #[cfg(feature = "gpu-tests")]
+    pub fn tool_states(&self) -> Vec<(&str, Option<bool>)> {
+        self.entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Tool(name, status) => Some((name.as_str(), *status)),
+                _ => None,
+            })
+            .collect()
+    }
     fn log(&self, ui: &mut Ui, t: Palette, busy: bool) {
         for (i, item) in self.entries.iter().enumerate() {
             match item {
@@ -173,10 +210,23 @@ impl Conversation {
                     );
                 }
                 Entry::Reply(s) | Entry::TaskReply(s) => {
+                    let (notice, answer) = message_parts(s);
+                    if let Some(text) = notice {
+                        ui.horizontal_top(|ui| {
+                            let (r, _) =
+                                ui.allocate_exact_size(vec2(18., 18.), egui::Sense::hover());
+                            icon(ui.painter(), r.center(), 14., Icon::Alert, t.warning);
+                            ui.add(egui::Label::new(label(text, 12., t.muted)).wrap());
+                        });
+                        ui.add_space(4.);
+                    }
+                    if answer.trim().is_empty() {
+                        continue;
+                    }
                     ui.add_space(4.);
                     ui.label(heading("Agent", 12., t.muted));
                     ui.add(
-                        egui::Label::new(label(s.trim(), 13., t.text))
+                        egui::Label::new(label(answer.trim(), 13., t.text))
                             .wrap()
                             .selectable(true),
                     );
@@ -701,6 +751,30 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn provider_notices_stay_visible_but_out_of_followup_requests() {
+        let codex = "Warning: Model metadata for `example` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.";
+        let claude = "> **Warning:** Auto mode can't check actions in this session. Actions that need the check now ask for your approval. https://example.org/#feature-pass-through";
+        for (warning, provider) in [(codex, "Codex"), (claude, "Claude")] {
+            let mut chat = Conversation::default();
+            chat.stream(&warning[..12], true);
+            chat.stream(&warning[12..], true);
+            assert!(chat.history().is_empty());
+            assert!(message_parts(warning).0.unwrap().starts_with(provider));
+            chat.stream("\n\nI saved the title.", true);
+            assert_eq!(
+                chat.history(),
+                vec![("assistant".into(), "I saved the title.".into())]
+            );
+        }
+        for ordinary in [
+            "Warning: New timing changes the cut.",
+            " > **Warning:** Check the final mix.",
+            "Normal reply",
+        ] {
+            assert_eq!(message_parts(ordinary), (None, ordinary));
+        }
+    }
     #[test]
     fn only_an_unmodified_press_submits_and_never_during_composition() {
         use egui::{Event, ImeEvent, Modifiers};

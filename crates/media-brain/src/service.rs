@@ -141,12 +141,89 @@ pub fn serve(db: &Index, mut reader: impl BufRead, mut writer: impl Write) -> Re
         }
     }
 }
+/// Keep the returned directory alive until both ends of the session close.
+/// Darwin emulates namespaces by prepending a shared directory to the name.
+/// Use a private directory there, even when TMPDIR is longer than sun_path.
+pub fn private_address(name: String) -> Result<(String, Option<tempfile::TempDir>)> {
+    ensure!(
+        (1..=64).contains(&name.len())
+            && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'),
+        "Choose a short session identifier."
+    );
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::Builder::new()
+            .prefix("cr-")
+            .rand_bytes(16)
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp")?;
+        let address = dir.path().join(name);
+        Ok((address.to_string_lossy().into_owned(), Some(dir)))
+    }
+    #[cfg(not(target_os = "macos"))]
+    Ok((name, None))
+}
+
+#[test]
+fn session_ids_cannot_escape_the_socket_directory() {
+    for invalid in [
+        "",
+        "..",
+        "/tmp/other",
+        "../other",
+        "nested/name",
+        r"a\b",
+        &"x".repeat(65),
+    ] {
+        assert!(private_address(invalid.into()).is_err());
+    }
+}
+
 pub fn socket_name(name: &str) -> Result<Name<'_>> {
-    if GenericNamespaced::is_supported() {
+    if GenericNamespaced::is_supported() && !(cfg!(unix) && Path::new(name).is_absolute()) {
         Ok(name.to_ns_name::<GenericNamespaced>()?)
     } else {
         Ok(name.to_fs_name::<GenericFilePath>()?)
     }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn absolute_socket_uses_the_private_directory_without_another_prefix() -> Result<()> {
+    use std::os::unix::fs::FileTypeExt;
+    let dir = tempfile::tempdir_in("/tmp")?;
+    let file = dir
+        .path()
+        .join("s".repeat(95 - dir.path().as_os_str().len()));
+    let name = file.to_str().unwrap();
+    let listener = ListenerOptions::new()
+        .name(socket_name(name)?)
+        .create_sync()?;
+    assert!(file.symlink_metadata()?.file_type().is_socket());
+    let _client = interprocess::local_socket::Stream::connect(socket_name(name)?)?;
+    let _connection = listener.accept()?;
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn session_sockets_are_owner_only_and_removed_on_close() -> Result<()> {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    let (address, dir) = private_address(format!("brain-{}", "0".repeat(36)))?;
+    let dir = dir.unwrap();
+    let parent = dir.path().to_owned();
+    assert_eq!(parent.metadata()?.permissions().mode() & 0o777, 0o700);
+    let file = Path::new(&address);
+    assert_eq!(file.parent(), Some(dir.path()));
+    let listener = ListenerOptions::new()
+        .name(socket_name(&address)?)
+        .create_sync()?;
+    assert!(file.symlink_metadata()?.file_type().is_socket());
+    drop(listener);
+    drop(dir);
+    assert!(!file.exists() && !parent.exists());
+    Ok(())
 }
 pub fn listen(project: &Path, address: &str) -> Result<()> {
     let listener = ListenerOptions::new()

@@ -12,9 +12,12 @@ use std::sync::{
 
 /// The regular test suite uses mock-agent. This opt-in protocol check uses
 /// real adapter executables, with a disposable home and no provider account.
-pub fn transport(registry: bool) -> Result<()> {
+pub fn transport(registry: bool, native: bool) -> Result<()> {
     use anyhow::Context;
     use std::{env, process::Command};
+    if native {
+        ui::build_shell()?;
+    }
     let scratch = tempfile::tempdir()?;
     let registry = registry
         .then(|| acp_client::Registry::load(scratch.path()))
@@ -47,6 +50,7 @@ pub fn transport(registry: bool) -> Result<()> {
                 .arg(env::current_exe()?)
                 .arg(id)
                 .arg(adapter.command)
+                .args(native.then_some("--native"))
                 .status()?
                 .success(),
             "The {id} adapter failed the local tool exercise."
@@ -326,6 +330,18 @@ pub fn check(real: bool, requested: Option<&str>) -> Result<()> {
         duration_s: 0.5,
     });
     expected.validate(&library)?;
+    if std::env::var_os("CUTROOM_NATIVE_TRANSPORT").is_some() {
+        ensure!(
+            real && matches!(
+                agent.id.as_str(),
+                "codex-local-fixture" | "claude-local-fixture"
+            ),
+            "Native transport checks only accept an isolated test adapter."
+        );
+        planner::Inputs::capture(&project, &library)?.save(&project)?;
+        native_edit(&out, &project, &agent)?;
+        return verify_revision(&project, &expected);
+    }
     let questions = Arc::new(AtomicUsize::new(0));
     let count = questions.clone();
     let calls = Arc::new(Mutex::new(vec![]));
@@ -381,8 +397,20 @@ pub fn check(real: bool, requested: Option<&str>) -> Result<()> {
         chunks > 0 && completed.calls >= 5 && questions.load(Ordering::SeqCst) == 1,
         "Missing response or unexpected approvals."
     );
+    verify_revision(&project, &expected)?;
+    println!(
+        "{} · {} ACP calls · {} message chunks · one approval · exact 4.00–4.50 s lower third · all other decisions identical · {}",
+        agent.name,
+        completed.calls,
+        chunks,
+        out.display()
+    );
+    Ok(())
+}
+
+fn verify_revision(project: &project::Project, expected: &planner::EditPlan) -> Result<()> {
     ensure!(
-        read_plan(&project.root, "v1")? == expected,
+        read_plan(&project.root, "v1")? == *expected,
         "Unrelated edits or missing graphic."
     );
     let history = project.history()?;
@@ -392,15 +420,116 @@ pub fn check(real: bool, requested: Option<&str>) -> Result<()> {
             && row["action"] == "write_plan"
             && row["detail"]["planning"]["validated"] == true
             && row["detail"]["planning"]["source"] == "direct"
-            && row["detail"]["planning"]["notation"] == "revision",
-        "The chat edit did not use validated direct revision history."
+            && row["detail"]["planning"]["notation"] == "revision"
+            && history
+                .iter()
+                .filter(|r| r["actor"] == "agent" && r["action"] == "write_plan")
+                .count()
+                == 1,
+        "Expected exactly one validated direct revision in chat history."
     );
-    println!(
-        "{} · {} ACP calls · {} message chunks · one approval · exact 4.00–4.50 s lower third · all other decisions identical · {}",
-        agent.name,
-        completed.calls,
-        chunks,
-        out.display()
+    Ok(())
+}
+
+fn native_edit(out: &std::path::Path, project: &project::Project, agent: &Agent) -> Result<()> {
+    use anyhow::Context;
+    use std::{fs, process::Command};
+    let dir = out.canonicalize()?;
+    let modules = tempfile::tempdir_in(&dir)?;
+    ui::default_bundle(modules.path(), true)?;
+    let profile = tempfile::tempdir_in(&dir)?;
+    let agents = profile.path().join("agents");
+    fs::create_dir(&agents)?;
+    project::save_json(&agents.join("custom.json"), &[agent])?;
+    println!("Native {} chat in {}", agent.id, dir.display());
+    ui::run(
+        Command::new(ui::executable("shell"))
+            .env("CUTROOM_NATIVE_TEST", "1")
+            .env("CUTROOM_DATA_DIR", profile.path())
+            .env("CUTROOM_MODULE_DIR", modules.path())
+            .args(ui::review_args())
+            .arg("--on-demand")
+            .arg("--default-check")
+            .arg(&dir)
+            .arg(&project.root),
+        90,
+    )?;
+    let data: serde_json::Value = serde_json::from_slice(&fs::read(dir.join("smoke.json"))?)?;
+    ensure!(
+        data["error"].is_null(),
+        "Chat check failed: {}",
+        data["error"]
+    );
+    let shots = &data["shots"];
+    for (name, words) in [
+        ("chat-provider", &[agent.name.as_str(), "Select"][..]),
+        ("chat-draft", &["Add Deep focus at 0:04 for 0.5 s", "Send"]),
+        (
+            "chat-approval",
+            &["Review change", "Allow once", "Decline", "Stop"],
+        ),
+        (
+            "chat-edited",
+            &[
+                "Save the storyboard",
+                "Read the storyboard",
+                "Saved the lower third.",
+                "Clear chat",
+            ],
+        ),
+    ] {
+        let shot = &shots[name];
+        ensure!(
+            shot["native"] == true
+                && shot["light"] == ui::light_review()
+                && shot["agent_selection"] == agent.id
+                && shot["agent_confirmed"] == (name != "chat-provider"),
+            "Unexpected window, provider or consent at {name}."
+        );
+        let image = image::open(dir.join(format!("{name}.png")))?.to_rgb8();
+        for word in words {
+            ensure!(
+                ui::has_label(shot, &image, word),
+                "Missing {word} at {name}."
+            );
+        }
+        ensure!(
+            shot["labels"]
+                .as_array()
+                .context("Missing chat labels.")?
+                .iter()
+                .all(|item| {
+                    let line = item["text"].as_str().unwrap_or("");
+                    !line.contains("127.0.0.1:")
+                        && !line.contains("Defaulting to fallback metadata")
+                }),
+            "A provider diagnostic was displayed as the answer."
+        );
+    }
+    let approval = shots["chat-approval"]["chat_approval"]
+        .as_str()
+        .context("Missing approval.")?;
+    ensure!(
+        approval.contains("Update V1")
+            && approval.contains("Deep focus")
+            && approval.contains("4.00–4.50 s")
+            && shots["chat-edited"]["chat_approval"].is_null()
+            && shots["chat-edited"]["chat_active"] == true
+            && shots["chat-edited"]["task"].is_null(),
+        "The proposed edit or completion state was incorrect."
+    );
+    let expected = serde_json::json!([
+        ["summary", true],
+        ["get_brief", true],
+        ["get_plan", true],
+        ["validate_plan", true],
+        ["write_plan", true],
+        ["get_plan", true]
+    ]);
+    ensure!(
+        shots["chat-approval"]["chat_tools"][4] == serde_json::json!(["write_plan", null])
+            && shots["chat-edited"]["chat_tools"] == expected,
+        "Expected one pending save, then six successful tools."
     );
     Ok(())
 }

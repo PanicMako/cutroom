@@ -39,8 +39,10 @@ Build with `cargo build -p media-brain --bins`. Run
 `target/debug/cutroom-brain --project out/review.cutroom --in fixtures/launch-demo`
 to index a folder and receive one JSON progress event per file. Supplying `--socket`
 keeps a daemon available after the scan, or opens an existing index without scanning.
-Use a socket path in a private, short-lived directory on macOS and a per-session
-namespaced address where supported. The same read-only MCP requests are handled over
+Use an absolute socket path in a private, short-lived directory on macOS and a per-session
+namespaced address on Linux and Windows. The Mac app creates a separate owner-only
+directory under `/tmp` for each indexer and agent relay. This keeps paths short even
+if the user's temporary directory is deeply nested. The same read-only MCP requests are handled over
 stdio by `target/debug/cutroom-index --project out/review.cutroom`.
 The database is switched to the new set of files in a transaction. Unfinished scans
 retain complete file analyses in the cache. A changed SRT or model invalidates the

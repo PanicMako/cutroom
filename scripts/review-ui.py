@@ -17,13 +17,15 @@ REVIEW = ROOT / "docs/screenshots/review"
 SOURCES = REVIEW / "references"
 SUITES = {"studio": "ui-smoke", "tools": "workspace-check",
           "session": "embed-check", "editors": "single-window-check", "store": "store-check",
-          "connections": "acp-check", "setup": "acp-install-check"}
+          "connections": "acp-check", "setup": "acp-install-check", "chat": "chat-check"}
+CHATS = {"codex": "Codex chat and approval", "claude": "Claude Code chat and approval"}
 AGENTS = {"connections": "Installed providers and the ACP Registry",
-          "setup": "Fresh installations with no global provider CLI"}
+          "setup": "Fresh installations with no global provider CLI", **CHATS}
 LABELS = {"first": "First launch", "reopen": "Reopen", "studio": "Studio and application controls",
           "tools": "Quick tools", "session": "Session, recovery and document safety",
           "editors": "Full editor panes", "store": "Signed editor updates and recovery"}
 REQUIRED = {
+    **{provider: "chat-provider chat-draft chat-approval chat-edited" for provider in CHATS},
     "connections": """codex-connection claude-connection agent-registry registry-search
                       registry-empty registry-hidden registry-compact""",
     "setup": """first-agent agent-registry codex-package codex-installed codex-connection
@@ -62,29 +64,37 @@ def require(test, reason):
 
 
 def run(suite, light):
-    task = SUITES[suite]
-    directory = OUT / task
+    task = "acp-transport-check" if suite == "chat" else SUITES[suite]
+    directory = OUT / SUITES[suite]
     before = set(directory.glob("run-*"))
     env = dict(os.environ, CUTROOM_NATIVE_TEST="1")
     env.pop("CUTROOM_REVIEW_LIGHT", None)
     if light:
         env["CUTROOM_REVIEW_LIGHT"] = "1"
     print(f"Running {task} in {'light' if light else 'dark'} mode", flush=True)
-    options = ["--native", "--registry"] if suite == "connections" else []
+    options = {"connections": ["--native", "--registry"], "chat": ["--native"]}.get(suite, [])
     subprocess.run(["cargo", "xtask", task, *options], cwd=ROOT, env=env, check=True)
     after = set(directory.glob("run-*")) - before
+    if suite == "chat":
+        require(len(after) == len(CHATS), "Expected one new chat per adapter")
+        result = {}
+        for folder in after:
+            agent = json.loads((folder / "smoke.json").read_text())["agent"]
+            result[agent.removesuffix("-local-fixture")] = folder.name
+        require(result.keys() == CHATS.keys(), "Missing a native adapter chat")
+        return result
     require(len(after) == 1, f"{task} expected one fresh capture directory")
-    return after.pop().name
+    return {suite: after.pop().name}
 
 
 def collect(path, agents):
     runs = {}
     for mode in ["dark", "light"]:
         for suite in SUITES:
-            if (suite in AGENTS) != agents:
+            if (suite in AGENTS or suite == "chat") != agents:
                 continue
-            name = run(suite, mode == "light")
-            runs.setdefault(suite, {})[mode] = name
+            for group, name in run(suite, mode == "light").items():
+                runs.setdefault(group, {})[mode] = name
             path.write_text(json.dumps(runs, indent=2) + "\n")
     return runs
 
@@ -105,6 +115,16 @@ def load(folder, suite):
         require(all(str(Path.home()) not in item["text"] for item in shot["labels"]),
                 f"Home path in {name}")
         require((folder / f"{name}.png").is_file(), f"No PNG for {name}")
+    if suite in CHATS:
+        require(report["agent"] == f"{suite}-local-fixture", "Expected an isolated ACP fixture")
+        for name, shot in shots.items():
+            require(shot["agent_selection"] == report["agent"], f"Wrong provider at {name}")
+            require(shot["agent_confirmed"] == (name != "chat-provider"), f"Unexpected consent at {name}")
+        require(shots["chat-provider"]["modal"] == "Agents", "Missing provider choice")
+        require("4.00–4.50 s" in shots["chat-approval"]["chat_approval"], "Missing timing")
+        tools = ["summary", "get_brief", "get_plan", "validate_plan", "write_plan", "get_plan"]
+        require(shots["chat-edited"]["chat_tools"] == [[name, True] for name in tools], "Incomplete chat edit")
+        return shots
     if suite in AGENTS:
         selected = {name: shots[name] for name in REQUIRED[suite].split()}
         for name, shot in selected.items():
@@ -239,17 +259,22 @@ def build(runs, agents=False):
              "stay in the local run directories. [Source notes](../../DESIGN.md) document the "
              "reference excerpts and [review notes](README.md) describe the changes.", ""]
     if agents:
-        notes = ["# Agent setup in both color modes", "",
+        notes = ["# Agent setup and chat in both color modes", "",
                  "Each pair shows the real picker with the panel and typography "
                  "[references](../../../DESIGN.md). The first group checks the installed adapters. "
                  "The second uses a new profile and installs both providers from the registry. "
-                 "No prompt was sent or provider confirmed. [Back to review notes](../README.md).", ""]
+                 "Neither setup check confirms a provider or sends a prompt.", "",
+                 "The chat checks select each real adapter in an isolated profile. Local responses "
+                 "request a 4.00–4.50 s title on the sample cut. Each session checks the proposed "
+                 "change, clicks **Allow once** and verifies all six tool results and the saved storyboard. "
+                 "No live model participated. [Back to review notes](../README.md).", ""]
     manifest = {}
     dialogs = {False: set(), True: set()}
     for suite, heading in (AGENTS if agents else LABELS).items():
         parent = "studio" if suite in ("first", "reopen") else suite
         sub = {"first": "defaults", "reopen": "defaults/reopen"}.get(suite, "")
-        dirs = [OUT / SUITES[parent] / runs[parent][key] / sub for key in ("dark", "light")]
+        source = SUITES["chat" if parent in CHATS else parent]
+        dirs = [OUT / source / runs[parent][key] / sub for key in ("dark", "light")]
         reports = [load(path, suite) for path in dirs]
         require(reports[0].keys() == reports[1].keys(), f"Different screen lists in {suite}")
         notes += [f"## {heading}", "", "| Screen | Reference | Native tool |", "|---|---|---|"]

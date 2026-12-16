@@ -24,7 +24,7 @@ pub struct Brain {
     child: Option<Child>,
     pub address: String,
     pub speech: Speech,
-    _socket: tempfile::TempDir,
+    _socket: Option<tempfile::TempDir>,
 }
 impl Drop for Brain {
     fn drop(&mut self) {
@@ -365,12 +365,8 @@ fn selected_files_keep_local_subtitles_and_skip_reference_assets() -> Result<()>
 
 fn daemon(p: &Project, bus: &Bus, stop: &acp_client::Stop) -> Result<Brain> {
     let speech = Speech::load(p)?;
-    let socket = tempfile::tempdir()?;
-    let address = if cfg!(target_os = "macos") {
-        socket.path().join("brain").to_string_lossy().into_owned()
-    } else {
-        format!("brain-{}", uuid::Uuid::new_v4())
-    };
+    let (address, socket) =
+        media_brain::service::private_address(format!("brain-{}", uuid::Uuid::new_v4()))?;
     let mut cmd = project::worker_command(mcp_hub::sibling("cutroom-brain")?);
     cmd.arg("--project")
         .arg(&p.root)

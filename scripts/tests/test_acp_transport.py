@@ -2,10 +2,19 @@
 import json
 import unittest
 
-from check_acp_transport import STEPS, reply, tool_args, validation_result
+from check_acp_transport import NATIVE_REQUEST, STEPS, has_user_message, reply, tool_args, validation_result
 
 
 class AdapterResponses(unittest.TestCase):
+    def test_native_composer_text_must_arrive_in_the_users_message(self):
+        for provider, key, kind in [("codex", "input", "input_text"), ("claude", "messages", "text")]:
+            text = {"type": kind, "text": f"Question\n{NATIVE_REQUEST}"}
+            call = {key: [{"role": "assistant", "content": [text]},
+                          {"role": "user", "content": [{"type": "tool_result", "text": NATIVE_REQUEST}]}]}
+            self.assertFalse(has_user_message(call, provider, NATIVE_REQUEST))
+            call[key].append({"role": "user", "content": [text]})
+            self.assertTrue(has_user_message(call, provider, NATIVE_REQUEST))
+
     def test_only_scoped_tools_advance_the_fixture(self):
         model = {"model": "test", "input": [{}], "messages": [{}]}
         for provider in ("codex", "claude"):

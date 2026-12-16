@@ -479,6 +479,24 @@ impl Smoke {
     pub fn defaults(dir: PathBuf, reopen: bool) -> Self {
         use Step::*;
         let mut test = Self::new(dir);
+        #[cfg(feature = "gpu-tests")]
+        if reopen && std::env::var_os("CUTROOM_NATIVE_TRANSPORT").is_some() {
+            test.actions = VecDeque::from([
+                Click("Menu"),
+                Click("Help"),
+                Click("Choose an agent…"),
+                Capture("chat-provider"),
+                Click("Select"),
+                Click("Ask about this cut…"),
+                Type("Add Deep focus at 0:04 for 0.5 s"),
+                Capture("chat-draft"),
+                Click("Send"),
+                Capture("chat-approval"),
+                Click("Allow once"),
+                Capture("chat-edited"),
+            ]);
+            return test;
+        }
         test.actions = if reopen {
             VecDeque::from([
                 Capture("reopen"),
@@ -1464,6 +1482,34 @@ impl Smoke {
                 }
             }
             Step::Click(name) => {
+                // This diagnostic must never select a real account or accept
+                // a proposal outside xtask's freshly imported demo project.
+                #[cfg(feature = "gpu-tests")]
+                if matches!(name, "Select" | "Send" | "Allow once")
+                    && let Ok(provider) = std::env::var("CUTROOM_NATIVE_TRANSPORT")
+                {
+                    let isolated = matches!(provider.as_str(), "codex" | "claude")
+                        && studio.agent == format!("{provider}-local-fixture")
+                        && studio.project.as_ref().is_some_and(|p| {
+                            p.root == self.dir.join("launch-demo.cutroom")
+                                && p.settings.agent == studio.agent
+                        })
+                        && std::env::var_os("CUTROOM_DATA_DIR")
+                            .is_some_and(|p| Path::new(&p).parent() == Some(&self.dir))
+                        && (name != "Allow once"
+                            || studio.approval.as_ref().is_some_and(|(text, _)| {
+                                text.contains("Update V1")
+                                    && text.contains("Deep focus")
+                                    && text.contains("4.00–4.50 s")
+                            }));
+                    if !isolated {
+                        return self.finish(
+                            ui.ctx(),
+                            studio,
+                            Some("Unexpected chat fixture, provider or proposal.".into()),
+                        );
+                    }
+                }
                 let Some((_, bounds)) = labels(ui).into_iter().find(|(text, _)| text == name)
                 else {
                     return self.finish(ui.ctx(), studio, Some(format!("Missing button {name}")));
@@ -1690,6 +1736,10 @@ impl Smoke {
                 });
                 if let (Value::Object(main), Value::Object(extra)) = (&mut shot, workspace) {
                     main.extend(extra);
+                }
+                #[cfg(feature = "gpu-tests")]
+                if std::env::var_os("CUTROOM_NATIVE_TRANSPORT").is_some() {
+                    shot["chat_tools"] = json!(studio.chat.tool_states());
                 }
                 #[cfg(feature = "gpu-tests")]
                 if std::env::var_os("CUTROOM_CHECK_STORE").is_some() {

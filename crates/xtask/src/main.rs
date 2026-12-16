@@ -92,6 +92,9 @@ enum Task {
         /// Install current registry adapters into a disposable directory.
         #[arg(long)]
         registry: bool,
+        /// Exercise selection, chat and approval through the native shell.
+        #[arg(long)]
+        native: bool,
     },
     UiSmoke,
     /// Re-read screenshots and metadata from a completed UI run.
@@ -168,7 +171,7 @@ fn main() -> anyhow::Result<()> {
             tools,
             registry,
         } => chat::connections(native, tools, registry),
-        Task::AcpTransportCheck { registry } => chat::transport(registry),
+        Task::AcpTransportCheck { registry, native } => chat::transport(registry, native),
         Task::AcpRegistryCheck { cli } => installed::registry_check(&cli),
         Task::AcpInstallCheck => agent_install::check(),
         Task::UiSmoke => ui::smoke(),

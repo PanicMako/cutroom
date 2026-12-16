@@ -222,5 +222,117 @@
       "sha256": "3a95eddc0b2be1492866414ca0da897b872cc0044c660d4090379c63f3182971",
       "excluded_pixels": null
     }
+  },
+  "codex-chat-approval.webp": {
+    "dark": {
+      "capture": "chat-check/run-iLQK2K/chat-approval.png",
+      "scale": 2.0,
+      "sha256": "df253b34c929507de1c752d9a03c714a2a8916bc0c6b513072727a39f3e66f6e",
+      "excluded_pixels": null
+    },
+    "light": {
+      "capture": "chat-check/run-O9mp5Z/chat-approval.png",
+      "scale": 2.0,
+      "sha256": "81757d4deecd5c3f1ad695f71cc957d0d3aad302ae3e96abd05a6b0b9b554723",
+      "excluded_pixels": null
+    }
+  },
+  "codex-chat-draft.webp": {
+    "dark": {
+      "capture": "chat-check/run-iLQK2K/chat-draft.png",
+      "scale": 2.0,
+      "sha256": "d90dced68d18f41dcd05e308444ba80e816e62ed2e8ded4c1c8f66529c051ccb",
+      "excluded_pixels": null
+    },
+    "light": {
+      "capture": "chat-check/run-O9mp5Z/chat-draft.png",
+      "scale": 2.0,
+      "sha256": "f79bc6eafc245bd71611fdc4b57abcb09b0f4a66b5db3ce85e391dfa38f5b933",
+      "excluded_pixels": null
+    }
+  },
+  "codex-chat-edited.webp": {
+    "dark": {
+      "capture": "chat-check/run-iLQK2K/chat-edited.png",
+      "scale": 2.0,
+      "sha256": "8ace208c28d3d39328a1b33d2af3c167438b0880fc80e82827834b1f1d79d205",
+      "excluded_pixels": null
+    },
+    "light": {
+      "capture": "chat-check/run-O9mp5Z/chat-edited.png",
+      "scale": 2.0,
+      "sha256": "5e4ddc582e59c73b48dd9c2a39e137a4bf34c3e92d76dcf09380a665aa9fda0a",
+      "excluded_pixels": null
+    }
+  },
+  "codex-chat-provider.webp": {
+    "dark": {
+      "capture": "chat-check/run-iLQK2K/chat-provider.png",
+      "scale": 2.0,
+      "sha256": "a54b9f76827b53554fb0e8605c8f4ae5c31608d238f7a9aceb2e6e7ac4719fff",
+      "excluded_pixels": null
+    },
+    "light": {
+      "capture": "chat-check/run-O9mp5Z/chat-provider.png",
+      "scale": 2.0,
+      "sha256": "ddc3ad646654f621233a910c0badf6487343fe7953ab521186228be8a7b740b5",
+      "excluded_pixels": null
+    }
+  },
+  "claude-chat-approval.webp": {
+    "dark": {
+      "capture": "chat-check/run-1xXM0t/chat-approval.png",
+      "scale": 2.0,
+      "sha256": "342ab6168d5f97c876494dffcba04c08ce612c4436c4adc20b70df19c32184d2",
+      "excluded_pixels": null
+    },
+    "light": {
+      "capture": "chat-check/run-ldh8Tu/chat-approval.png",
+      "scale": 2.0,
+      "sha256": "0f87d94120d5e0992f3015f39c6e062bf169760e59bf9ae9021338bf2c70bab2",
+      "excluded_pixels": null
+    }
+  },
+  "claude-chat-draft.webp": {
+    "dark": {
+      "capture": "chat-check/run-1xXM0t/chat-draft.png",
+      "scale": 2.0,
+      "sha256": "c364facebe0eab82a7e909d729576f0cc27e4b9a5b3eb702dbd06b11b60b8fee",
+      "excluded_pixels": null
+    },
+    "light": {
+      "capture": "chat-check/run-ldh8Tu/chat-draft.png",
+      "scale": 2.0,
+      "sha256": "5a866875d8d11f17790f451d39e874728f8816860d54a08fa3d96a46c22417c6",
+      "excluded_pixels": null
+    }
+  },
+  "claude-chat-edited.webp": {
+    "dark": {
+      "capture": "chat-check/run-1xXM0t/chat-edited.png",
+      "scale": 2.0,
+      "sha256": "89b2fe9ea96cb33ca5ba0d3e868ec70af1742a3c6cdeb8c03c5ab2e3d1c5e46e",
+      "excluded_pixels": null
+    },
+    "light": {
+      "capture": "chat-check/run-ldh8Tu/chat-edited.png",
+      "scale": 2.0,
+      "sha256": "7f2a1e27bee1ae9b15a493857222b5b6c4596c5de3c839671ff2f08375d6564d",
+      "excluded_pixels": null
+    }
+  },
+  "claude-chat-provider.webp": {
+    "dark": {
+      "capture": "chat-check/run-1xXM0t/chat-provider.png",
+      "scale": 2.0,
+      "sha256": "ea62e5bf46b62bedd46edacf7216542cc1c9d9c3e8970f808b7271864910e0d8",
+      "excluded_pixels": null
+    },
+    "light": {
+      "capture": "chat-check/run-ldh8Tu/chat-provider.png",
+      "scale": 2.0,
+      "sha256": "af8ca6f9e2b66cbf93993a0fa5c02e96a806b18bc19d37cbd85f337b9fce2a21",
+      "excluded_pixels": null
+    }
   }
 }

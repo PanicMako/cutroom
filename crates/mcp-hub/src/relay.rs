@@ -4,10 +4,8 @@ use crate::{Hub, craft_name, servers};
 use acp_client::{Server, read_message, write_message};
 use anyhow::{Context, Result, ensure};
 use craft_adapter::Endpoint;
-use interprocess::local_socket::{
-    GenericNamespaced, ListenerNonblockingMode, ListenerOptions, Stream, prelude::*,
-};
-use media_brain::service::socket_name;
+use interprocess::local_socket::{ListenerNonblockingMode, ListenerOptions, Stream, prelude::*};
+use media_brain::service::{private_address, socket_name};
 use std::{
     io::{BufRead, BufReader, ErrorKind, Write},
     path::Path,
@@ -113,20 +111,7 @@ struct Relay {
 }
 impl Relay {
     fn start(mut hub: Hub) -> Result<Self> {
-        let (address, dir) = if GenericNamespaced::is_supported() {
-            (format!("cr-{}", uuid::Uuid::new_v4()), None)
-        } else {
-            let dir = tempfile::Builder::new().prefix("cr-").tempdir()?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))?;
-            }
-            (
-                dir.path().join("m").to_string_lossy().into_owned(),
-                Some(dir),
-            )
-        };
+        let (address, dir) = private_address(format!("cr-{}", uuid::Uuid::new_v4()))?;
         let listener = ListenerOptions::new()
             .name(socket_name(&address)?)
             .create_sync()?;

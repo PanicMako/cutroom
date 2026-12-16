@@ -19,6 +19,21 @@ from releases import DIST, ROOT
 
 STEPS = ("summary", "get_brief", "get_plan", "validate_plan", "write_plan", "get_plan")
 FINISH = "Saved the lower third."
+NATIVE_REQUEST = "Add Deep focus at 0:04 for 0.5 s"
+
+
+def has_user_message(body, provider, text):
+    for message in body.get("messages" if provider == "claude" else "input", []):
+        if message.get("role") != "user":
+            continue
+        content = message.get("content", [])
+        if isinstance(content, str):
+            if text in content:
+                return True
+        elif any(isinstance(item, dict) and item.get("type") in ("text", "input_text")
+                 and text in item.get("text", "") for item in content):
+            return True
+    return False
 
 
 def validation_result(provider, body, turn):
@@ -159,6 +174,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             with self.server.lock:
                 advance, data = reply(self.server.provider, body, self.server.turn)
+                if (self.server.native and advance and self.server.turn == 0
+                        and not has_user_message(body, self.server.provider, NATIVE_REQUEST)):
+                    raise ValueError("The composer request did not reach the adapter")
                 self.server.turn += int(advance)
             self.send(data, "text/event-stream")
         except (KeyError, IndexError, TypeError, ValueError):
@@ -191,18 +209,41 @@ def environment(home, base, provider):
     return env
 
 
-def check(xtask, provider, adapter):
+def check(xtask, provider, adapter, mode=None):
+    if mode not in (None, "--native"):
+        raise ValueError("Expected --native or no option")
     if provider not in {"claude", "codex"} or not Path(adapter).is_file():
         raise ValueError("Choose the installed Codex or Claude adapter")
     with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         home = Path(folder).resolve()
         env = environment(home, f"http://127.0.0.1:{server.server_port}", provider)
+        if mode:
+            # Only pass the desktop session to the native check. Keep provider
+            # credentials, preferences and the user's real home out of scope.
+            for key in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "XDG_SESSION_TYPE",
+                        "DBUS_SESSION_BUS_ADDRESS", "VK_DRIVER_FILES", "LP_NUM_THREADS", "WGPU_BACKEND",
+                        "CUTROOM_REVIEW_LIGHT", "CARGO_TARGET_DIR"):
+                if key in os.environ:
+                    env[key] = os.environ[key]
+            env["CUTROOM_NATIVE_TRANSPORT"] = provider
+            # Exposing a common npm or package-manager bin directory also
+            # discovers unrelated global agents, even with an empty HOME.
+            runtime = home / "bin"
+            runtime.mkdir()
+            for name in ("node", "ffmpeg", "ffprobe"):
+                if exe := shutil.which(name):
+                    if os.name == "nt":
+                        shutil.copyfile(exe, runtime / (name + ".exe"))
+                    else:
+                        (runtime / name).symlink_to(exe)
+            env["PATH"] = os.pathsep.join([str(runtime), str(DIST / "media-tools/bin"), os.defpath])
         agents = home / "profile/agents"
         agents.mkdir(parents=True)
         ident = f"{provider}-local-fixture"
         record = dict(name=f"{provider} ACP (synthetic responses)", id=ident, command=adapter, args=[])
         (agents / "custom.json").write_text(json.dumps([record]))
         server.turn, server.failed = 0, False
+        server.native = bool(mode)
         server.provider, server.lock = provider, threading.Lock()
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
