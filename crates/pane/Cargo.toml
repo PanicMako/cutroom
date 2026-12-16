@@ -1,0 +1,39 @@
+[package]
+name = "cutroom-pane"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Windowless eframe integration and native GPU texture transport"
+
+# This manifest is also built as a path dependency under each editor's
+# original lockfile and [patch] table. No second copy of egui is linked.
+[features]
+guest = ["dep:eframe", "dep:rfd"]
+guest-glow = ["guest", "eframe/glow"]
+guest-mac-glow = ["guest"]
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+egui = { version = "=0.37.0", default-features = false, features = ["serde"] }
+eframe = { version = "=0.37.0", optional = true, default-features = false, features = ["wgpu", "x11", "wayland"] }
+wgpu = "30.0.1"
+pollster = "0.4"
+rfd = { version = "=0.17.2", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+mach2 = "=0.4.3"
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFDictionary", "CFNumber", "CFString"] }
+objc2-io-surface = { version = "0.3.2", default-features = false, features = ["std", "IOSurfaceRef", "libc", "objc2-core-foundation"] }
+objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLDevice", "MTLTexture", "MTLResource", "MTLPixelFormat", "objc2-io-surface"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSRunningApplication", "NSResponder"] }
+objc2 = "0.6"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ash = "0.38"
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi_Common", "Win32_Security", "Win32_System_Threading"] }

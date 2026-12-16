@@ -7,7 +7,7 @@
 │ [mark] Studio  Video  Motion  Photo  Sound  [+]          [Agent: Codex ▾] [Export] │
 │ context row (changes per tab)                                                       │
 │ ┌────────────────────────────── pane ──────────────────────────┐ ┌── agent panel ─┐ │
-│ │ Studio, native editing tools or a docked full editor          │ │ messages, tools│ │
+│ │ Studio, quick tools or a composited editor surface           │ │ messages, tools│ │
 │ └──────────────────────────────────────────────────────────────┘ └────────────────┘ │
 └──────────────┬──────────────────────┬──────────────────────┬──────────────────────┘
                │ craft-host (spawn,    │ acp-client (stdio)    │ module-manager
@@ -28,13 +28,16 @@
 ## Why separate processes
 The shell owns the toolbar, guided flow, player, timeline, drawing surfaces and
 inspectors. Ordinary edits go through an edit plan or a scoped design document.
-The preview and delivery workers use the pinned tools headlessly. Only an explicit
-full-editor or Live request opens a desktop process. See [Embedding](EMBEDDING.md).
+The preview and delivery workers use the pinned tools headlessly. Enabled
+workspaces warm in the background. The shell composites each editor's
+offscreen texture and sends input to the visible pane. An optional
+`--on-demand` mode waits for an explicit editor request. See [Embedding](EMBEDDING.md).
 
 The [current pins](UPSTREAM_NOTES.md) all report egui 0.37 and wgpu 30.
-They have individual lockfiles, patches and release schedules. Keeping their
-native windows in separate processes isolates crashes and lets users update
-or remove a tool independently. No editor is linked into the Rust shell.
+They have individual lockfiles, patches and release schedules. Process
+isolation contains crashes and lets users update or remove an editor
+independently. No editor is linked into the Rust shell. The windowless
+helper compiles separately in the shell and each pinned desktop build.
 
 ## Crates
 | Crate | Responsibility |
@@ -43,7 +46,8 @@ or remove a tool independently. No editor is linked into the Rust shell.
 | `ui-kit` | Shared egui widgets: persona pills, cards, timeline-lite, comparison player |
 | `project` | The `.cutroom/` project folder model and the single source of truth (below) |
 | `craft-adapter` | Stable intents → per-app commands over CLI, MCP and the control channel |
-| `craft-host` | Spawns Craft processes, health checks, embedding tiers, input forwarding |
+| `craft-host` | Supervises editors, health checks, file sheets, input and frame exchange |
+| `cutroom-pane` | Windowless eframe backend, IOSurface, D3D12 and Vulkan GPU exchange |
 | `module-manager` | Manifests, index, download/verify/install, compatibility, rollback |
 | `acp-client` | ACP client, registry discovery, agent install, sessions, permissions UI |
 | `mcp-hub` | Starts our MCP servers and proxies Craft MCP servers into sessions |
@@ -53,7 +57,7 @@ or remove a tool independently. No editor is linked into the Rust shell.
 | `render-farm` | EditPlan → Craft projects → previews and exports. Job queue |
 | `mock-agent` | A scripted ACP agent for tests |
 | `cutroom-cli` | Headless entry point: `cutroom-cli run --in <dir> --versions 5 --out <dir>` |
-| `xtask` | Fixtures, verify-outputs, ui-smoke, embed-check, module-e2e, release helpers |
+| `xtask` | Fixtures, verify-outputs, ui-smoke, single-window-check, embed-check, module-e2e, release helpers |
 
 ## Project folder (single source of truth)
 ```

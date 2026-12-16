@@ -53,6 +53,7 @@ pub fn check() -> Result<()> {
             .env("CUTROOM_DATA_DIR", dir.join("profile"))
             .env_remove("CUTROOM_IDLE_MINUTES")
             .arg("--pro")
+            .arg("--on-demand")
             .arg("--embed-check")
             .arg(&dir)
             .arg(&project.root),
@@ -84,6 +85,7 @@ pub fn check() -> Result<()> {
         "Hidden",
         "Restored",
         "Recovered",
+        "CancelSave",
     ];
     ensure!(records.len() == expected.len(), "Missing editor checks.");
     for (record, name) in records.iter().zip(expected) {
@@ -142,32 +144,42 @@ pub fn check() -> Result<()> {
         ("transcript", &["morning", "intro.mp4", "intro-alt.mp4"][..]),
         (
             "quick-return",
-            &["Video timeline", "Full editor", "Close session"][..],
+            &["Video timeline", "Full editor", "Revert"][..],
         ),
         (
             "switch-guard",
             &[
-                "Switch projects?",
-                "Resume Video",
+                "Unsaved changes",
+                "Review in Video",
+                "Save or discard…",
                 "Stay here",
-                "Close and switch",
+                "Video has unsaved changes. Save your work before switching projects.",
             ][..],
         ),
         (
             "quit-guard",
             &[
-                "Close open editors?",
-                "Resume Video",
+                "Unsaved changes",
+                "Review in Video",
+                "Save or discard…",
                 "Stay here",
-                "Close editors and quit",
+                "Video has unsaved changes. Save your work before quitting.",
             ][..],
         ),
-        ("close-session", &["Resume editor", "Close editor"][..]),
+        (
+            "close-session",
+            &["Revert timeline?", "Keep changes", "Discard changes"][..],
+        ),
         (
             "running-session",
-            &["Sessions", "1 open", "Resume", "Close session"][..],
+            &[
+                "Performance",
+                "1 running",
+                "Show document",
+                "Unsaved changes",
+            ][..],
         ),
-        ("unsaved-retained", &["Video timeline", "Close session"][..]),
+        ("unsaved-retained", &["Video timeline", "Revert"][..]),
         (
             "saved-session",
             &["Quick tools", "Render saved preview"][..],
@@ -230,11 +242,14 @@ pub fn check() -> Result<()> {
             && warm["live_mcp"] == true
             && recovered["recovered"] == true
             && recovered["idle_protected"] == true
-            && recovered["sequence"] == warm["sequence"],
+            && recovered["sequence"] == warm["sequence"]
+            && records[6]["pid"] == recovered["pid"]
+            && records[6]["cancelled_save"] == true
+            && dir.join("video-save-prompt.png").is_file(),
         "Unsaved changes were lost."
     );
     println!(
-        "Tier 1 passed · real control and bridge · warm tab {:.1} ms · unsaved sequence recovered after kill",
+        "Shared GPU pane passed · real control and bridge · warm tab {:.1} ms · unsaved sequence recovered after kill",
         warm["warm_ms"].as_f64().context("No timing.")?
     );
     Ok(())

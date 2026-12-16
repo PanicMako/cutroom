@@ -24,6 +24,8 @@ ui-smoke: fixtures
     cargo run -p xtask -- ui-smoke
 embed-check: fixtures
     cargo run -p xtask -- embed-check
+single-window-check: fixtures
+    cargo run -p xtask -- single-window-check
 edit-check: fixtures
     cargo run -p xtask -- edit-check
 module-e2e: fixtures

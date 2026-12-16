@@ -3,6 +3,7 @@
 use crate::{Health, PING_PERIOD, Pane, Window, dock::Listener};
 use anyhow::{Result, ensure};
 use craft_adapter::{App, Endpoint, Intent};
+use cutroom_pane::{Gpu, Importer, Input, Output, Texture};
 use std::{
     net::{Ipv4Addr, TcpListener},
     path::PathBuf,
@@ -37,6 +38,7 @@ pub enum Phase {
 }
 #[derive(Clone)]
 pub struct Snapshot {
+    pub saved: Option<bool>,
     pub phase: Phase,
     pub pid: Option<u32>,
     pub endpoint: Option<Endpoint>,
@@ -48,6 +50,7 @@ pub struct Snapshot {
 impl Default for Snapshot {
     fn default() -> Self {
         Self {
+            saved: None,
             phase: Phase::Starting,
             pid: None,
             endpoint: None,
@@ -59,16 +62,42 @@ impl Default for Snapshot {
     }
 }
 type Shared = Arc<Mutex<Snapshot>>;
+
+#[derive(Default)]
+struct Frames {
+    close_check: Option<Sender<bool>>,
+    input: Input,
+    output: Output,
+    texture: Option<Texture>,
+    id: u64,
+}
+struct Link {
+    sheets: Arc<crate::dialog::Broker>,
+    frames: Mutex<Frames>,
+    gpu: Option<Gpu>,
+}
+impl Link {
+    fn present(&self, texture: Texture, id: u64, mut output: Output) {
+        let mut state = self.frames.lock().unwrap();
+        state.texture = Some(texture);
+        state.id = id;
+        state.output.commands.append(&mut output.commands);
+        state.output.clipboard.append(&mut output.clipboard);
+        output.commands = std::mem::take(&mut state.output.commands);
+        output.clipboard = std::mem::take(&mut state.output.clipboard);
+        state.output = output;
+    }
+}
 enum Request {
     Move(Pane),
     IdleLimit(Duration),
-    Lower,
     Close,
     Crash,
 }
 pub struct Editor {
     pub launch: Launch,
     tx: Sender<Request>,
+    link: Arc<Link>,
     state: Shared,
     last: Pane,
     idle_limit: Duration,
@@ -76,20 +105,44 @@ pub struct Editor {
 }
 impl Editor {
     pub fn start(launch: Launch, pane: Pane, wake: impl Fn() + Send + Sync + 'static) -> Self {
-        Self::start_in_window(launch, pane, Arc::default(), wake)
+        Self::start_in_window(launch, pane, Arc::default(), None, wake)
     }
     pub fn start_in_window(
         launch: Launch,
         pane: Pane,
         minimized: Arc<AtomicBool>,
+        gpu: Option<Gpu>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let state = Shared::default();
         let shared = state.clone();
         let request = launch.clone();
+        let link = Arc::new(Link {
+            sheets: Arc::default(),
+            frames: Mutex::new(Frames {
+                input: Input {
+                    scale: 1.,
+                    focus: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+            gpu,
+        });
+        let worker_link = link.clone();
         let (tx, rx) = mpsc::channel();
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
         let worker = thread::spawn(move || {
-            let result = supervise(&request, pane, &rx, &shared, &minimized, &wake);
+            let result = supervise(
+                &request,
+                pane,
+                &rx,
+                &shared,
+                &minimized,
+                &worker_link,
+                wake.clone(),
+            );
+            worker_link.sheets.stop();
             if request.checking
                 && let Err(e) = &result
             {
@@ -111,12 +164,46 @@ impl Editor {
         });
         Self {
             launch,
+            link,
             tx,
             state,
             last: pane,
             idle_limit: crate::idle_limit(),
             worker: Some(worker),
         }
+    }
+    /// Input and system output are consumed exactly once. The texture stays
+    /// valid while another tab is active, including during a slow repaint.
+    pub fn input(&self, input: Input) {
+        self.link.frames.lock().unwrap().input.merge(input);
+    }
+    pub fn take_sheet(&self) -> Option<crate::Sheet> {
+        self.link.sheets.take()
+    }
+    pub fn checking_files(&self) -> bool {
+        self.link.sheets.waiting()
+    }
+    /// Ask the editor's own close handler. Never infer "saved" from a
+    /// timeout, a missing control field or a background tab.
+    pub fn ask_close(&self) -> Receiver<bool> {
+        let (tx, rx) = mpsc::channel();
+        let mut frames = self.link.frames.lock().unwrap();
+        frames.close_check = Some(tx);
+        frames.input.close_requested = true;
+        rx
+    }
+    pub fn frame(&self) -> Option<(Texture, u64, Output)> {
+        let mut state = self.link.frames.lock().unwrap();
+        let texture = state.texture.clone()?;
+        let output = Output {
+            commands: std::mem::take(&mut state.output.commands),
+            clipboard: std::mem::take(&mut state.output.clipboard),
+            ..state.output.clone()
+        };
+        Some((texture, state.id, output))
+    }
+    pub fn has_frame(&self) -> bool {
+        self.link.frames.lock().unwrap().texture.is_some()
     }
     pub fn status(&self) -> Snapshot {
         self.state.lock().unwrap().clone()
@@ -148,15 +235,6 @@ impl Editor {
             let _ = self.tx.send(Request::IdleLimit(limit));
         }
     }
-    /// Re-order a dock obscured by a Space or window-manager transition.
-    /// The supervisor acknowledges the hidden state before restoring it.
-    pub fn raise(&mut self) {
-        if self.last.visible {
-            self.last.front = true;
-            let _ = self.tx.send(Request::Lower);
-            let _ = self.tx.send(Request::Move(self.last));
-        }
-    }
     /// Crash injection is available only for the ephemeral test project.
     pub fn crash_check(&self) -> Result<()> {
         ensure!(
@@ -168,6 +246,7 @@ impl Editor {
             .map_err(|_| anyhow::anyhow!("Editor already closed."))
     }
     pub fn close(&self) {
+        self.link.sheets.stop();
         let _ = self.tx.send(Request::Close);
     }
     /// Only wait in a background worker or during application shutdown.
@@ -185,6 +264,7 @@ impl Drop for Editor {
 }
 struct OwnedChild(Child);
 struct Probe {
+    saved: Option<bool>,
     sequence: Option<u64>,
     // Pair the answer with this exact interval of inactivity. A switch back
     // to the tab must invalidate an outstanding decision to close it.
@@ -199,11 +279,13 @@ impl Drop for OwnedChild {
         let _ = self.0.wait();
     }
 }
-fn finish(child: &mut Child, endpoint: &Endpoint) {
-    // Request a normal shutdown so the editor can flush recovery data.
-    if let Ok(mut ui) = endpoint.session(Duration::from_millis(700)) {
-        let _ = ui.execute(Intent::Quit);
-    }
+fn finish(child: &mut Child, dock: &mut crate::dock::Dock, link: &Link, pane: Pane) {
+    let mut input = link.frames.lock().unwrap().input.take();
+    input.exit = true;
+    let _ = dock.exchange(pane.hidden(), input, &link.sheets);
+    wait_for_flush(child);
+}
+fn wait_for_flush(child: &mut Child) {
     let until = Instant::now() + Duration::from_secs(2);
     while Instant::now() < until {
         if !matches!(child.try_wait(), Ok(None)) {
@@ -251,14 +333,29 @@ fn drain(rx: &Receiver<Request>, pane: &mut Pane, idle: &mut Idle) -> Result<boo
                 idle.limit = limit;
                 idle.since = None;
             }
-            Ok(Request::Lower) => {
-                *pane = pane.hidden();
-                return Ok(false);
-            }
             Ok(Request::Close) | Err(TryRecvError::Disconnected) => return Ok(true),
             Ok(Request::Crash) => anyhow::bail!("Test process killed."),
             Err(TryRecvError::Empty) => return Ok(false),
         }
+    }
+}
+fn supports_panes(binary: &std::path::Path) -> Result<bool> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(binary)?;
+    let key = b"CUTROOM_SURFACE";
+    let mut block = vec![0; 256 * 1024];
+    let mut kept = 0;
+    loop {
+        let n = file.read(&mut block[kept..])?;
+        if n == 0 {
+            return Ok(false);
+        }
+        let end = kept + n;
+        if memchr::memmem::find(&block[..end], key).is_some() {
+            return Ok(true);
+        }
+        kept = (key.len() - 1).min(end);
+        block.copy_within(end - kept..end, 0);
     }
 }
 fn supervise(
@@ -267,7 +364,8 @@ fn supervise(
     rx: &Receiver<Request>,
     shared: &Shared,
     minimized: &AtomicBool,
-    wake: &(impl Fn() + Sync),
+    link: &Link,
+    wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<()> {
     let _lease = request.app.lease()?;
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
@@ -275,6 +373,9 @@ fn supervise(
         .port();
     let endpoint = Endpoint::new(request.app, port)?;
     std::fs::create_dir_all(&request.profile)?;
+    if request.document.is_none() && request.root.file_name().is_some_and(|s| s == "untitled") {
+        std::fs::create_dir_all(&request.root)?;
+    }
     let root = request.root.canonicalize()?;
     let binary = request.binary.canonicalize()?;
     if let Some(doc) = request.document.as_ref() {
@@ -291,16 +392,29 @@ fn supervise(
         request.recovery,
         request.checking && !request.recovery,
     );
-    #[cfg(target_os = "linux")]
-    if std::env::var_os("DISPLAY").is_some() {
-        cmd.env_remove("WAYLAND_DISPLAY")
-            .env_remove("WAYLAND_SOCKET");
-    }
+    // Never run a legacy floating build. The integration ABI is a
+    // constant of the signed binary, checked before process creation.
+    ensure!(
+        supports_panes(&binary)?,
+        "Install the current editor for in-window editing."
+    );
     let listener = Listener::prepare(&mut cmd)?;
+    link.sheets
+        .serve(&mut cmd, listener.nonce(), wake.clone())?;
+    let inbox = listener.inbox()?;
+    let gpu = match link.gpu.clone() {
+        Some(gpu) => gpu,
+        None => Gpu::offscreen()?,
+    };
+    let errors = if request.checking && std::env::var_os("CUTROOM_PROBE_DIAGNOSTICS").is_some() {
+        Stdio::inherit()
+    } else {
+        Stdio::null()
+    };
     let mut child = OwnedChild(
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(errors)
             .spawn()?,
     );
     shared.lock().unwrap().pid = Some(child.0.id());
@@ -321,6 +435,8 @@ fn supervise(
         thread::sleep(Duration::from_millis(12));
     };
     drop(listener);
+    dock.place(pane)?;
+    let mut importer = Importer::new(gpu, inbox, child.0.id());
     let (probe_tx, probe_rx) = mpsc::channel::<Option<Probe>>();
     let mut health = Health::default();
     let mut checking = false;
@@ -331,10 +447,10 @@ fn supervise(
     let mut geometry = None;
     let mut seek = request.seek;
     let mut restore = request.sequence;
+    let mut retiring = None;
     loop {
         if drain(rx, &mut pane, &mut idle)? {
-            let _ = dock.place(pane.hidden());
-            finish(&mut child.0, &endpoint);
+            finish(&mut child.0, &mut dock, link, pane);
             return Ok(());
         }
         if let Some(exit) = child.0.try_wait()? {
@@ -349,12 +465,39 @@ fn supervise(
         idle.update(pane.visible);
         // A hidden warm editor needs no continuously rendered frames.
         let interval = if pane.visible {
-            Duration::from_millis(40)
+            Duration::from_millis(8)
         } else {
-            Duration::from_millis(600)
+            Duration::from_millis(160)
         };
-        if prior != Some(pane) || last_update.elapsed() >= interval {
-            let window = dock.place(pane)?;
+        if prior != Some(pane) || last_update.elapsed() >= interval || retiring.is_some() {
+            let (mut input, close_check) = {
+                let mut frames = link.frames.lock().unwrap();
+                (frames.input.take(), frames.close_check.take())
+            };
+            // The snapshot alone cannot authorize a close. Recheck the
+            // inactivity interval after draining this turn's visibility
+            // changes, then let the editor veto a newly dirty document.
+            let retire = retiring.take().is_some_and(|since| {
+                Some(since) == idle.due() && close_check.is_none() && !link.sheets.waiting()
+            });
+            input.close_requested |= retire;
+            let (window, reply) = dock.exchange(pane, input, &link.sheets)?;
+            if reply.exiting {
+                wait_for_flush(&mut child.0);
+                return Ok(());
+            }
+            if retire {
+                if reply.close_allowed == Some(true) && !link.sheets.waiting() {
+                    finish(&mut child.0, &mut dock, link, pane);
+                    return Ok(());
+                }
+                idle.since = Some(Instant::now());
+            }
+            let picture = reply.picture.is_some();
+            if let Some(frame) = reply.picture {
+                let local = importer.receive(frame)?;
+                link.present(local, frame.id, reply.output.unwrap_or_default());
+            }
             let current = (
                 window.position,
                 window.size,
@@ -362,10 +505,16 @@ fn supervise(
                 window.decorated,
                 window.focus,
             );
-            let notify = geometry != Some(current) || window.shortcut != 0;
+            let notify = geometry != Some(current)
+                || window.shortcut != 0
+                || (picture && pane.visible)
+                || reply.close_allowed.is_some();
             {
                 let mut state = shared.lock().unwrap();
                 state.window = Some(window);
+                if let (Some(check), Some(allowed)) = (close_check, reply.close_allowed) {
+                    let _ = check.send(allowed);
+                }
                 if (1..=9).contains(&window.shortcut) {
                     state.shortcut = Some(window.shortcut as usize - 1);
                 }
@@ -382,15 +531,18 @@ fn supervise(
             health.ping(probe.is_some());
             if let Some(answer) = probe {
                 if answer.idle_since.is_some() && answer.idle_since == idle.due() {
-                    if answer.can_suspend {
-                        finish(&mut child.0, &endpoint);
-                        return Ok(());
+                    if answer.can_suspend && !link.sheets.waiting() {
+                        retiring = answer.idle_since;
+                    } else {
+                        // Avoid polling a large project document on every ping.
+                        idle.since = Some(Instant::now());
                     }
-                    // Avoid polling a large project document on every ping.
-                    idle.since = Some(Instant::now());
                 }
                 let mut state = shared.lock().unwrap();
                 state.phase = Phase::Ready;
+                if let Some(saved) = answer.saved {
+                    state.saved = Some(saved);
+                }
                 state.endpoint = Some(endpoint.clone());
                 state.checks += 1;
                 state.sequence = answer.sequence;
@@ -416,10 +568,11 @@ fn supervise(
         } else {
             Duration::from_millis(200)
         };
-        if !checking && last_ping.elapsed() >= interval {
+        if !checking && !link.sheets.waiting() && last_ping.elapsed() >= interval {
             let ep = endpoint.clone();
             let tx = probe_tx.clone();
             let idle_since = idle.due().filter(|_| ready);
+            let watch_document = pane.visible && idle_since.is_none();
             thread::spawn(move || {
                 let result = ep
                     .session(Duration::from_millis(1500))
@@ -438,6 +591,7 @@ fn supervise(
                             session.execute(Intent::Seek(s))?;
                         }
                         Ok(Probe {
+                            saved: watch_document.then(|| session.saved(&state)).flatten(),
                             sequence: state["activeSequence"].as_u64(),
                             idle_since,
                             can_suspend: idle_since.is_some() && session.can_suspend(&state),
@@ -448,7 +602,7 @@ fn supervise(
             last_ping = Instant::now();
             checking = true;
         }
-        thread::sleep(Duration::from_millis(if pane.visible { 5 } else { 12 }));
+        thread::sleep(Duration::from_millis(if pane.visible { 2 } else { 8 }));
     }
 }
 #[cfg(test)]
@@ -517,7 +671,7 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn forced_reorder_does_not_coalesce_with_the_next_move() -> Result<()> {
+    fn hide_then_restore_preserves_focus_and_cancels_any_inflight_retirement() -> Result<()> {
         let (tx, rx) = mpsc::channel();
         let mut pane = Pane {
             position: [0, 0],
@@ -526,13 +680,16 @@ mod tests {
             front: true,
         };
         let restored = pane;
-        tx.send(Request::Lower)?;
-        tx.send(Request::Move(restored))?;
+        tx.send(Request::Move(restored.hidden()))?;
         let mut idle = Idle::default();
         assert!(!drain(&rx, &mut pane, &mut idle)?);
         assert_eq!(pane, restored.hidden());
+        idle.update(pane.visible);
+        assert!(idle.since.is_some());
+        tx.send(Request::Move(restored))?;
         assert!(!drain(&rx, &mut pane, &mut idle)?);
         assert_eq!(pane, restored);
+        assert!(pane.front && pane.visible && idle.since.is_none());
         Ok(())
     }
 }

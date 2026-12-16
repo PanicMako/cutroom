@@ -1,317 +1,276 @@
-diff --git a/src/main.rs b/src/main.rs
---- a/src/main.rs
-+++ b/src/main.rs
-@@ -209,10 +209,12 @@
-     i18n::force(look.lang.as_deref());
-     let (session, report) = open_session(file);
-     let file_given = file.map(Path::to_path_buf);
-+    let options = window_embed::configure(options);
-     eframe::run_native(
-         platform::name(),
-         options,
-         Box::new(move |cc| {
-+            window_embed::connect(cc);
-             // A document the system hands over while AniCraft is idle wakes it (ADR 0062).
-             platform::wake_on_requests(&cc.egui_ctx);
-             startup::log_adapter(cc.wgpu_render_state.as_ref());
-@@ -790,3 +792,6 @@
-         assert!(!refusal_dialog(BuildFlavor::Stable, true, false), "only a nightly refusal explains itself in a box");
-     }
- }
-+
-+#[cfg(not(target_arch = "wasm32"))]
-+mod window_embed;
-diff --git a/src/window_embed.rs b/src/window_embed.rs
-new file mode 100644
---- /dev/null
-+++ b/src/window_embed.rs
-@@ -0,0 +1,255 @@
-+//! Optional borderless hosting. The parent owns placement, never the editor model.
-+//! Without both environment switches, startup and input are unchanged.
-+use std::io::{BufRead as _, Read as _, Write as _};
-+use std::sync::{
-+    Arc,
-+    atomic::{AtomicU8, Ordering},
-+};
-+
-+fn port() -> Option<u16> {
-+    if std::env::var("CUTROOM_EMBED_DOCK").ok().as_deref() != Some("1") {
-+        return None;
-+    }
-+    std::env::var("CUTROOM_EMBED").ok()?.parse().ok()
-+}
-+
-+pub fn configure(mut options: eframe::NativeOptions) -> eframe::NativeOptions {
-+    if port().is_some() {
-+        // Hosted windows should not register as another app in the Dock
-+        // or take focus from the document that requested them.
-+        #[cfg(target_os = "macos")]
-+        {
-+            let previous = options.event_loop_builder.take();
-+            options.event_loop_builder = Some(Box::new(move |events| {
-+                use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
-+                if let Some(setup) = previous {
-+                    setup(events);
-+                }
-+                events
-+                    .with_activation_policy(ActivationPolicy::Accessory)
-+                    .with_activate_ignoring_other_apps(false);
-+            }));
-+        }
-+        options.centered = false;
-+        options.persist_window = false;
-+        options.viewport = options
-+            .viewport
-+            .with_decorations(false)
-+            .with_taskbar(false)
-+            .with_active(false)
-+            .with_visible(false)
-+            .with_maximized(false)
-+            .with_min_inner_size([240., 180.])
-+            .with_inner_size([960., 620.])
-+            .with_resizable(false);
-+    }
-+    options
-+}
-+
-+#[cfg(target_os = "macos")]
-+struct Placement {
-+    window: isize,
-+    raise: Arc<std::sync::atomic::AtomicBool>,
-+}
-+
-+#[cfg(target_os = "macos")]
-+impl egui::Plugin for Placement {
-+    fn debug_name(&self) -> &'static str {
-+        "Host placement"
-+    }
-+
-+    fn input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
-+        if input.viewport_id != egui::ViewportId::ROOT || !self.raise.swap(false, Ordering::Relaxed)
-+        {
-+            return;
-+        }
-+        if let Some(main) = objc2::MainThreadMarker::new() {
-+            let app = objc2_app_kit::NSApplication::sharedApplication(main);
-+            for view in app.windows().iter() {
-+                if view.windowNumber() == self.window && view.isVisible() {
-+                    // Changing the level alone leaves an auxiliary window in
-+                    // its previous Space. Reorder it without taking key focus.
-+                    view.orderFrontRegardless();
-+                }
-+            }
-+        }
-+    }
-+}
-+
-+struct Shortcuts(Arc<AtomicU8>);
-+impl egui::Plugin for Shortcuts {
-+    fn debug_name(&self) -> &'static str {
-+        "Host shortcuts"
-+    }
-+    fn input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
-+        if input.viewport_id != egui::ViewportId::ROOT {
-+            return;
-+        }
-+        input.events.retain(|event| {
-+            use egui::Key;
-+            let egui::Event::Key {
-+                key,
-+                modifiers,
-+                pressed,
-+                ..
-+            } = event
-+            else {
-+                return true;
-+            };
-+            if !(modifiers.command || modifiers.ctrl) || modifiers.alt || modifiers.shift {
-+                return true;
-+            }
-+            let digits = [
-+                Key::Num1,
-+                Key::Num2,
-+                Key::Num3,
-+                Key::Num4,
-+                Key::Num5,
-+                Key::Num6,
-+                Key::Num7,
-+                Key::Num8,
-+                Key::Num9,
-+            ];
-+            let Some(index) = digits.iter().position(|digit| digit == key) else {
-+                return true;
-+            };
-+            if *pressed {
-+                self.0.store(index as u8 + 1, Ordering::Relaxed);
-+            }
-+            false
-+        });
-+    }
-+}
-+
-+pub fn connect(cc: &eframe::CreationContext<'_>) {
-+    let Some(port) = port() else { return };
-+    let Some(window) = cc.winit_window().cloned() else {
-+        return;
-+    };
-+    let Ok(key) = std::env::var("CUTROOM_EMBED_NONCE") else {
-+        return;
-+    };
-+    let ctx = cc.egui_ctx.clone();
-+    let shortcut = Arc::new(AtomicU8::new(0));
-+    ctx.add_plugin(Shortcuts(shortcut.clone()));
-+    let accessory: Option<bool>;
-+    #[cfg(not(target_os = "macos"))]
-+    {
-+        accessory = None;
-+    }
-+    #[cfg(target_os = "macos")]
-+    let raise = Arc::new(std::sync::atomic::AtomicBool::new(false));
-+    #[cfg(target_os = "macos")]
-+    {
-+        use objc2_app_kit::{
-+            NSApplication, NSApplicationActivationPolicy, NSWindowCollectionBehavior as Behavior,
-+        };
-+        let Some(main) = objc2::MainThreadMarker::new() else {
-+            return;
-+        };
-+        let native = NSApplication::sharedApplication(main);
-+        accessory = Some(native.activationPolicy() == NSApplicationActivationPolicy::Accessory);
-+        for view in native.windows().iter() {
-+            if view.parentWindow().is_some() {
-+                continue;
-+            }
-+            ctx.add_plugin(Placement {
-+                window: view.windowNumber(),
-+                raise: raise.clone(),
-+            });
-+            view.setHasShadow(false);
-+            view.setCollectionBehavior(
-+                Behavior::MoveToActiveSpace
-+                    | Behavior::FullScreenAuxiliary
-+                    | Behavior::IgnoresCycle,
-+            );
-+            break;
-+        }
-+    }
-+    std::thread::spawn(move || {
-+        let Ok(mut socket) = std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
-+        else {
-+            return;
-+        };
-+        let _ = socket.set_nodelay(true);
-+        if writeln!(socket, "{key}").is_err() {
-+            return;
-+        }
-+        let mut reader = std::io::BufReader::new(socket);
-+        let mut line = String::new();
-+        let mut previous = None;
-+        loop {
-+            line.clear();
-+            if !matches!(reader.by_ref().take(1024).read_line(&mut line), Ok(1..))
-+                || !line.ends_with('\n')
-+            {
-+                break;
-+            }
-+            // Physical desktop pixels. Logical units can differ across displays.
-+            let Ok((id, show, x, y, w, h, front)) =
-+                serde_json::from_str::<(u64, bool, i32, i32, u32, u32, bool)>(&line)
-+            else {
-+                break;
-+            };
-+            if !(1..=65535).contains(&w) || !(1..=65535).contains(&h) {
-+                break;
-+            }
-+            let state = (show, x, y, w, h, front);
-+            // Native shortcuts, display changes or the compositor can also
-+            // move a borderless window. Reconcile against the actual bounds.
-+            let size = window.inner_size();
-+            let displaced = show
-+                && (window
-+                    .inner_position()
-+                    .is_ok_and(|p| p.x.abs_diff(x) > 1 || p.y.abs_diff(y) > 1)
-+                    || size.width.abs_diff(w) > 1
-+                    || size.height.abs_diff(h) > 1);
-+            if previous != Some(state)
-+                || displaced
-+                || window.is_decorated()
-+                || window.is_visible() == Some(!show)
-+            {
-+                if !show {
-+                    window.set_visible(false);
-+                }
-+                window.set_decorations(false);
-+                if let Ok(mut pos) = window.outer_position() {
-+                    pos.x = x;
-+                    pos.y = y;
-+                    window.set_outer_position(pos);
-+                }
-+                let mut size = window.inner_size();
-+                if (size.width, size.height) != (w, h) {
-+                    size.width = w;
-+                    size.height = h;
-+                    let _ = window.request_inner_size(size);
-+                }
-+                let level = if front && show {
-+                    egui::WindowLevel::AlwaysOnTop
-+                } else {
-+                    egui::WindowLevel::Normal
-+                };
-+                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
-+                if show && window.is_visible() != Some(true) {
-+                    window.set_visible(true);
-+                }
-+                #[cfg(target_os = "macos")]
-+                raise.store(show && front, Ordering::Relaxed);
-+                previous = Some(state);
-+                ctx.request_repaint();
-+            }
-+            let size = window.inner_size();
-+            let pos = window.inner_position().ok().map(|p| (p.x, p.y));
-+            let reply = serde_json::json!({
-+                "serial":id, "accessory":accessory, "position":pos, "size":[size.width,size.height], "visible":window.is_visible(),
-+                "decorated":window.is_decorated(), "focus":window.has_focus(),
-+                "shortcut":shortcut.swap(0, Ordering::Relaxed), "scale":window.scale_factor()
-+            });
-+            if writeln!(reader.get_mut(), "{reply}").is_err() {
-+                break;
-+            }
-+        }
-+        // Let the normal close path save or offer recovery if the host goes away.
-+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-+    });
-+}
 diff --git a/Cargo.toml b/Cargo.toml
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -157,7 +157,10 @@
- # `unsafe`. Pinned exactly: it is young, and a new version is read again before it comes in. Its
- # objc2 / objc2-app-kit / objc2-foundation are the versions wgpu already brings on macOS.
- [target.'cfg(target_os = "macos")'.dependencies]
-+winit = { version = "0.30", default-features = false }
- fmv-macos-events = "=0.1.0"
-+objc2 = "0.6"
-+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSWindow", "NSResponder"] }
- # Waits for the answer of a file dialog shown as a sheet (`platform::start_file_dialog`).
- pollster.workspace = true
+@@ -136,6 +136,7 @@
+ sys-locale = "0.3"
  
+ [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
++cutroom-pane = { path = "cutroom-pane", features = ["guest-glow"] }
+ # The user guide, bundled for Help › User Guide (ADR 0069). The web build serves it as pages instead.
+ anicraft-guide.workspace = true
+ # The live control port and the tools it serves (ADR 0104): the same dispatcher as the
+diff --git a/src/startup.rs b/src/startup.rs
+--- a/src/startup.rs
++++ b/src/startup.rs
+@@ -435,7 +435,7 @@
+     } else {
+         tr!("AniCraft couldn't open its window with this computer's graphics driver ({why}). Updating the graphics driver usually helps. If it doesn't, please attach this file to a bug report: {log}", why = why, log = log).to_string()
+     };
+-    let _ = rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title(tr!("AniCraft couldn't start")).set_description(text).set_buttons(rfd::MessageButtons::Ok).show();
++    let _ = cutroom_pane::dialog::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title(tr!("AniCraft couldn't start")).set_description(text).set_buttons(rfd::MessageButtons::Ok).show();
+ }
+ 
+ #[cfg(test)]
+diff --git a/src/platform.rs b/src/platform.rs
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -1103,10 +1103,10 @@
+ 
+ /// Shows the platform's own dialog (Windows common dialog, macOS panel, Linux XDG portal), with
+ /// `title` already in the interface language. `None` when cancelled.
+-#[cfg(all(not(target_arch = "wasm32"), not(target_os = "macos")))]
++#[cfg(not(target_arch = "wasm32"))]
+ pub fn file_dialog(cmd: &str, title: &str, default_name: &str) -> Option<PathBuf> {
+     let (label, exts) = filters(cmd);
+-    let (label, d) = (crate::i18n::t(label), rfd::FileDialog::new().set_title(title));
++    let (label, d) = (crate::i18n::t(label), cutroom_pane::dialog::FileDialog::new().set_title(title));
+     match cmd {
+         c if reads_file(c) => d.add_filter(label, exts).pick_file(),
+         "file.export_png_sequence" | "file.export_svg_sequence" => d.pick_folder(),
+@@ -1133,6 +1133,11 @@
+ #[cfg(not(target_arch = "wasm32"))]
+ pub fn start_file_dialog(cmd: &str, title: &str, default_name: &str, window: &eframe::Frame, ui: eframe::egui::Context) -> Option<FileAnswer> {
+     let (tx, rx) = std::sync::mpsc::channel();
++    if cutroom_pane::guest::enabled() {
++        let _ = tx.send(file_dialog(cmd, title, default_name));
++        ui.request_repaint();
++        return Some(rx);
++    }
+     #[cfg(not(target_os = "macos"))]
+     {
+         let _ = window;
+@@ -1176,9 +1181,9 @@
+ 
+ /// The platform's save dialog for a file type that isn't a command's (an exporter plug-in's,
+ /// ADR 0088): `label` names it in the filter, `ext` without the dot. `None` when cancelled.
+-#[cfg(all(not(target_arch = "wasm32"), not(target_os = "macos")))]
++#[cfg(not(target_arch = "wasm32"))]
+ pub fn save_dialog(title: &str, label: &str, ext: &str, dir: Option<&std::path::Path>, default_name: &str) -> Option<PathBuf> {
+-    let mut d = rfd::FileDialog::new().set_title(title).add_filter(label, &[ext]).set_file_name(default_name);
++    let mut d = cutroom_pane::dialog::FileDialog::new().set_title(title).add_filter(label, &[ext]).set_file_name(default_name);
+     if let Some(dir) = dir.filter(|d| d.is_dir()) {
+         d = d.set_directory(dir);
+     }
+@@ -1197,6 +1202,11 @@
+     ui: eframe::egui::Context,
+ ) -> Option<FileAnswer> {
+     let (tx, rx) = std::sync::mpsc::channel();
++    if cutroom_pane::guest::enabled() {
++        let _ = tx.send(save_dialog(title, label, ext, dir, default_name));
++        ui.request_repaint();
++        return Some(rx);
++    }
+     #[cfg(not(target_os = "macos"))]
+     {
+         let _ = window;
+diff --git a/src/main.rs b/src/main.rs
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -209,7 +209,7 @@
+     i18n::force(look.lang.as_deref());
+     let (session, report) = open_session(file);
+     let file_given = file.map(Path::to_path_buf);
+-    eframe::run_native(
++    cutroom_pane::guest::run_native(
+         platform::name(),
+         options,
+         Box::new(move |cc| {
+@@ -418,7 +418,7 @@
+             eprintln!("AniCraft launch profile: {error}");
+             return;
+         }
+-        let _ = rfd::MessageDialog::new()
++        let _ = cutroom_pane::dialog::MessageDialog::new()
+             .set_title(tr!("AniCraft Nightly"))
+             .set_description(error)
+             .set_level(rfd::MessageLevel::Error)
 diff --git a/Cargo.lock b/Cargo.lock
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -244,6 +244,8 @@
+@@ -8,6 +8,8 @@
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "4e883d1d28c5fd5568c79ed2d2bd48d9f2fd3945c8974ed0f53690ceddb051be"
+ dependencies = [
++ "enumn",
++ "serde",
+  "uuid",
+ ]
+ 
+@@ -125,6 +127,7 @@
+  "cfg-if",
+  "getrandom 0.3.4",
+  "once_cell",
++ "serde",
+  "version_check",
+  "zerocopy",
+ ]
+@@ -239,6 +242,7 @@
+  "arboard",
+  "cpal",
+  "craft-update",
++ "cutroom-pane",
+  "eframe",
+  "egui",
   "fmv-macos-events",
-  "fontdb",
+@@ -520,6 +524,12 @@
+  "once_cell_polyfill",
+  "windows-sys 0.61.2",
+ ]
++
++[[package]]
++name = "anyhow"
++version = "1.0.105"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
+ 
+ [[package]]
+ name = "arboard"
+@@ -1311,7 +1321,7 @@
+  "jni",
   "js-sys",
+  "libc",
+- "mach2",
++ "mach2 0.6.0",
+  "ndk",
+  "ndk-context",
+  "num-derive",
+@@ -1707,6 +1717,29 @@
+ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
+ 
+ [[package]]
++name = "cutroom-pane"
++version = "0.1.0"
++dependencies = [
++ "anyhow",
++ "ash",
++ "eframe",
++ "egui",
++ "libc",
++ "mach2 0.4.3",
 + "objc2 0.6.5",
 + "objc2-app-kit 0.3.2",
-  "pollster 1.0.1",
-  "rfd",
-  "serde",
-@@ -254,6 +256,7 @@
-  "wat",
++ "objc2-core-foundation",
++ "objc2-io-surface",
++ "objc2-metal 0.3.2",
++ "pollster 0.4.0",
++ "rfd",
++ "serde",
++ "serde_json",
++ "wgpu",
++ "windows",
++]
++
++[[package]]
+ name = "dashmap"
+ version = "6.2.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -1835,6 +1868,7 @@
+ dependencies = [
+  "bytemuck",
+  "emath",
++ "serde",
+ ]
+ 
+ [[package]]
+@@ -1889,6 +1923,7 @@
+  "log",
+  "nohash-hasher",
+  "profiling",
++ "serde",
+  "smallvec",
+  "unicode-segmentation",
   "web-sys",
-  "web-time",
-+ "winit",
-  "winreg",
-  "winresource",
-  "winsafe",
+@@ -1965,6 +2000,7 @@
+ checksum = "e73ce90f54750be8672c02be0743fe47530e6f251e066f0ee2869b59eb297af5"
+ dependencies = [
+  "bytemuck",
++ "serde",
+ ]
+ 
+ [[package]]
+@@ -2002,6 +2038,17 @@
+ version = "0.7.12"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "67c78a4d8fdf9953a5c9d458f9efe940fd97a0cab0941c075a813ac594733827"
++dependencies = [
++ "proc-macro2",
++ "quote",
++ "syn 2.0.119",
++]
++
++[[package]]
++name = "enumn"
++version = "0.1.14"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "2f9ed6b3789237c8a0c1c505af1c7eb2c560df6186f01b098c3a1064ea532f38"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+@@ -2026,6 +2073,7 @@
+  "parking_lot",
+  "profiling",
+  "self_cell",
++ "serde",
+  "skrifa",
+  "smallvec",
+  "unicode-general-category",
+@@ -2229,6 +2277,7 @@
+ checksum = "835ae9d781464a79026cde387f9cbc650c9a4909d7cf7e658b127e3c35d2f35d"
+ dependencies = [
+  "bytemuck",
++ "serde",
+ ]
+ 
+ [[package]]
+@@ -3093,6 +3142,15 @@
+ version = "0.4.34"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
++
++[[package]]
++name = "mach2"
++version = "0.4.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d640282b302c0bb0a2a8e0233ead9035e3bed871f0b7e81fe4a1ec829765db44"
++dependencies = [
++ "libc",
++]
+ 
+ [[package]]
+ name = "mach2"
+@@ -3612,6 +3670,7 @@
+ checksum = "180788110936d59bab6bd83b6060ffdfffb3b922ba1396b312ae795e1de9d81d"
+ dependencies = [
+  "bitflags 2.13.2",
++ "libc",
+  "objc2 0.6.5",
+  "objc2-core-foundation",
+ ]
+@@ -3650,6 +3709,7 @@
+  "block2 0.6.2",
+  "objc2 0.6.5",
+  "objc2-foundation 0.3.2",
++ "objc2-io-surface",
+ ]
+ 
+ [[package]]
+@@ -4799,6 +4859,9 @@
+ version = "1.16.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "d0d5d4b1981b8bbbb7aed204cae5726d683d5d6ac7e74ec54122ea28f315e7c8"
++dependencies = [
++ "serde",
++]
+ 
+ [[package]]
+ name = "smithay-client-toolkit"

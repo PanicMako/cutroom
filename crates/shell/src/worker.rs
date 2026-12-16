@@ -79,6 +79,7 @@ impl Import {
     }
 }
 pub enum Message {
+    Choose(Picker),
     Updates(crate::modules::updates::ResultMessage),
     EditorClosed {
         tab: usize,
@@ -153,63 +154,25 @@ impl Bus {
         });
     }
     pub fn pick(&self, mode: Picker) {
-        self.do_work(
-            "The file picker could not open. Drop a local folder here.",
-            move |bus| {
-                let dialog = rfd::FileDialog::new();
-                let chosen = match mode {
-                    Picker::Destination => {
-                        let Some(folder) = dialog.set_title("Save new projects to").pick_folder()
-                        else {
-                            return Ok(());
-                        };
-                        if let Err(message) = Destination::Selected(folder.clone()).prepare(&[]) {
-                            bus.send(Message::Error(message.to_owned()));
-                            return Ok(());
-                        }
-                        vec![folder]
+        self.send(Message::Choose(mode));
+    }
+
+    pub fn picked(&self, mode: Picker, chosen: Vec<PathBuf>) {
+        if mode == Picker::Destination && !chosen.is_empty() {
+            self.do_work(
+                "The destination is unavailable. Choose another folder.",
+                move |bus| {
+                    if let Err(message) = Destination::Selected(chosen[0].clone()).prepare(&[]) {
+                        bus.send(Message::Error(message.to_owned()));
+                    } else {
+                        bus.send(Message::Picked(mode, chosen));
                     }
-                    Picker::Voice => dialog
-                        .add_filter(
-                            "Own recording",
-                            &["wav", "m4a", "flac", "mp3", "aiff", "ogg", "aac"],
-                        )
-                        .pick_file()
-                        .into_iter()
-                        .collect(),
-                    Picker::Folder | Picker::Open | Picker::StyleFolder => {
-                        dialog.pick_folder().into_iter().collect()
-                    }
-                    Picker::Files => dialog.pick_files().unwrap_or_default(),
-                    Picker::Style => dialog
-                        .add_filter("Video", &["mp4", "mov", "mkv", "webm"])
-                        .pick_files()
-                        .unwrap_or_default(),
-                    Picker::Lut => dialog
-                        .add_filter("3D color lookup table", &["cube"])
-                        .pick_file()
-                        .into_iter()
-                        .collect(),
-                    Picker::Logo => dialog
-                        .add_filter("Logo", &["png", "jpg", "jpeg"])
-                        .pick_file()
-                        .into_iter()
-                        .collect(),
-                    Picker::Analytics => dialog
-                        .add_filter("Retention CSV", &["csv"])
-                        .pick_file()
-                        .into_iter()
-                        .collect(),
-                    Picker::Script => dialog
-                        .add_filter("Script", &["md", "txt"])
-                        .pick_file()
-                        .into_iter()
-                        .collect(),
-                };
-                bus.send(Message::Picked(mode, chosen));
-                Ok(())
-            },
-        );
+                    Ok(())
+                },
+            );
+        } else {
+            self.send(Message::Picked(mode, chosen));
+        }
     }
     pub fn covers(&self, p: &Project, report: &Report) -> Vec<TextureHandle> {
         report

@@ -111,10 +111,10 @@ pub enum Busy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dialog {
     Pending(crate::workspace::Pending),
-    LeaveEditors { quit: bool },
-    EndEditor { tab: usize, replace: bool },
+    Checking,
+    Unsaved(usize),
+    Revert,
     Cuts,
-    ChangeDocument { tab: usize, index: usize },
     Documents,
     Sound,
     Narration,
@@ -137,6 +137,7 @@ pub enum Dialog {
 }
 pub struct Studio {
     pub editors: crate::editors::Editors,
+    pub sheets: crate::sheets::Sheets,
     pub workspace: crate::workspace::Workspace,
     pub board_changes: crate::storyboards::Changes,
     pub store: crate::modules::Store,
@@ -213,10 +214,11 @@ impl Studio {
             // A launch argument is temporary and never changes the saved preference.
             preferences.destination = crate::projects::Destination::Automatic(Some(path));
         }
-        let checking = args.embed_check.is_some();
+        let checking = args.embed_check.is_some() || args.single_window_check.is_some();
         let smoke = args
-            .embed_check
-            .map(Smoke::embed)
+            .single_window_check
+            .map(Smoke::single_window)
+            .or_else(|| args.embed_check.map(Smoke::embed))
             .or_else(|| args.tools_check.map(Smoke::tools))
             .or_else(|| {
                 args.default_check
@@ -225,7 +227,12 @@ impl Studio {
             .or_else(|| args.smoke.map(Smoke::new));
         let agent = if smoke.is_some() { "mock" } else { "rules" }.into();
         let mut studio = Self {
-            editors: crate::editors::Editors::new(checking),
+            sheets: Default::default(),
+            editors: crate::editors::Editors::new(
+                checking,
+                args.on_demand,
+                cc.wgpu_render_state.clone(),
+            ),
             workspace: Default::default(),
             board_changes: Default::default(),
             t,
@@ -349,18 +356,15 @@ impl Studio {
         if self.busy.is_some() || paths.is_empty() || !self.check_drafts(true) {
             return;
         }
-        if self.any_session() {
-            self.editors.next_project = Some(request);
-            self.dialog = Some(Dialog::LeaveEditors { quit: false });
-            return;
-        }
-        self.begin_import(request);
+        self.protect_documents(crate::documents::Transition::Project(request));
     }
     pub(crate) fn begin_import(&mut self, request: Import) {
         self.live = false;
         self.use_quick_tools();
         self.editors.following = None;
         self.editors.seek = None;
+        self.editors.deferred.clear();
+        self.editors.revert_video = false;
         let sessions = self.editors.tabs.drain().map(|(_, e)| e).collect();
         self.landing = (self.project.is_none() && self.persona != 0).then_some(self.persona);
         self.switch(0);
@@ -501,6 +505,9 @@ impl Studio {
         }
         self.persona = persona;
         self.dialog = None;
+        if persona != 0 && !self.editors.on_demand && !self.workspace.has_draft(self.selected) {
+            self.editors.full = Some(persona);
+        }
         self.bus
             .ctx
             .send_viewport_cmd(egui::ViewportCommand::Title(crate::title(
@@ -598,7 +605,7 @@ impl Studio {
                 if replace && self.persona == tab {
                     self.open_editor();
                 } else {
-                    self.note(format!("Closed the full {} editor.", PERSONAS[tab]));
+                    self.note(format!("Restored the saved {} document.", PERSONAS[tab]));
                 }
             }
             Message::Levels(text) => {
@@ -710,6 +717,7 @@ impl Studio {
                     Ok(())
                 });
             }
+            Message::Choose(mode) => self.sheets.request(mode),
             Message::Picked(mode, paths) => self.pick(mode, paths),
             Message::Loaded(loaded) => {
                 self.busy = None;
@@ -717,6 +725,7 @@ impl Studio {
                 self.live = false;
                 self.ready.clear();
                 self.editors.tabs.clear();
+                self.editors.retired.clear();
                 self.editors.full = None;
                 self.editors.seek = None;
                 self.editors.graphic = 0;
@@ -943,16 +952,20 @@ impl Studio {
         }
     }
     fn input(&mut self, ctx: &Context) {
-        if self.dialog != Some(Dialog::LeaveEditors { quit: false }) {
-            self.editors.next_project = None;
-        }
-        if ctx.input(|i| i.viewport().close_requested()) && !self.editors.exit_confirmed {
-            if !self.check_drafts(true) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            } else if self.any_session() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.dialog = Some(Dialog::LeaveEditors { quit: true });
+        if (ctx.input(|i| i.viewport().close_requested()) || shortcut(ctx, Key::Q, false))
+            && !self.editors.exit_confirmed
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if self.busy.is_some() {
+                self.status =
+                    "A task is still running. Stop it or wait for it to finish before quitting."
+                        .into();
+            } else if self.check_drafts(true) {
+                self.protect_documents(crate::documents::Transition::Quit);
             }
+            return;
+        }
+        if self.editors.guard.is_some() {
             return;
         }
         let paths = ctx.input(|i| {
@@ -1029,13 +1042,49 @@ impl Studio {
     }
 }
 impl eframe::App for Studio {
-    fn raw_input_hook(&mut self, _ctx: &Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &Context, raw: &mut egui::RawInput) {
         if let Some(test) = &mut self.smoke {
-            test.input(raw, !self.editors.check);
+            // The title bar remains usable during a diagnostic. A real close
+            // interrupts the disposable run. Scripted closes below still test
+            // the production guard.
+            if raw.viewport().close_requested() {
+                self.editors.exit_confirmed = true;
+                return;
+            }
+            test.input(raw);
+        }
+        if self.full_editor()
+            && !self.sheets.active()
+            && self.dialog.is_none()
+            && !egui::Popup::is_any_open(ctx)
+            && let Some(editor) = self.editors.tabs.get(&self.persona)
+            && matches!(
+                editor.status().phase,
+                craft_host::Phase::Starting | craft_host::Phase::Ready
+            )
+        {
+            self.editors
+                .compositor
+                .route(self.persona, editor, raw, ctx);
         }
     }
     fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         self.editors.geometry(frame, ctx);
+        // eframe can process a native close while minimized without painting.
+        // Always veto this first turn and restore the host for any save prompt.
+        if !self.editors.exit_confirmed && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if self.editors.minimized {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+            }
+        }
+        // Give eframe permission to capture this real window while another
+        // app covers it. Never raise, activate, move Spaces or unminimize it.
+        if self.smoke.is_some() && !self.editors.minimized {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+            ctx.request_repaint_after(Duration::from_millis(12));
+        }
     }
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let tick = Instant::now();
@@ -1044,15 +1093,23 @@ impl eframe::App for Studio {
         while let Ok(event) = self.rx.try_recv() {
             self.receive(event);
         }
-        self.input(&ctx);
+        if !self.sheets.active() {
+            self.input(&ctx);
+        }
+        self.poll_documents(&ctx);
         self.editor_input(&ctx);
-        if shortcut(&ctx, Key::L, true) {
+        self.editor_sheets(frame);
+        self.prewarm(&ctx);
+        if !self.sheets.active() && self.editors.guard.is_none() && shortcut(&ctx, Key::L, true) {
             self.change_appearance(ui_kit::Appearance {
                 light: !self.t.light,
                 ..self.t.appearance()
             });
         }
-        if shortcut(&ctx, Key::Comma, false) {
+        if !self.sheets.active()
+            && self.editors.guard.is_none()
+            && shortcut(&ctx, Key::Comma, false)
+        {
             self.dialog = Some(Dialog::Appearance);
         }
         if self.uses_player()
@@ -1063,6 +1120,7 @@ impl eframe::App for Studio {
             self.player.playing = !self.player.playing;
         }
         self.chrome(ui);
+        self.sheets.draw(&ctx, self.t);
         if !self.uses_player() {
             self.player.suspend();
         } else if self.dialog.is_some() {
@@ -1083,6 +1141,11 @@ impl eframe::App for Studio {
         }
         if let Some(mut smoke) = self.smoke.take() {
             smoke.tick(ui, self, indexing, tick.elapsed(), frame);
+            // Only the harness' final Close can retire its own disposable
+            // documents. Scripted QuitRequest still exercises the real guard.
+            if smoke.finished() && self.editors.check {
+                self.editors.exit_confirmed = true;
+            }
             self.smoke = Some(smoke);
         }
     }

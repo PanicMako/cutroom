@@ -366,7 +366,7 @@ impl Studio {
                 let (text, tip) = if full {
                     (
                         "Quick tools",
-                        "Use the in-window tools and keep your full editor session available",
+                        "Adjust the cut without losing your place in the editor",
                     )
                 } else {
                     (
@@ -392,32 +392,21 @@ impl Studio {
             if full && self.persona == pos {
                 self.editor_publication(ui);
             }
-            if self.persona == pos
-                && self.has_session(pos)
+            if self.persona == 1
+                && self
+                    .editors
+                    .tabs
+                    .get(&1)
+                    .is_some_and(|e| e.launch.document.is_some())
                 && ui
                     .add_enabled_ui(self.busy.is_none(), |ui| {
-                        let caption = if ui.available_width() > 360. {
-                            "Close session"
-                        } else {
-                            ""
-                        };
-                        named_button(
-                            ui,
-                            t,
-                            caption,
-                            Some(Icon::Close),
-                            Kind::Ghost,
-                            "Close session",
-                        )
-                        .on_hover_text("Close the full editor and free its memory")
-                        .clicked()
+                        button(ui, t, "Revert", None, Kind::Ghost)
+                            .on_hover_text("Return to the last saved timeline")
+                            .clicked()
                     })
                     .inner
             {
-                self.dialog = Some(Dialog::EndEditor {
-                    tab: pos,
-                    replace: false,
-                });
+                self.dialog = Some(Dialog::Revert);
             }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -656,10 +645,9 @@ impl Studio {
         let t = self.t;
         let name = match dialog {
             Dialog::Pending(_) => "Keep your changes?",
-            Dialog::LeaveEditors { quit: false } => "Switch projects?",
-            Dialog::LeaveEditors { quit: true } => "Close open editors?",
-            Dialog::EndEditor { replace: true, .. } => "Open a different document?",
-            Dialog::EndEditor { replace: false, .. } => "Close the full editor?",
+            Dialog::Checking => "Checking documents",
+            Dialog::Unsaved(_) => "Unsaved changes",
+            Dialog::Revert => "Revert timeline?",
             Dialog::Cuts => "Choose a version",
             Dialog::Documents => match self.persona {
                 1 => "Choose a timeline",
@@ -669,7 +657,6 @@ impl Studio {
                 _ => "Choose a document",
             },
             Dialog::Sound => "Music under dialogue",
-            Dialog::ChangeDocument { .. } => "Switch documents?",
             Dialog::Narration => "Narration and captions",
             Dialog::Exports => "Finished cuts",
             Dialog::Brand => "Brand kit",
@@ -736,12 +723,12 @@ impl Studio {
     fn dialog_body(&mut self, ui: &mut Ui, dialog: Dialog) {
         match dialog {
             Dialog::Pending(pending) => self.pending_dialog(ui, pending),
-            Dialog::LeaveEditors { quit } => self.leave_editors_dialog(ui, quit),
-            Dialog::EndEditor { tab, replace } => self.end_editor_dialog(ui, tab, replace),
+            Dialog::Checking => self.check_document_dialog(ui),
+            Dialog::Unsaved(tab) => self.unsaved_dialog(ui, tab),
+            Dialog::Revert => self.revert_dialog(ui),
             Dialog::Cuts => self.cuts_dialog(ui),
             Dialog::Documents => self.documents_dialog(ui),
             Dialog::Sound => self.sound_dialog(ui),
-            Dialog::ChangeDocument { tab, index } => self.change_document_dialog(ui, tab, index),
             Dialog::Narration => self.narration_dialog(ui),
             Dialog::Exports => self.exports_dialog(ui),
             Dialog::About => {
@@ -904,7 +891,7 @@ impl Studio {
                     }) =>
             {
                 if index != self.editors.graphic {
-                    self.dialog = Some(Dialog::ChangeDocument { tab: 2, index });
+                    self.switch_document(2, Some(index));
                 } else {
                     self.status = "The opening title is already open. Save your changes before updating the graphic.".into();
                 }

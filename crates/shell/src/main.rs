@@ -4,7 +4,9 @@ mod appearance;
 mod audio;
 mod brief;
 mod chrome;
+mod compositor;
 mod creative;
+mod documents;
 mod editors;
 mod embed_check;
 mod exports;
@@ -15,6 +17,8 @@ mod narration;
 mod player;
 mod projects;
 mod review;
+mod sheets;
+mod single_window;
 mod smoke;
 mod storyboards;
 mod studio;
@@ -39,6 +43,11 @@ struct Options {
     default_check: Option<PathBuf>,
     #[arg(long, hide = true)]
     embed_check: Option<PathBuf>,
+    #[arg(long, hide = true)]
+    single_window_check: Option<PathBuf>,
+    /// Use lightweight project tools and load professional editors on demand.
+    #[arg(long)]
+    on_demand: bool,
     #[arg(long)]
     output: Option<PathBuf>,
 }
@@ -66,24 +75,38 @@ fn main() {
         }
         return;
     }
+    let diagnostic = isolated || args.embed_check.is_some() || args.single_window_check.is_some();
+    let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
+        setup.instance_descriptor.backends = craft_host::BACKENDS;
+    }
     let options = eframe::NativeOptions {
+        wgpu_options,
         viewport: egui::ViewportBuilder::default()
             .with_title(title(if isolated { "Interface test" } else { "Studio" }))
             .with_icon(
                 eframe::icon_data::from_png_bytes(ui_kit::WINDOW_ICON).expect("built-in app icon"),
             )
             .with_maximize_button(!isolated)
+            .with_active(!diagnostic)
+            .with_window_level(if diagnostic && cfg!(target_os = "macos") {
+                // Background tests must never cover the user’s work.
+                egui::WindowLevel::AlwaysOnBottom
+            } else {
+                egui::WindowLevel::Normal
+            })
             .with_inner_size([1300., 820.])
             .with_min_inner_size([980., 660.]),
-        // XWayland is required for physical positioning on a Wayland desktop.
-        #[cfg(target_os = "linux")]
-        event_loop_builder: Some(Box::new(|events| {
-            use winit::platform::x11::EventLoopBuilderExtX11;
-            if std::env::var_os("DISPLAY").is_some() {
-                events.with_x11();
+        renderer: eframe::Renderer::Wgpu,
+        #[cfg(target_os = "macos")]
+        event_loop_builder: Some(Box::new(move |events| {
+            use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+            if diagnostic {
+                events
+                    .with_activation_policy(ActivationPolicy::Accessory)
+                    .with_activate_ignoring_other_apps(false);
             }
         })),
-        renderer: eframe::Renderer::Wgpu,
         // A decoded 8-bit preview and the active theme must keep their exact
         // channel values as the playhead, panels and window move.
         dithering: false,

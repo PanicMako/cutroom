@@ -1,0 +1,267 @@
+//! Parent-side audit. Only the list of supervised PIDs and active pane is
+//! shared by the shell. Window IDs and activation policies come from the OS.
+#[cfg(target_os = "macos")]
+#[path = "macos.rs"]
+mod platform;
+#[cfg(target_os = "linux")]
+#[path = "linux.rs"]
+mod platform;
+#[cfg(windows)]
+#[path = "windows.rs"]
+mod platform;
+
+use crate::{root, ui};
+use anyhow::{Context, Result, ensure};
+use craft_adapter::APPS;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    collections::HashSet,
+    fs,
+    path::Path,
+    process::Command,
+    time::{Duration, Instant},
+};
+
+#[derive(Default, Serialize, Debug)]
+struct Sample {
+    source: &'static str,
+    visible: Vec<(u32, u64)>,
+    taskbar: Vec<u32>,
+}
+impl Sample {
+    fn new(source: &'static str) -> Self {
+        Self {
+            source,
+            ..Default::default()
+        }
+    }
+    fn verify(&self, shell: u32, original: &mut Option<u64>) -> Result<()> {
+        ensure!(
+            self.visible.len() == 1 && self.visible[0].0 == shell,
+            "Expected one visible Cutroom window. Observed {self:?}"
+        );
+        ensure!(
+            self.taskbar.is_empty(),
+            "An editor has its own Dock/taskbar entry: {self:?}"
+        );
+        let id = self.visible[0].1;
+        ensure!(
+            *original.get_or_insert(id) == id,
+            "The host window was replaced."
+        );
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Stage {
+    tab: usize,
+    pids: Vec<u32>,
+    name: String,
+    elapsed_ms: Option<f64>,
+}
+
+fn observe(dir: &Path, process: &mut std::process::Child) -> Result<Vec<Stage>> {
+    let shell = process.id();
+    let mut window = None;
+    let mut stages = vec![];
+    let start = Instant::now();
+    loop {
+        let n = stages.len();
+        let request = dir.join(format!("stage-{n}.json"));
+        if request.is_file() {
+            let stage: Stage = serde_json::from_slice(&fs::read(request)?)?;
+            ensure!(
+                stage.pids.len() == APPS.len()
+                    && !stage.pids.contains(&shell)
+                    && !stage.pids.contains(&0)
+                    && stage.pids.iter().collect::<HashSet<_>>().len() == APPS.len(),
+                "Expected six independent editors at {}.",
+                stage.name
+            );
+            let mut samples = vec![];
+            for _ in 0..3 {
+                let sample = platform::sample(shell, &stage.pids)?;
+                sample.verify(shell, &mut window)?;
+                samples.push(sample);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            println!(
+                "{} · {} · shell {shell}, window {} · 6 editors · no editor windows or Dock/taskbar entries · switch {:?} ms",
+                stage.name,
+                samples[0].source,
+                window.unwrap(),
+                stage.elapsed_ms
+            );
+            project::save_json(&dir.join(format!("observed-{n}.json")), &samples)?;
+            stages.push(stage);
+        }
+        if let Some(code) = process.try_wait()? {
+            ensure!(code.success(), "The native window test exited with {code}.");
+            break;
+        }
+        ensure!(
+            start.elapsed() < Duration::from_secs(240),
+            "The window test timed out."
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(stages)
+}
+
+pub fn check() -> Result<()> {
+    for app in APPS {
+        ensure!(
+            app.desktop().is_file(),
+            "Build the {} editor with just desktop first.",
+            app.slug()
+        );
+    }
+    ui::build_shell()?;
+    let dir = ui::fresh("single-window-check")?;
+    let (project, _) = render_farm::import(
+        &root().join("fixtures/launch-demo"),
+        &dir,
+        "mock",
+        &render_farm::Queue::default(),
+    )?;
+    println!("Checking {} in {}", craft_host::BACKEND, dir.display());
+    let mut process = Command::new(ui::executable("shell"))
+        .env("CUTROOM_DATA_DIR", dir.join("profile"))
+        .env_remove("CUTROOM_PANE_PICKER")
+        .env_remove("CUTROOM_IDLE_MINUTES")
+        .arg("--pro")
+        .arg("--single-window-check")
+        .arg(&dir)
+        .arg(&project.root)
+        .spawn()?;
+    let observed = observe(&dir, &mut process);
+    if observed.is_err() {
+        let _ = process.kill();
+        let _ = process.wait();
+    }
+    let stages = observed?;
+    let data: Value = serde_json::from_slice(&fs::read(dir.join("smoke.json"))?)?;
+    ensure!(
+        data["error"].is_null(),
+        "Window test stopped: {}",
+        data["error"]
+    );
+    #[cfg(target_os = "macos")]
+    ensure!(
+        data["owned_sheet"] == true,
+        "Missing native file sheet ownership check."
+    );
+    let expected = [
+        "studio",
+        "video",
+        "motion",
+        "photo",
+        "sound",
+        "vector",
+        "animation",
+        "returned",
+        "resized",
+        "recovered",
+    ];
+    ensure!(
+        stages.iter().map(|s| s.name.as_str()).eq(expected),
+        "Missing window samples."
+    );
+    let before: Vec<u32> = serde_json::from_value(data["before_reopen"].clone())?;
+    ensure!(
+        before.len() == APPS.len() && before.iter().all(|pid| !stages[0].pids.contains(pid)),
+        "The clean project did not reopen all editors automatically."
+    );
+    let mut seen = HashSet::new();
+    for (i, stage) in stages.iter().enumerate() {
+        let shot = &data["shots"][&stage.name];
+        ensure!(
+            stage.tab == if i <= 6 { i } else { 1 } && shot["tab"] == stage.tab,
+            "Wrong persona."
+        );
+        if (1..=7).contains(&i) {
+            ensure!(
+                stage
+                    .elapsed_ms
+                    .is_some_and(|ms| (0.0..100.0).contains(&ms)),
+                "The {} workspace took {:?} ms to switch.",
+                stage.name,
+                stage.elapsed_ms
+            );
+        }
+        if i < 9 {
+            ensure!(
+                stage.pids == stages[0].pids,
+                "An editor restarted during a tab switch."
+            );
+        }
+        if stage.tab == 0 {
+            continue;
+        }
+        ensure!(shot["full"] == true, "Missing editor pane.");
+        let bounds: [u32; 4] = serde_json::from_value(shot["pane_pixels"].clone())?;
+        let image = image::open(dir.join(format!("{}.png", stage.name)))?.to_rgb8();
+        ensure!(
+            bounds[2] <= image.width()
+                && bounds[3] <= image.height()
+                && bounds[2] > bounds[0] + 600
+                && bounds[3] > bounds[1] + 400
+                && ui::contrast(&image, bounds) > 100,
+            "Empty {} pane.",
+            stage.name
+        );
+        let pixels: Vec<_> = (bounds[1]..bounds[3])
+            .step_by(13)
+            .flat_map(|y| (bounds[0]..bounds[2]).step_by(13).map(move |x| (x, y)))
+            .map(|(x, y)| image.get_pixel(x, y).0)
+            .collect();
+        ensure!(
+            pixels.iter().collect::<HashSet<_>>().len() > 20,
+            "Flat pane."
+        );
+        if i <= 6 {
+            ensure!(seen.insert(pixels), "An editor displayed the previous tab.");
+        }
+    }
+    ensure!(
+        stages[9].pids[0] != stages[8].pids[0] && stages[9].pids[1..] == stages[8].pids[1..],
+        "Crash recovery should replace only Video."
+    );
+    ensure!(
+        data["shots"]["resized"]["pane_pixels"] != data["shots"]["returned"]["pane_pixels"],
+        "Resize was not presented."
+    );
+    let checks = data["pane_checks"]
+        .as_array()
+        .context("Missing routed input evidence.")?;
+    ensure!(
+        checks
+            .iter()
+            .map(|v| v["tool"].as_str().unwrap_or_default())
+            .eq(["Selection", "Razor", "Selection"]),
+        "The actual editor missed pointer or keyboard input."
+    );
+    println!(
+        "Passed · one native window · six live GPU surfaces · routed pointer and key · resize · crash and restart"
+    );
+    Ok(())
+}
+
+#[test]
+fn rejects_floating_windows_taskbar_entries_and_replaced_hosts() {
+    let mut sample = Sample::new("test");
+    let mut id = None;
+    assert!(sample.verify(55, &mut id).is_err());
+    sample.visible.push((55, 1));
+    sample.verify(55, &mut id).unwrap();
+    sample.visible.push((66, 2));
+    assert!(sample.verify(55, &mut id).is_err());
+    sample.visible.pop();
+    sample.taskbar.push(66);
+    assert!(sample.verify(55, &mut id).is_err());
+    sample.taskbar.clear();
+    sample.visible[0].1 = 3;
+    assert!(sample.verify(55, &mut id).is_err());
+}

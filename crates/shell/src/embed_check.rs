@@ -21,6 +21,7 @@ pub enum Check {
     Crash,
     Crashed,
     Recovered,
+    CancelSave,
 }
 #[derive(Default)]
 pub struct Checks {
@@ -92,7 +93,7 @@ impl Checks {
             self.original_pid = Some(pid);
         }
         ensure!(
-            (Some(pid) == self.original_pid) != (step == Recovered),
+            (Some(pid) == self.original_pid) != matches!(step, Recovered | CancelSave),
             "Unexpected editor process change."
         );
         if let Some(prev) = self.previous {
@@ -165,6 +166,29 @@ fn exercise(
         }))
     })?;
     proof["size_points"] = state["window"].clone();
+    if step == CancelSave {
+        let has_cancel = |session: &mut Session| -> Result<bool> {
+            let controls = session.execute(Elements("quit."))?;
+            Ok(controls.as_array().is_some_and(|buttons| {
+                buttons
+                    .iter()
+                    .any(|w| w["id"] == "quit.cancel" && w["enabled"] == true)
+            }))
+        };
+        until(|| has_cancel(&mut session))?;
+        session.execute(Screenshot(&output.join("video-save-prompt.png")))?;
+        session.execute(Click("quit.cancel"))?;
+        until(|| Ok(!has_cancel(&mut session)?))?;
+        ensure!(
+            session.execute(Inspect)?["dirty"] == true
+                && session
+                    .execute(Timeline)?
+                    .to_string()
+                    .contains("Recovery proof"),
+            "Cancelling Video's save decision lost the recovered edit."
+        );
+        proof["cancelled_save"] = json!(true);
+    }
     let tools = session.execute(Elements("tools."))?;
     let razor = tools
         .as_array()

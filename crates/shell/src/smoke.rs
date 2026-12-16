@@ -26,6 +26,12 @@ impl egui::DroppedFile for DropPath {
 
 #[derive(Debug, Clone, Copy)]
 enum Step {
+    ReopenClean,
+    #[cfg(target_os = "macos")]
+    OwnedSheet,
+    Window(usize, &'static str),
+    ReadTool(&'static str),
+    KillVideo,
     Capture(&'static str),
     Click(&'static str),
     Workflow(usize),
@@ -46,6 +52,7 @@ enum Step {
     Recording,
 }
 enum Input {
+    Project(PathBuf),
     Pointer(Pos2, bool),
     Text(&'static str),
     Key(Key, bool),
@@ -55,6 +62,7 @@ enum Input {
 }
 
 pub struct Smoke {
+    pub audit: crate::single_window::Audit,
     dir: PathBuf,
     actions: VecDeque<Step>,
     checks: Checks,
@@ -66,11 +74,16 @@ pub struct Smoke {
     integration: Vec<f64>,
     was_indexing: bool,
     changed: Instant,
+    dialog: Option<crate::app::Dialog>,
+    dialog_changed: Instant,
     done: bool,
     minimizing: Option<mpsc::Receiver<bool>>,
     minimized: bool,
 }
 impl Smoke {
+    pub fn finished(&self) -> bool {
+        self.done
+    }
     #[cfg(feature = "gpu-tests")]
     pub fn record_gpu_frame(&mut self, elapsed: Duration) {
         self.integration.push(elapsed.as_secs_f64() * 1000.);
@@ -140,7 +153,7 @@ impl Smoke {
             Capture("modules"),
             Click("Manage"),
             Capture("manage"),
-            Click("Sessions"),
+            Click("Performance"),
             Click("After 10 sec"),
             Capture("session-settings"),
             Click("Agents"),
@@ -319,6 +332,7 @@ impl Smoke {
             Capture("enabled"),
         ]);
         Self {
+            audit: Default::default(),
             dir,
             actions,
             checks: Checks::default(),
@@ -330,6 +344,8 @@ impl Smoke {
             integration: vec![],
             was_indexing: false,
             changed: Instant::now(),
+            dialog: None,
+            dialog_changed: Instant::now(),
             done: false,
             minimizing: None,
             minimized: false,
@@ -497,6 +513,54 @@ impl Smoke {
         ]);
         test
     }
+    pub fn single_window(dir: PathBuf) -> Self {
+        use Step::*;
+        let mut test = Self::new(dir);
+        test.audit.enabled = true;
+        test.actions = VecDeque::from([
+            ReopenClean,
+            Window(0, "studio"),
+            Capture("studio"),
+            Shortcut(Key::Num2),
+            Window(1, "video"),
+            Capture("video"),
+            ReadTool("Selection"),
+            ReadTool("Razor"),
+            ReadTool("Selection"),
+            #[cfg(target_os = "macos")]
+            Shortcut(Key::O),
+            #[cfg(target_os = "macos")]
+            OwnedSheet,
+            Shortcut(Key::Num3),
+            Window(2, "motion"),
+            Capture("motion"),
+            Shortcut(Key::Num4),
+            Window(3, "photo"),
+            Capture("photo"),
+            Shortcut(Key::Num5),
+            Window(4, "sound"),
+            Capture("sound"),
+            Shortcut(Key::Num6),
+            Window(5, "vector"),
+            Capture("vector"),
+            Shortcut(Key::Num7),
+            Window(6, "animation"),
+            Capture("animation"),
+            Shortcut(Key::Num2),
+            Window(1, "returned"),
+            Capture("returned"),
+            Resize,
+            Window(1, "resized"),
+            Capture("resized"),
+            KillVideo,
+            Probe(Check::Crashed),
+            Capture("restart"),
+            Click("Restart"),
+            Window(1, "recovered"),
+            Capture("recovered"),
+        ]);
+        test
+    }
     pub fn embed(dir: PathBuf) -> Self {
         use Check::*;
         use Step::*;
@@ -539,7 +603,7 @@ impl Smoke {
             Click("Quick tools"),
             Capture("quick-return"),
             Plus,
-            Click("Sessions"),
+            Click("Performance"),
             Click("After 10 sec"),
             Capture("running-session"),
             Click("Done"),
@@ -550,9 +614,13 @@ impl Smoke {
             QuitRequest,
             Capture("quit-guard"),
             Click("Stay here"),
-            Click("Close session"),
+            QuitRequest,
+            Click("Save or discard…"),
+            Probe(CancelSave),
+            Click("Quick tools"),
+            Click("Revert"),
             Capture("close-session"),
-            Click("Close editor"),
+            Click("Discard changes"),
             Capture("released"),
             Click("Full editor"),
             SavedEditor,
@@ -564,16 +632,15 @@ impl Smoke {
         ]);
         test
     }
-    pub fn input(&mut self, raw: &mut RawInput, isolated: bool) {
-        // Production never enters this path. Let the scripted pointer own the
-        // screenshot harness without swallowing native close/window events.
-        // The separate embedding harness still exercises physical input.
-        if isolated {
-            raw.events.clear();
-            raw.dropped_files.clear();
-            raw.hovered_files.clear();
-        }
+    pub fn input(&mut self, raw: &mut RawInput) {
+        // Keep native window, focus and viewport events. Only scripted
+        // gestures should edit these disposable test documents.
+        raw.events
+            .retain(|event| matches!(event, Event::WindowFocused(_)));
+        raw.dropped_files.clear();
+        raw.hovered_files.clear();
         match self.input.pop_front() {
+            Some(Input::Project(path)) => raw.dropped_files.push(Arc::new(DropPath(path))),
             Some(Input::QuitRequest) => raw
                 .viewports
                 .entry(raw.viewport_id)
@@ -591,7 +658,10 @@ impl Smoke {
                 });
             }
             Some(Input::Key(key, pressed)) => {
-                let command = key != Key::Escape;
+                let command = !matches!(key, Key::Escape | Key::V);
+                if pressed && command && self.audit.enabled && key != Key::O {
+                    self.audit.started = Some(Instant::now());
+                }
                 let modifiers = Modifiers {
                     command,
                     ctrl: command && !cfg!(target_os = "macos"),
@@ -628,7 +698,9 @@ impl Smoke {
         self.done = true;
         let summary = json!({"error":failure,"project":studio.project.as_ref().map(|p|&p.root),"agent":studio.agent,
             "index_frames_ms":self.times,"integration_cpu_ms":self.integration,
-            "first_frame_ms":studio.first_frame,"minimized":self.minimized,"shots":self.shots,"embedding":self.checks.results});
+            "first_frame_ms":studio.first_frame,"minimized":self.minimized,"shots":self.shots,"embedding":self.checks.results,
+            "pane_checks":self.audit.input,"owned_sheet":self.audit.owned_sheet,
+            "before_reopen":self.audit.before_reopen});
         if let Err(e) = project::save_json(&self.dir.join("smoke.json"), &summary) {
             eprintln!("Cannot write smoke report: {e}");
         }
@@ -644,6 +716,11 @@ impl Smoke {
     ) {
         if self.done {
             return;
+        }
+        self.audit.presented(studio, ui.ctx());
+        if self.dialog != studio.dialog {
+            self.dialog = studio.dialog;
+            self.dialog_changed = Instant::now();
         }
         if indexing {
             self.times.push(duration.as_secs_f64() * 1000.);
@@ -671,6 +748,7 @@ impl Smoke {
         }
         if !self.input.is_empty()
             || studio.busy.is_some()
+            || studio.dialog == Some(crate::app::Dialog::Checking)
             || studio.store.updates.busy()
             || !studio.store.ready
         {
@@ -688,6 +766,85 @@ impl Smoke {
             return self.finish(ui.ctx(), studio, Some(format!("Timed out before {next:?}")));
         }
         match next {
+            Step::ReopenClean => {
+                if self.changed.elapsed() > Duration::from_secs(60) {
+                    return self.finish(
+                        ui.ctx(),
+                        studio,
+                        Some("The six clean editors did not warm.".into()),
+                    );
+                }
+                let Some(pids) = (1..=craft_adapter::APPS.len())
+                    .map(|n| {
+                        let editor = studio.editors.tabs.get(&n)?;
+                        let state = editor.status();
+                        (state.phase == craft_host::Phase::Ready && editor.has_frame())
+                            .then_some(state.pid?)
+                    })
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    return;
+                };
+                let Some(project) = &studio.project else {
+                    return;
+                };
+                self.audit.before_reopen = pids;
+                eprintln!("Reopening the clean test project with all six editors warm.");
+                self.input.push_back(Input::Project(project.root.clone()));
+            }
+            #[cfg(target_os = "macos")]
+            Step::OwnedSheet => {
+                if self.changed.elapsed() > Duration::from_secs(12) {
+                    return self.finish(
+                        ui.ctx(),
+                        studio,
+                        Some("Video did not open an owned sheet or return from it.".into()),
+                    );
+                }
+                match self.audit.cancel_file_sheet(frame) {
+                    Ok(true)
+                        if !studio.sheets.active()
+                            && studio
+                                .editors
+                                .tabs
+                                .get(&1)
+                                .is_some_and(|e| !e.checking_files()) => {}
+                    Ok(_) => return,
+                    Err(e) => {
+                        return self.finish(ui.ctx(), studio, Some(format!("File sheet: {e}")));
+                    }
+                }
+            }
+            Step::Window(tab, name) => {
+                match self
+                    .audit
+                    .sample(&self.dir, studio, tab, name, self.changed.elapsed())
+                {
+                    Ok(true) => (),
+                    Ok(false) => return,
+                    Err(e) => return self.finish(ui.ctx(), studio, Some(format!("Window: {e:#}"))),
+                }
+            }
+            Step::ReadTool(tool) => match self.audit.probe(studio, tool, self.changed.elapsed()) {
+                Ok(None) => return,
+                Ok(Some(Some(pos))) => {
+                    for down in [true, false] {
+                        self.input.push_back(Input::Pointer(pos, down));
+                    }
+                }
+                Ok(Some(None)) if tool == "Razor" => {
+                    for down in [true, false] {
+                        self.input.push_back(Input::Key(Key::V, down));
+                    }
+                }
+                Ok(Some(None)) => (),
+                Err(e) => return self.finish(ui.ctx(), studio, Some(format!("Input: {e:#}"))),
+            },
+            Step::KillVideo => {
+                if let Err(e) = studio.editors.tabs[&1].crash_check() {
+                    return self.finish(ui.ctx(), studio, Some(format!("Crash: {e}")));
+                }
+            }
             Step::SavedEditor => {
                 let Some(video) = studio.editors.tabs.get(&1) else {
                     return self.finish(ui.ctx(), studio, Some("Missing saved editor.".into()));
@@ -706,12 +863,14 @@ impl Smoke {
                     );
                 }
                 if state.phase != craft_host::Phase::Ready
+                    || state.saved != Some(true)
                     || !state
                         .window
                         .is_some_and(|window| video.pane().matches(&window))
                 {
                     return;
                 }
+                eprintln!("The reopened Video timeline reports no unsaved changes.");
             }
             Step::Retired => {
                 if self.changed.elapsed().as_secs() > 35 {
@@ -900,7 +1059,11 @@ impl Smoke {
                 }
                 // A high refresh rate can fit several repaints inside egui's
                 // fade-in. Wait for the actual painted window to settle.
-                if self.changed.elapsed().as_secs_f32() < ui.style().animation_time + 0.08 {
+                // Asynchronous document checks can replace a progress dialog
+                // long after the initiating click. Wait for the resulting
+                // dialog too, without resetting the operation timeout.
+                let last_transition = self.changed.max(self.dialog_changed);
+                if last_transition.elapsed().as_secs_f32() < ui.style().animation_time + 0.08 {
                     return;
                 }
                 if name == "hook-preview"
@@ -964,6 +1127,8 @@ impl Smoke {
                     })
                 });
                 let workspace = json!({
+                    "pane_pixels":studio.editors.compositor.presented(studio.persona)
+                        .map(|r|crate::single_window::pixels(r,ui.ctx().pixels_per_point())),
                     "requested":studio.brief.versions, "selection":studio.selected,
                     "dirty_board":studio.board_changes.pending().is_some(),
                     "viewer":studio.exports.as_ref().map(|v| json!({

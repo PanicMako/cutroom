@@ -1,6 +1,7 @@
-//! The private dock protocol carries only placement, visibility and window
-//! acknowledgments. All editor operations, including tests, use craft-adapter.
+//! The private pane protocol carries viewport, input and frame ownership.
+//! Editor operations, including tests, stay on craft-adapter's public transports.
 use anyhow::{Result, ensure};
+use cutroom_pane::{Bounds, Inbox, Input, Reply, Turn, read, send};
 use serde::{Deserialize, Serialize};
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -65,9 +66,15 @@ impl Listener {
             .map_err(|_| anyhow::anyhow!("Unable to initialize a private connection."))?;
         let nonce = hex::encode(bytes);
         cmd.env("CUTROOM_EMBED", socket.local_addr()?.port().to_string())
-            .env("CUTROOM_EMBED_DOCK", "1")
+            .env("CUTROOM_SURFACE", cutroom_pane::ABI)
             .env("CUTROOM_EMBED_NONCE", &nonce);
         Ok(Self { socket, nonce })
+    }
+    pub fn inbox(&self) -> Result<Inbox> {
+        Inbox::new(&self.nonce)
+    }
+    pub(super) fn nonce(&self) -> String {
+        self.nonce.clone()
     }
     pub fn accept(&self) -> Result<Option<Dock>> {
         let (stream, addr) = match self.socket.accept() {
@@ -98,6 +105,60 @@ pub struct Dock {
     serial: u64,
 }
 impl Dock {
+    pub fn exchange(
+        &mut self,
+        pane: Pane,
+        input: Input,
+        sheets: &crate::dialog::Broker,
+    ) -> Result<(Window, Reply)> {
+        cutroom_pane::validate(pane.size)?;
+        let [x, y] = pane.position;
+        let [w, h] = pane.size;
+        self.serial += 1;
+        let bounds = Bounds(self.serial, pane.visible, x, y, w, h, pane.front);
+        send(self.io.get_mut(), &Turn { bounds, input })?;
+        // A synchronous picker pauses only the editor process. Wait without
+        // counting a user-held sheet as a missed frame or health response.
+        loop {
+            match self.io.fill_buf() {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                    ) && sheets.waiting() =>
+                {
+                    continue;
+                }
+                other => {
+                    other?;
+                    break;
+                }
+            }
+        }
+        let reply: Reply = read(&mut self.io)?;
+        ensure!(
+            reply.serial == self.serial
+                && (0.25..=8.).contains(&reply.scale)
+                && reply.picture.is_none_or(|p| p.size == pane.size),
+            "Invalid pane frame."
+        );
+        let window = Window {
+            serial: reply.serial,
+            accessory: reply.accessory,
+            visible: reply.visible,
+            decorated: reply.decorated,
+            position: reply.position,
+            size: reply.size,
+            focus: reply.focus,
+            scale: reply.scale,
+            shortcut: reply.shortcut,
+        };
+        ensure!(
+            pane.matches(&window),
+            "The editor returned the wrong viewport."
+        );
+        Ok((window, reply))
+    }
     pub fn place(&mut self, pane: Pane) -> Result<Window> {
         let Pane {
             position: [x, y],
@@ -118,7 +179,7 @@ impl Dock {
         if self.serial == 1 {
             self.io
                 .get_mut()
-                .set_read_timeout(Some(crate::PING_PERIOD * 3))?;
+                .set_read_timeout(Some(Duration::from_secs(25)))?;
         }
         ensure!(
             window.serial == self.serial && window.scale.is_finite() && window.scale > 0.,

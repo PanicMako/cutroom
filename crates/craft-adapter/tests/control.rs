@@ -104,6 +104,14 @@ fn idle_close_requires_a_complete_clean_document_list() -> Result<()> {
     let folder = tempfile::tempdir()?;
     for app in [App::Vector, App::Photo, App::Animation] {
         let mut session = Session::headless(app, folder.path())?;
+        assert_eq!(
+            session.saved(&json!({"documents":[{"dirty":false}, {}]})),
+            None
+        );
+        for dirty in [false, true] {
+            let docs = json!({"documents":[{"dirty":false}, {"dirty":dirty}]});
+            assert_eq!(session.saved(&docs), (app == App::Vector).then_some(!dirty));
+        }
         for unknown in [
             json!({}),
             json!({"dirty":false}),

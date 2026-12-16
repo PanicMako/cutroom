@@ -47,7 +47,11 @@ fn health_requires_consecutive_misses() {
     assert!(!h.needs_restart());
 }
 
+mod dialog;
 mod dock;
+pub use cutroom_pane::dialog::{Kind as SheetKind, Request as SheetRequest};
+pub use dialog::Sheet;
 mod supervisor;
+pub use cutroom_pane::{BACKEND, BACKENDS, Clipboard, Gpu, Input, Output, Texture, readback};
 pub use dock::{Pane, Window};
 pub use supervisor::{Editor, Launch, Phase, Snapshot};

@@ -148,14 +148,24 @@ impl Session {
         {
             return false;
         }
+        self.saved(ui) == Some(true)
+    }
+    /// An authoritative answer for *all* open documents. Unknown is different
+    /// from dirty. Photo and Animation negotiate close through the viewport.
+    pub fn saved(&mut self, ui: &Value) -> Option<bool> {
+        if !ui.is_object() {
+            return None;
+        }
         match self.app {
-            App::Video | App::Motion | App::Sound => self
-                .execute(Intent::Inspect)
-                .is_ok_and(|project| project["dirty"] == false),
+            App::Video | App::Motion | App::Sound => {
+                let project = self.execute(Intent::Inspect).ok()?;
+                project["dirty"].as_bool().map(|dirty| !dirty)
+            }
             App::Vector => ui["documents"]
-                .as_array()
-                .is_some_and(|docs| docs.iter().all(|d| d["dirty"] == false)),
-            App::Photo | App::Animation => false,
+                .as_array()?
+                .iter()
+                .try_fold(true, |saved, doc| Some(!doc["dirty"].as_bool()? && saved)),
+            App::Photo | App::Animation => None,
         }
     }
     /// Progress is None on a heartbeat. Returning an error cancels this session's worker.

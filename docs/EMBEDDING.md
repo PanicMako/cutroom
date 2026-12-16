@@ -1,134 +1,55 @@
-# Embedding Craft apps inside the Cutroom window
+# Windowless editors
 
-## What opens a window
+Cutroom owns the native application window. Each enabled editor is a separate process with its own egui, wgpu, project, undo history and preferences. It draws **inside the host framebuffer**. Moving, clipping, hiding or minimizing the host always affects the same composited pixels. There is no editor window to reorder. This is tier 3 on the three backends below. See [the redesign log](../PROGRESS.md#single-window-redesign) for actual native test coverage.
 
-Selecting an editor tab shows Cutroom's own [quick tools](RENDERING.md#quick-tools).
-Opening a project, moving the playhead, rendering a preview and switching
-between tools keep this one window. Background CLI processes have no desktop UI.
+## Build and check
 
-Choose **Full editor** or **Open in Video** to open a professional editor in
-the pane. **Live** is an explicit opt-in for watching a timeline being built.
-These modes use the tier 1 implementation below. The embedded controls belong
-to the upstream editor and retain its own appearance and keyboard behavior.
-The shell's theme stays active around the pane.
+```sh
+just sources
+just patch-check
+just desktop
+just editor-probes
+just single-window-check
+just embed-check
+```
 
-- **Quick tools** hides the full editor and preserves its session. A dot below
-  a tool in Pro and **Session open** in **+ → Editors** identify these sessions.
-- **+ → Sessions** lists active editors and their documents. Choose **Resume**
-  to return to an editor. **Close session** releases the desktop process. Save the document first.
-  The action is also under **+ → Editors → Manage**. When switching projects
-  or quitting with sessions open, choose **Resume** to return and save work.
-- If a window manager hides a dock, use **Bring editor forward**. The control
-  under the dock also lets you return directly to quick tools.
+Install the [pinned CLI dependencies](UPSTREAM_NOTES.md) as well. The desktop builder accepts a list such as `just desktop video motion`. It checks HEAD and the tag against the exact SHA, applies the patch in a disposable Git archive, copies [cutroom-pane](../crates/pane/) as a path dependency and builds with the original dependency versions under `--locked`. Neither the developer checkout nor a user's installed standalone editor is modified. The fingerprint covers the pin, patch and helper. Each patch stays below 300 changed lines including the lockfile. The editor compiles the helper against *its own* upstream egui and eframe patch table. The dependency versions stay isolated by process.
 
-## Design options
+`CUTROOM_EMBED` identifies a loopback port. When it is absent the editor uses the original eframe entry point and file services. When present, the guest requires the surface ABI, a random per-launch challenge and a live parent connection. The host rejects pre-redesign binaries before launching them. Failed imports, incompatible versions and crashes lead to recovery in the same pane. **No floating window fallback** is permitted. There is no tier 2 fallback implemented for devices that lack compatible GPU sharing.
 
-Upstream apps are native egui + wgpu. There's no web view, so iframes are out. Each app is a
-separate process (see ARCHITECTURE.md). Pick the highest tier that works per OS and record it.
+## Rendering and ownership
 
-## Tier 3 (target): shared GPU surface plus input forwarding
-- The Craft app, when started with `CUTROOM_EMBED=<socket path>`, renders its egui output into
-  an offscreen texture that's shared with the shell:
-  - macOS: an `IOSurface`-backed `MTLTexture`. Send the IOSurface ID (or mach port) over the socket.
-  - Windows: a D3D12 shared NT handle (`CreateSharedHandle`). Duplicate it into the shell process.
-  - Linux: a dmabuf fd (Vulkan `VK_EXT_external_memory_dma_buf`), sent with `SCM_RIGHTS`.
-- The shell imports the texture into its own wgpu device (via the `wgpu-hal` interop for each
-  backend) and draws it as the pane's content.
-- Input: the shell sends raw pointer, keyboard, IME, scroll and modifier events over the socket.
-  The patch injects them into the app's egui `RawInput` each frame.
-- Resize: the shell sends the pane size and scale factor. The app reallocates the shared texture.
-- Frame pacing: the app signals frame-ready on the socket (or with a shared fence) and the shell
-  repaints. Show the latest frame. Never block the shell's UI thread.
-- Clipboard, cursor shape, file drag-and-drop and native dialogs are proxied through the socket. File
-  dialogs open in the shell.
-- The patch lives in `patches/<app>/embed.patch` and should mostly touch the eframe/winit startup
-  (swap the window surface for the offscreen target). Keep it small and generic, and write it
-  so it can be upstreamed as an `--embed` feature.
+The editor runs its original app creator, input hook, logic, UI, wgpu callbacks, screenshot callbacks and exit handler. The integration uses the public, documentation-hidden `CreationContext::_new_kittest` and `Frame::_new_kittest` constructors in eframe 0.37. The helper supplies a real offscreen device, queue, render state, physical dimensions, scale and egui context. The constructors do not provide a winit window or eframe storage. Changes to this interface need another build and a native test before a pin can be promoted. The guest does not run a second desktop event loop. Calls that require a native editor window, such as moving the window from its title bar, have no separate window to act on.
 
-## Tier 2: native child window
-- Windows: `SetParent` the app's HWND into the pane HWND as `WS_CHILD`, borderless.
-- Linux X11: `XReparentWindow`. Wayland: not possible this way, so use tier 1 or 3.
-- macOS: a cross-process child NSWindow isn't supported, so skip.
-- Needs a tiny patch, or an env var, for borderless startup and the parent handle.
+The host worker sends a numbered turn containing bounds and input. The guest paints RGBA8 when dirty and completes its GPU submission before returning a numbered picture. A new resource handle is required on initial allocation or resize. The host imports on the same backend, copies to its own reusable sampling texture and completes the transfer before the next turn gives the guest write access. Per-turn completion provides ordering on both queues. The UI thread never waits for that handshake. It registers the latest local texture in the eframe renderer and paints with a pane clip rect. Old bindings are unregistered when replaced. Normal frame transport performs no CPU pixel readback. Explicit screenshots and the integrity tests request readbacks.
 
-## Tier 1 (required fallback): docked borderless window
-- Start the app borderless (patch: `with_decorations(false)` when `CUTROOM_EMBED_DOCK=1`).
-- The shell keeps the app window glued to the pane rectangle: it follows moves, resizes, minimize, Space
-  or desktop changes, and z-order. It hides the window when its tab isn't active.
-- macOS: set the window level and collection behavior to move with the shell. Use the
-  Accessibility API only if the user grants it. Otherwise position it through the patch over the socket.
+| Backend | Exchange and cleanup |
+|---|---|
+| macOS Metal | A private IOSurface backs an RGBA Metal texture. The guest sends a Mach send right to a random bootstrap service. The receiver checks the kernel audit trailer against the supervised PID, validates the descriptor and releases the received right. The two processes retain the surface while needed. Destroying the receive right retires the bootstrap service. The editor uses accessory activation policy. |
+| Windows D3D12 | A committed shareable texture has an unnamed NT handle. The host duplicates the handle from the supervised process, opens and validates the resource, and closes the duplicate. Both queues hand ownership back in COMMON state. The guest retains its original handle for the allocation lifetime. |
+| Linux Vulkan | Two Vulkan image transfers use a tightly packed device allocation, avoiding incompatible image tilings. Prefer `VK_EXT_external_memory_dma_buf`. A driver with only opaque external file descriptors can use `VK_KHR_external_memory_fd`. A Unix socket passes the descriptor through SCM_RIGHTS. Check peer PID, device and driver UUIDs, dimensions and memory type. Queue-family release and acquire barriers bracket the transfer. Successful imports take ownership of the descriptor. This path uses neither global desktop coordinates nor XWayland. |
 
-## Health
-- craft-host pings each app's control channel every 2 s. If 3 pings are missed, the pane shows
-  "Video stopped responding → Restart", and the project autosave is reloaded.
-- Full editors start on request. The idle interval is configurable.
+Both devices must support the chosen exchange on the same GPU. A missing feature, unsupported driver, wrong sender, stale picture or oversize allocation fails closed. There is no pixel streaming over the control connection. The shared-surface channel never sends an editor command. All application intents go through [craft-adapter](../crates/craft-adapter/) and the CLI, MCP bridge or authenticated public control endpoint.
 
-## embed-check (xtask)
-Launches the shell plus FilmCraft and verifies: the pane is non-blank and shows a known
-FilmCraft widget (via `ui_inspect`); a synthetic click on a known widget takes effect (via
-control-channel state); resizing works; switching tabs and back keeps the state; and killing
-the process shows Restart and restart recovers.
+## Input, sheets and focus
 
-## Running the dock implementation
+- Mouse, captured drags, precision scrolling, zoom, rotation, touch, modifiers, keyboard, IME composition, clipboard and file drops are routed against the last presented pane. Keep the shell's persona and settings shortcuts. While a host popup, file sheet or modal owns input, it takes priority over the guest. Route cursor shapes, copy and paste requests, and IME rectangles back to the host.
+- Convert pane-local points to editor coordinates at the current display scale, including guest zoom and the fit factor for narrow panes. Surface allocation stays at the exact physical pixel dimensions. Forward the same scale to the editor on resize. Leave each upstream toolbar, icon, widget and document renderer unchanged.
+- egui viewports are embedded in the root. Photo and Vector use the upstream in-pane file chooser. Other file requests travel over a separate authenticated connection so a synchronous picker cannot block the host renderer. On macOS and Windows create the native picker with the Cutroom frame as parent. On Linux use the in-window browser to prevent an unowned helper launching if a desktop portal is missing. `CUTROOM_PANE_PICKER=1` also selects that browser elsewhere. Directory reads and save-path checks run on workers. Never let a hidden guest put a picker over the active workspace.
 
-Run `just sources`, provision the pinned CLIs, then run `just patch-check` and
-`just desktop video`. With no argument `just desktop` builds all six. Set
-`CUTROOM_PYTHON` to a Python 3.11+ executable if needed. The script checks both
-the tag and HEAD against the pin. It extracts that exact commit into the ignored
-build directory, applies only the corresponding embed patch, builds with the
-upstream lockfile and publishes the executable next to its CLI. Source checkouts
-remain untouched. `cargo xtask embed-check` needs the generated fixtures and
-the Video desktop. It builds a missing Video desktop from the local pinned
-checkout. `just embed-check` generates the fixtures too.
+## Documents, health and recovery
 
-This implementation uses tier 1. See [Progress](../PROGRESS.md) for the actual
-platforms exercised. The host provides a loopback listener port in
-`CUTROOM_EMBED`, sets `CUTROOM_EMBED_DOCK=1` and gives the new process a
-single-use random challenge. With either switch absent the app uses its own
-normal window settings. The private connection carries only physical bounds,
-visibility, level, focus and tab shortcuts. It never executes editor commands.
-The window reports its actual post-placement state and corrects unexpected
-moves at the next update. Mouse, keyboard, IME and native dialogs use the
-editor's normal input stack. On macOS the dock uses the accessory activation
-policy so the editor does not get a separate Dock icon. It follows the active
-Space and can join a full-screen Space. Desktop focus changes lower the
-window level. No Accessibility or screen recording permission is needed.
-Windows requests an editor window without a separate taskbar entry.
-On Linux, run an X11 session or enable XWayland. Native Wayland compositors
-do not expose global window placement.
+Enabled editors warm in Studio. An untitled workspace has a private profile before a project exists. Hidden editors keep the latest texture and service the control channel at low frequency. `--on-demand` starts in quick tools and only loads professional editors when requested. It is also used for the lightweight regression checks. Project and document identities determine recovery profiles.
 
-Supervisors check the public control endpoint every two seconds. A process
-exit, a dead window connection or three consecutive missed checks offer a
-restart. FilmCraft journals are isolated per project or document. Recovery
-also reopens the active sequence recorded by the supervisor. After 15 minutes
-away from that editor, a supervisor checks whether every document is saved
-before releasing the process. Change the delay to 10 seconds or keep sessions
-open in **+ → Sessions**. A task, a modal or a return to the editor invalidates
-a pending close. Revisiting an automatically closed session opens quick tools.
-Video, Motion and Sound report a project-level dirty flag.
-Vector reports each open document. Photo and Animation remain open until
-explicitly closed because a complete answer is unavailable over their current
-control surfaces. A failed read also keeps the editor open. Set
-`CUTROOM_IDLE_MINUTES` to override the local setting or use zero to keep sessions
-warm until explicitly closed. Save work before switching documents.
-Recovery of unsaved work depends on each editor's own journal support.
+Switching personas preserves open documents. Replacing a document, changing a module, opening a project or quitting checks the affected documents first. A worker reads the public saved state for Video, Motion, Sound and every Vector document. Photo and Animation require the application's own close decision. A cancellable close event also protects against a newly dirty project or a modal. The macOS embed hook keeps the editor's close decision and omits standalone AppKit termination. A refusal returns to the editor. For an unsaved project, **Save or discard…** opens the editor's own decision, including its Cancel option. After finishing the editor dialog, retry the original action. A missing response never implies consent to discard. Revert is a separate, confirmed action for a linked timeline.
 
-In Pro mode, turn on **Live**, return to Studio and approve a new storyboard.
-A blank Video tab builds the selected preview through the bridge while the
-other versions render headless. The builder checks for a clean empty document.
-The encoder reads the saved timeline in a separate process. Existing documents
-are never replaced by the agent's open tool. Agent-facing editor services on
-warm tabs use scoped, task-lifetime local sockets. The shell keeps the control
-credential and launches the matching CLI bridge.
+After 15 minutes of inactivity the host can release a document if the public API confirms all work is saved. Active jobs and modal interactions suspend this timer. A return invalidates an outstanding idle check. A newly linked render can replace a clean hidden editor through the same probe and close decision. A dirty, unknown, busy or deferred document stays put. Photo and Animation stay warm until an actual document transition, since neither exposes complete idle status. Change memory behavior under Performance or with `CUTROOM_IDLE_MINUTES`. Zero keeps editors warm. A process exit, lost surface or three missed health checks offers Restart. Active file requests suspend the health timeout. Video's journal can restore an unsaved timeline and the supervisor restores its active sequence. Other recovery depends on the editor's own journal support.
 
-The foreground acceptance harness uses disposable projects and profiles. It
-deliberately kills Video after adding an unsaved “Recovery proof” sequence,
-then restarts the editor. It records independent GPU readbacks of the shell and
-editor in a new folder under `out/embed-check`, plus actual window geometry,
-minimize, input, bridge and recovery results in `smoke.json`. For a separate geometry
-probe run `cargo run -p craft-host --example inspect -- 0`, replacing 0 with
-1 through 5 for Motion, Photo, Sound, Vector and Animation. Animation's public
-control surface only acknowledges the connection, so its check uses window
-bounds and visibility without an image readback.
-Use `just editor-probes` to run all six in sequence. Each one also checks
-the live MCP bridge against its private sample document.
+Live preview sends the selected storyboard to a clean blank Video project through the bridge while other versions render headlessly. The encoder reads the saved timeline. A generated preview, export or changed cut is linked to its own project document. An editor with other unsaved work always has priority over a new selection.
+
+## Acceptance evidence
+
+- `just editor-probes` generates temporary documents, exercises all six MCP bridges, checks hide, show, resize and actual texture pixels, and tests the guest close handler. Animation's control endpoint has no screenshot operation, so inspect its imported texture directly.
+- `cargo xtask single-window-check` launches a real native shell with private data. A separate observer enumerates CGWindowList and NSRunningApplication on macOS, EnumWindows and native window styles on Windows, or X11 EWMH client lists or a Wayland compositor tree on Linux. X11 needs an EWMH manager such as Openbox. Native Wayland enumeration requires Sway or Hyprland. Unsupported compositors fail the check. The renderer itself does not depend on those inspection tools.
+- Each checkpoint requires a stable host window, six distinct editor processes and zero editor windows or Dock/taskbar entries. The harness exercises project reopening, all personas, a pointer tool selection followed by a keyboard change, resize, crash and recovery. The Mac test also opens and cancels Video's file sheet and checks its AppKit parent. Switch time runs from the incoming shortcut to GPU screenshot completion. This does not measure display scanout.
+- `just embed-check` additionally exercises an approved Live build, public Video inspection, minimize and restore, unsaved recovery after a forced crash, project and quit guards, cancelling the editor’s own Save prompt, confirmed revert, authoritative saved state and timed clean retirement. Evidence stays under `out/single-window-check/`, `out/embed-check/` and `out/dock-probes/`. On macOS the diagnostic shell runs behind normal windows, never joins other Spaces and keeps the title-bar controls usable. The observer also rejects a raised diagnostic window. Captures request background paint from eframe. Regular use has normal window ordering.

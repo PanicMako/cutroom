@@ -1,5 +1,5 @@
-//! Module access stays off the draw thread. The user explicitly closes a warm
-//! tab before its lease can be released for an update or removal.
+//! Module changes release a clean editor's lease on a worker. Dirty
+//! documents go through the same guard as project navigation and quit.
 use crate::{
     app::{Busy, Dialog, Studio},
     worker::{Bus, Message},
@@ -15,7 +15,7 @@ pub(crate) mod updates;
 pub enum Page {
     #[default]
     Editors,
-    Sessions,
+    Performance,
     Agents,
     Updates,
 }
@@ -191,17 +191,19 @@ impl Studio {
             return;
         }
         self.store.message.clear();
-        if self.editors.tabs.contains_key(&tab(app)) || matches!(action, Action::Uninstall) {
+        if matches!(action, Action::Uninstall) {
             self.store.confirm = Some((app, action));
             self.dialog = Some(Dialog::Store);
         } else {
-            self.change_module(app, action);
+            self.protect_documents(crate::documents::Transition::Module(app, action));
         }
     }
-    fn change_module(&mut self, app: App, op: Action) {
+    pub(crate) fn change_module(&mut self, app: App, op: Action) {
         self.store.confirm = None;
         let n = tab(app);
         let editor = self.editors.tabs.remove(&n);
+        self.editors.retired.remove(&n);
+        self.editors.deferred.remove(&n);
         if self.editors.full == Some(n) {
             self.editors.full = None;
             if n == 1 {
@@ -371,7 +373,7 @@ impl Studio {
         ui.horizontal(|ui| {
             for (page, title) in [
                 (Page::Editors, "Editors"),
-                (Page::Sessions, "Sessions"),
+                (Page::Performance, "Performance"),
                 (Page::Agents, "Agents"),
                 (Page::Updates, "Updates"),
             ] {
@@ -404,15 +406,12 @@ impl Studio {
         }
         if let Some((app, op)) = self.store.confirm.clone() {
             ui.label(heading(format!("{} {app:?}?", op.label()), 18., t.text));
-            let text = if self.editors.tabs.contains_key(&tab(app)) {
-                "Save open work first. This closes the editor before changing its files."
-            } else {
-                "This removes the installed files. Your projects and settings stay on this computer."
-            };
+            let text = "This removes the installed files. Your projects and settings stay on this computer.";
             ui.label(label(text, 14., t.muted));
             ui.horizontal(|ui| {
                 if action(ui, t, &format!("Confirm {}", op.label().to_lowercase())) {
-                    self.change_module(app, op);
+                    self.store.confirm = None;
+                    self.protect_documents(crate::documents::Transition::Module(app, op));
                 }
                 if ghost(ui, t, "Cancel") {
                     self.store.confirm = None;
@@ -421,7 +420,7 @@ impl Studio {
             return;
         }
         match self.store.page {
-            Page::Sessions => return self.sessions_page(ui),
+            Page::Performance => return self.performance_page(ui),
             Page::Agents => return self.store_agents(ui),
             Page::Updates => return self.updates_page(ui),
             Page::Editors => {}
@@ -443,9 +442,6 @@ impl Studio {
                             ui.spacing_mut().item_spacing.y = 2.;
                             ui.horizontal(|ui| {
                                 ui.label(heading(PERSONAS[n], 15., t.text));
-                                if self.has_session(n) {
-                                    ui_kit::pill(ui, "Session open", t.strong);
-                                }
                             });
                             let note = match row.version.as_ref() {
                                 Some(version) => format!(
@@ -497,18 +493,6 @@ impl Studio {
                     if expanded && row.version.is_some() {
                         ui.horizontal_wrapped(|ui| {
                             ui.add_space(34.);
-                            if self.has_session(n)
-                                && ui
-                                    .add_enabled_ui(self.busy.is_none(), |ui| {
-                                        choice(ui, t, "Close session", false)
-                                    })
-                                    .inner
-                            {
-                                self.dialog = Some(Dialog::EndEditor {
-                                    tab: n,
-                                    replace: false,
-                                });
-                            }
                             for op in row.actions() {
                                 if choice(ui, t, op.label(), false) {
                                     self.request_change(row.app, op);
@@ -529,70 +513,34 @@ impl Studio {
             });
         ui.label(label("Updates are verified before activation. The previous version stays available for rollback.",12.,t.muted));
     }
-    fn sessions_page(&mut self, ui: &mut Ui) {
+    fn performance_page(&mut self, ui: &mut Ui) {
         use crate::appearance::SessionDelay;
         let t = self.t;
         let open = (1..PERSONAS.len())
             .filter(|&i| self.has_session(i))
             .collect::<Vec<_>>();
-        ui.add_space(5.);
-        ui.horizontal(|ui| {
-            ui.label(heading("Full editors", 17., t.text));
-            ui_kit::pill(ui, &format!("{} open", open.len()), t.strong);
-        });
+        ui.label(heading("Background workspaces", 14., t.text));
         if open.is_empty() {
-            ui_kit::card(t, 16).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    editor_icon(ui, t, 0, 40.);
-                    ui.vertical(|ui| {
-                        ui.label(heading("No full editors running", 14., t.text));
-                        ui.label(label("Use the toolbar to edit in this window. Full editor opens a separate session when you need more controls.", 13., t.muted));
-                    });
-                });
-            });
+            ui.label(label("No editors running", 13., t.muted));
         } else {
+            ui.label(label(format!("{} running", open.len()), 13., t.muted));
             for n in open {
-                let doc = self.editors.tabs[&n]
-                    .launch
-                    .document
-                    .as_deref()
-                    .and_then(|p| p.file_name())
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("Current project")
-                    .to_owned();
                 ui.horizontal(|ui| {
-                    ui.set_min_height(46.);
-                    editor_icon(ui, t, n, 38.);
-                    ui.vertical(|ui| {
-                        ui.set_width(275.);
-                        ui.spacing_mut().item_spacing.y = 2.;
-                        ui.label(heading(PERSONAS[n], 14., t.text));
-                        ui.add(egui::Label::new(label(doc, 12., t.muted)).truncate());
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_enabled_ui(self.busy.is_none(), |ui| {
-                            if ghost(ui, t, "Close session") {
-                                self.dialog = Some(Dialog::EndEditor {
-                                    tab: n,
-                                    replace: false,
-                                });
-                            }
-                            if choice(ui, t, "Resume", false) && self.check_editor_draft(n) {
-                                self.resume_editor(n);
-                            }
-                        });
-                    });
+                    ui.label(label(PERSONAS[n], 13., t.text));
+                    let details = match self.editors.tabs[&n].status().saved {
+                        Some(false) => "Unsaved changes",
+                        Some(true) => "Saved",
+                        None => "Ready",
+                    };
+                    ui.label(label(details, 12., t.muted));
+                    if ghost(ui, t, "Show document") && self.check_editor_draft(n) {
+                        self.resume_editor(n);
+                    }
                 });
-                line(ui, t);
             }
         }
-        ui.add_space(10.);
-        ui.label(heading(
-            "Close saved editors after switching away",
-            14.,
-            t.text,
-        ));
+        line(ui, t);
+        ui.label(heading("Release memory after switching away", 14., t.text));
         if let Some(delay) = self.editors.idle_override {
             let setting = if delay == std::time::Duration::MAX {
                 "Keep open".to_owned()
@@ -617,7 +565,11 @@ impl Studio {
                 }
             });
         }
-        ui.label(label("If an editor has unsaved work or can’t confirm it’s saved, it stays open. Close Photo and Animation manually after saving.", 13., t.muted));
+        ui.label(label(
+            "Only saved documents are released. Unsaved work stays open.",
+            13.,
+            t.muted,
+        ));
     }
     fn store_agents(&mut self, ui: &mut Ui) {
         let t = self.t;

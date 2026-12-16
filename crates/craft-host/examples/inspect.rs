@@ -1,4 +1,4 @@
-//! Launch a private dock test. No access to standalone documents.
+//! Launch a private texture, close-handler and adapter test.
 use anyhow::{Result, ensure};
 use craft_adapter::{APPS, App, Intent, Session};
 use craft_host::{Editor, Launch, Pane, Phase};
@@ -38,7 +38,8 @@ fn main() -> Result<()> {
         visible: true,
         front: true,
     };
-    let mut editor = Editor::start(
+    let gpu = craft_host::Gpu::offscreen()?;
+    let mut editor = Editor::start_in_window(
         Launch {
             app,
             binary: app.desktop(),
@@ -51,6 +52,8 @@ fn main() -> Result<()> {
             seek: None,
         },
         pane,
+        Default::default(),
+        Some(gpu.clone()),
         || {},
     );
     let start = Instant::now();
@@ -141,6 +144,29 @@ fn main() -> Result<()> {
                         );
                         sleep(Duration::from_millis(20));
                     }
+                }
+                let (texture, _, _) = editor
+                    .frame()
+                    .ok_or_else(|| anyhow::anyhow!("Missing texture."))?;
+                ensure!(
+                    [texture.width(), texture.height()] == pane.size,
+                    "Wrong texture dimensions."
+                );
+                let pixels = craft_host::readback(&gpu, &texture)?;
+                ensure!(
+                    pixels.as_chunks::<4>().0.iter().any(|p| p != &pixels[..4]),
+                    "Blank imported editor texture."
+                );
+                let state = session.execute(Intent::UiInspect)?;
+                let saved = session.saved(&state);
+                let allowed = editor.ask_close().recv_timeout(Duration::from_secs(10))?;
+                println!(
+                    "Imported {} × {} pixels · saved {saved:?} · close allowed {allowed}",
+                    texture.width(),
+                    texture.height()
+                );
+                if matches!(app, App::Photo | App::Animation) || saved == Some(true) {
+                    ensure!(allowed, "The freshly saved document refused to close.");
                 }
                 break;
             }

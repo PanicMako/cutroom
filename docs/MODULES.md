@@ -13,9 +13,9 @@ Open **+** at the end of the toolbar. **Editors** lists each tool with its versi
 | Vector | Optional | Editable shapes and logos |
 | Animation | Optional | Keyframed scenes |
 
-Select **Install** or expand **Manage**. An open full editor has a **Session open** badge. Save in that editor first. Use **Close session** to release it. Finish any exports before changing the installation.
+Select **Install** or expand **Manage**. Finish any exports before changing the installation. Cutroom checks for unsaved work and releases the affected editor automatically. If an editor asks what to do with a document, finish that decision in its pane and retry the change.
 
-**Sessions** shows the documents open in full editors. Resume a session, close it after saving, or change how long to keep saved editors running after you switch away. This preference is local to the device. Photo and Animation need manual closure because they cannot confirm that every document is saved through the current control protocol.
+**Performance** shows running editors and sets how long to keep saved editors warm after you switch away. This preference is local to the device. Photo and Animation stay ready until an actual document change or quit lets them check their own open documents.
 
 | Action | Result |
 |---|---|

@@ -1,283 +1,268 @@
+diff --git a/apps/vectorcraft/Cargo.toml b/apps/vectorcraft/Cargo.toml
+--- a/apps/vectorcraft/Cargo.toml
++++ b/apps/vectorcraft/Cargo.toml
+@@ -15,6 +15,7 @@
+ accessibility = ["eframe/accesskit"]
+ 
+ [dependencies]
++cutroom-pane = { path = "../../cutroom-pane", features = ["guest-mac-glow"] }
+ vectorcraft-engine = { workspace = true, features = ["bundled-fonts", "heif"] }
+ vectorcraft-ui-egui = { workspace = true }
+ vectorcraft-text = { workspace = true }
 diff --git a/apps/vectorcraft/src/main.rs b/apps/vectorcraft/src/main.rs
 --- a/apps/vectorcraft/src/main.rs
 +++ b/apps/vectorcraft/src/main.rs
-@@ -918,10 +918,12 @@
-             eframe::run_native(vectorcraft_ui_egui::os_window::name(), options, app_creator)
-         }
-     };
-+    let options = window_embed::configure(options);
-     let outcome = vectorcraft_engine::guard::catch_panic(|| {
-         run(
-             options,
-             Box::new(move |cc| {
-+                window_embed::connect(cc);
-                 let ctx = &cc.egui_ctx;
-                 let winit_window = cc.winit_window().cloned();
-                 let placement = placement_store();
-@@ -1228,3 +1230,6 @@
+@@ -617,6 +617,39 @@
+     }
+ }
  
- #[cfg(all(test, feature = "wgpu"))]
- mod tests;
-+
-+#[cfg(not(target_arch = "wasm32"))]
-+mod window_embed;
-diff --git a/apps/vectorcraft/src/window_embed.rs b/apps/vectorcraft/src/window_embed.rs
-new file mode 100644
---- /dev/null
-+++ b/apps/vectorcraft/src/window_embed.rs
-@@ -0,0 +1,255 @@
-+//! Optional borderless hosting. The parent owns placement, never the editor model.
-+//! Without both environment switches, startup and input are unchanged.
-+use std::io::{BufRead as _, Read as _, Write as _};
-+use std::sync::{
-+    Arc,
-+    atomic::{AtomicU8, Ordering},
-+};
-+
-+fn port() -> Option<u16> {
-+    if std::env::var("CUTROOM_EMBED_DOCK").ok().as_deref() != Some("1") {
-+        return None;
++/// The host has no native window. Route file and save requests through the
++/// existing in-document chooser. The service still owns writes and prompts.
++fn pane_files(service: std::sync::Arc<dyn craft::host::Files>) -> std::sync::Arc<dyn craft::host::Files> {
++    use craft::host::{Files, FileError, PendingPick, PickId, PickRequest, Picked, WriteIntent};
++    use std::{path::{Path, PathBuf}, sync::Arc};
++    struct InDocument(Arc<dyn Files>);
++    impl Files for InDocument {
++        fn pick(&self, mut request: PickRequest) -> PickId {
++            request.fallback = true;
++            self.0.pick(request)
++        }
++        fn save(&self, mut request: PickRequest, bytes: Vec<u8>) -> PickId {
++            request.fallback = true;
++            self.0.save(request, bytes)
++        }
++        fn take_answer(&self, id: PickId) -> Option<Picked> { self.0.take_answer(id) }
++        fn forget(&self, id: PickId) { self.0.forget(id) }
++        fn pending_pick(&self) -> Option<PendingPick> { self.0.pending_pick() }
++        fn read_metadata(&self, path: &Path) -> Result<(bool, u64), FileError> { self.0.read_metadata(path) }
++        fn read(&self, path: &Path) -> Result<Vec<u8>, FileError> { self.0.read(path) }
++        fn write(&self, path: &Path, bytes: &[u8], intent: WriteIntent) -> Result<bool, FileError> {
++            self.0.write(path, bytes, intent)
++        }
++        fn exists(&self, path: &Path) -> bool { self.0.exists(path) }
++        fn last_folder(&self, purpose: &str) -> Option<PathBuf> { self.0.last_folder(purpose) }
++        fn can_pick(&self) -> bool { self.0.can_pick() }
++        fn browser_saves(&self) -> bool { self.0.browser_saves() }
++        fn saves_to_page(&self) -> bool { self.0.saves_to_page() }
++        fn answer_next(&self, answer: Picked) -> Result<(), FileError> { self.0.answer_next(answer) }
 +    }
-+    std::env::var("CUTROOM_EMBED").ok()?.parse().ok()
++    if cutroom_pane::guest::enabled() { Arc::new(InDocument(service)) } else { service }
 +}
 +
-+pub fn configure(mut options: eframe::NativeOptions) -> eframe::NativeOptions {
-+    if port().is_some() {
-+        // Hosted windows should not register as another app in the Dock
-+        // or take focus from the document that requested them.
-+        #[cfg(target_os = "macos")]
-+        {
-+            let previous = options.event_loop_builder.take();
-+            options.event_loop_builder = Some(Box::new(move |events| {
-+                use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
-+                if let Some(setup) = previous {
-+                    setup(events);
-+                }
-+                events
-+                    .with_activation_policy(ActivationPolicy::Accessory)
-+                    .with_activate_ignoring_other_apps(false);
-+            }));
+ fn main() -> std::process::ExitCode {
+     // A copy of this program started with `--dwg-worker` alone converts one DWG drawing and exits,
+     // before the launch profile, the logger or any window.
+@@ -909,6 +942,9 @@
+     let min_frame = None;
+     // A panic that ends the window (egui-wgpu's own, #502) is caught here: never a crash.
+     let run = |options: eframe::NativeOptions, app_creator: eframe::AppCreator<'_>| {
++        if cutroom_pane::guest::enabled() {
++            return cutroom_pane::guest::run_native(vectorcraft_ui_egui::os_window::name(), options, app_creator);
 +        }
-+        options.centered = false;
-+        options.persist_window = false;
-+        options.viewport = options
-+            .viewport
-+            .with_decorations(false)
-+            .with_taskbar(false)
-+            .with_active(false)
-+            .with_visible(false)
-+            .with_maximized(false)
-+            .with_min_inner_size([240., 180.])
-+            .with_inner_size([960., 620.])
-+            .with_resizable(false);
-+    }
-+    options
-+}
+         #[cfg(target_os = "linux")]
+         {
+             linux_stylus::run_native(vectorcraft_ui_egui::os_window::name(), options, app_creator)
+@@ -949,7 +985,7 @@
+                 })
+                 .i18n(vectorcraft_ui_egui::i18n::shared())
+                 .settings(Arc::new(settings.clone()))
+-                .files(files.clone())
++                .files(pane_files(files.clone()))
+                 .build();
+                 let mut session = Session::new();
+                 // The profiles loaded before come back before the preferences name any of them.
+@@ -1152,7 +1188,7 @@
+                 {
+                     open_documents::set_ui(&cc.egui_ctx);
+                     // The macOS menu bar, installed now so winit's default menu doesn't stay up.
+-                    if !in_window_menus {
++                    if !in_window_menus && !cutroom_pane::guest::enabled() {
+                         app.services.native_menu = vectorcraft_ui_egui::menus::native::install(&cc.egui_ctx, &mut app);
+                     }
+                 }
+diff --git a/Cargo.lock b/Cargo.lock
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -33,6 +33,8 @@
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "4e883d1d28c5fd5568c79ed2d2bd48d9f2fd3945c8974ed0f53690ceddb051be"
+ dependencies = [
++ "enumn",
++ "serde",
+  "uuid",
+ ]
+ 
+@@ -172,6 +174,7 @@
+  "cfg-if",
+  "getrandom 0.3.4",
+  "once_cell",
++ "serde",
+  "version_check",
+  "zerocopy",
+ ]
+@@ -2606,6 +2609,29 @@
+ ]
+ 
+ [[package]]
++name = "cutroom-pane"
++version = "0.1.0"
++dependencies = [
++ "anyhow",
++ "ash",
++ "eframe",
++ "egui",
++ "libc",
++ "mach2",
++ "objc2 0.6.5",
++ "objc2-app-kit 0.3.2",
++ "objc2-core-foundation",
++ "objc2-io-surface",
++ "objc2-metal 0.3.2",
++ "pollster 0.4.0",
++ "rfd",
++ "serde",
++ "serde_json",
++ "wgpu",
++ "windows",
++]
 +
-+#[cfg(target_os = "macos")]
-+struct Placement {
-+    window: isize,
-+    raise: Arc<std::sync::atomic::AtomicBool>,
-+}
++[[package]]
+ name = "data-url"
+ version = "0.3.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -2812,6 +2838,7 @@
+ dependencies = [
+  "bytemuck",
+  "emath",
++ "serde",
+ ]
+ 
+ [[package]]
+@@ -2888,6 +2915,7 @@
+  "log",
+  "nohash-hasher",
+  "profiling",
++ "serde",
+  "smallvec",
+  "unicode-segmentation",
+  "web-sys",
+@@ -2996,6 +3024,7 @@
+ source = "git+https://github.com/storytold/egui.git?rev=6efc317490d9aaac118cd7a2bc9471b0a2eca96d#6efc317490d9aaac118cd7a2bc9471b0a2eca96d"
+ dependencies = [
+  "bytemuck",
++ "serde",
+ ]
+ 
+ [[package]]
+@@ -3065,6 +3094,17 @@
+ version = "0.7.12"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "67c78a4d8fdf9953a5c9d458f9efe940fd97a0cab0941c075a813ac594733827"
++dependencies = [
++ "proc-macro2",
++ "quote",
++ "syn 2.0.119",
++]
 +
-+#[cfg(target_os = "macos")]
-+impl egui::Plugin for Placement {
-+    fn debug_name(&self) -> &'static str {
-+        "Host placement"
-+    }
++[[package]]
++name = "enumn"
++version = "0.1.14"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "2f9ed6b3789237c8a0c1c505af1c7eb2c560df6186f01b098c3a1064ea532f38"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+@@ -3088,6 +3128,7 @@
+  "parking_lot",
+  "profiling",
+  "self_cell",
++ "serde",
+  "skrifa 0.44.0",
+  "smallvec",
+  "unicode-bidi",
+@@ -3315,6 +3356,7 @@
+ checksum = "835ae9d781464a79026cde387f9cbc650c9a4909d7cf7e658b127e3c35d2f35d"
+ dependencies = [
+  "bytemuck",
++ "serde",
+ ]
+ 
+ [[package]]
+@@ -4974,6 +5016,15 @@
+ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
+ 
+ [[package]]
++name = "mach2"
++version = "0.4.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d640282b302c0bb0a2a8e0233ead9035e3bed871f0b7e81fe4a1ec829765db44"
++dependencies = [
++ "libc",
++]
 +
-+    fn input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
-+        if input.viewport_id != egui::ViewportId::ROOT || !self.raise.swap(false, Ordering::Relaxed)
-+        {
-+            return;
-+        }
-+        if let Some(main) = objc2::MainThreadMarker::new() {
-+            let app = objc2_app_kit::NSApplication::sharedApplication(main);
-+            for view in app.windows().iter() {
-+                if view.windowNumber() == self.window && view.isVisible() {
-+                    // Changing the level alone leaves an auxiliary window in
-+                    // its previous Space. Reorder it without taking key focus.
-+                    view.orderFrontRegardless();
++[[package]]
+ name = "maybe-owned"
+ version = "0.3.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -5682,6 +5733,7 @@
+ checksum = "180788110936d59bab6bd83b6060ffdfffb3b922ba1396b312ae795e1de9d81d"
+ dependencies = [
+  "bitflags 2.13.2",
++ "libc",
+  "objc2 0.6.5",
+  "objc2-core-foundation",
+ ]
+@@ -5732,6 +5784,7 @@
+  "block2 0.6.2",
+  "objc2 0.6.5",
+  "objc2-foundation 0.3.2",
++ "objc2-io-surface",
+ ]
+ 
+ [[package]]
+@@ -6696,6 +6749,9 @@
+  "raw-window-handle",
+  "wasm-bindgen",
+  "wasm-bindgen-futures",
++ "wayland-backend",
++ "wayland-client",
++ "wayland-protocols",
+  "web-sys",
+  "windows-sys 0.61.2",
+ ]
+@@ -8081,6 +8137,7 @@
+  "clipboard-win",
+  "craft",
+  "craft-nightly",
++ "cutroom-pane",
+  "eframe",
+  "egui",
+  "egui_extras",
+diff --git a/apps/vectorcraft/src/app.rs b/apps/vectorcraft/src/app.rs
+--- a/apps/vectorcraft/src/app.rs
++++ b/apps/vectorcraft/src/app.rs
+@@ -22,7 +22,23 @@
+         let _timed = BEACON.enter_timed(Stage::Logic);
+         file_access::unconfined(|| {
+             self.logic_frame(ctx, frame);
+-            embed::logic(ctx, || self.app.close_decision());
++            let mut decide = || self.app.close_decision();
++            if cfg!(target_os = "macos") && std::env::var_os("CUTROOM_EMBED").is_some() {
++                // Keep the same unsaved-work and modal checks. There is no native
++                // window or AppKit event loop to terminate in an offscreen host.
++                use craft::ui::runtime::windows;
++                if windows::root_close_requested(ctx) {
++                    if matches!(decide(), embed::CloseDecision::Hold) {
++                        windows::hold_close(ctx);
++                    } else {
++                        windows::let_close(ctx);
++                    }
++                } else if ctx.input(|i| i.viewport().close_requested()) {
++                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
 +                }
++            } else {
++                embed::logic(ctx, decide);
 +            }
-+        }
-+    }
-+}
-+
-+struct Shortcuts(Arc<AtomicU8>);
-+impl egui::Plugin for Shortcuts {
-+    fn debug_name(&self) -> &'static str {
-+        "Host shortcuts"
-+    }
-+    fn input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
-+        if input.viewport_id != egui::ViewportId::ROOT {
-+            return;
-+        }
-+        input.events.retain(|event| {
-+            use egui::Key;
-+            let egui::Event::Key {
-+                key,
-+                modifiers,
-+                pressed,
-+                ..
-+            } = event
-+            else {
-+                return true;
-+            };
-+            if !(modifiers.command || modifiers.ctrl) || modifiers.alt || modifiers.shift {
-+                return true;
-+            }
-+            let digits = [
-+                Key::Num1,
-+                Key::Num2,
-+                Key::Num3,
-+                Key::Num4,
-+                Key::Num5,
-+                Key::Num6,
-+                Key::Num7,
-+                Key::Num8,
-+                Key::Num9,
-+            ];
-+            let Some(index) = digits.iter().position(|digit| digit == key) else {
-+                return true;
-+            };
-+            if *pressed {
-+                self.0.store(index as u8 + 1, Ordering::Relaxed);
-+            }
-+            false
-+        });
-+    }
-+}
-+
-+pub fn connect(cc: &eframe::CreationContext<'_>) {
-+    let Some(port) = port() else { return };
-+    let Some(window) = cc.winit_window().cloned() else {
-+        return;
-+    };
-+    let Ok(key) = std::env::var("CUTROOM_EMBED_NONCE") else {
-+        return;
-+    };
-+    let ctx = cc.egui_ctx.clone();
-+    let shortcut = Arc::new(AtomicU8::new(0));
-+    ctx.add_plugin(Shortcuts(shortcut.clone()));
-+    let accessory: Option<bool>;
-+    #[cfg(not(target_os = "macos"))]
-+    {
-+        accessory = None;
-+    }
-+    #[cfg(target_os = "macos")]
-+    let raise = Arc::new(std::sync::atomic::AtomicBool::new(false));
-+    #[cfg(target_os = "macos")]
-+    {
-+        use objc2_app_kit::{
-+            NSApplication, NSApplicationActivationPolicy, NSWindowCollectionBehavior as Behavior,
-+        };
-+        let Some(main) = objc2::MainThreadMarker::new() else {
-+            return;
-+        };
-+        let native = NSApplication::sharedApplication(main);
-+        accessory = Some(native.activationPolicy() == NSApplicationActivationPolicy::Accessory);
-+        for view in native.windows().iter() {
-+            if view.parentWindow().is_some() {
-+                continue;
-+            }
-+            ctx.add_plugin(Placement {
-+                window: view.windowNumber(),
-+                raise: raise.clone(),
-+            });
-+            view.setHasShadow(false);
-+            view.setCollectionBehavior(
-+                Behavior::MoveToActiveSpace
-+                    | Behavior::FullScreenAuxiliary
-+                    | Behavior::IgnoresCycle,
-+            );
-+            break;
-+        }
-+    }
-+    std::thread::spawn(move || {
-+        let Ok(mut socket) = std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
-+        else {
-+            return;
-+        };
-+        let _ = socket.set_nodelay(true);
-+        if writeln!(socket, "{key}").is_err() {
-+            return;
-+        }
-+        let mut reader = std::io::BufReader::new(socket);
-+        let mut line = String::new();
-+        let mut previous = None;
-+        loop {
-+            line.clear();
-+            if !matches!(reader.by_ref().take(1024).read_line(&mut line), Ok(1..))
-+                || !line.ends_with('\n')
-+            {
-+                break;
-+            }
-+            // Physical desktop pixels. Logical units can differ across displays.
-+            let Ok((id, show, x, y, w, h, front)) =
-+                serde_json::from_str::<(u64, bool, i32, i32, u32, u32, bool)>(&line)
-+            else {
-+                break;
-+            };
-+            if !(1..=65535).contains(&w) || !(1..=65535).contains(&h) {
-+                break;
-+            }
-+            let state = (show, x, y, w, h, front);
-+            // Native shortcuts, display changes or the compositor can also
-+            // move a borderless window. Reconcile against the actual bounds.
-+            let size = window.inner_size();
-+            let displaced = show
-+                && (window
-+                    .inner_position()
-+                    .is_ok_and(|p| p.x.abs_diff(x) > 1 || p.y.abs_diff(y) > 1)
-+                    || size.width.abs_diff(w) > 1
-+                    || size.height.abs_diff(h) > 1);
-+            if previous != Some(state)
-+                || displaced
-+                || window.is_decorated()
-+                || window.is_visible() == Some(!show)
-+            {
-+                if !show {
-+                    window.set_visible(false);
-+                }
-+                window.set_decorations(false);
-+                if let Ok(mut pos) = window.outer_position() {
-+                    pos.x = x;
-+                    pos.y = y;
-+                    window.set_outer_position(pos);
-+                }
-+                let mut size = window.inner_size();
-+                if (size.width, size.height) != (w, h) {
-+                    size.width = w;
-+                    size.height = h;
-+                    let _ = window.request_inner_size(size);
-+                }
-+                let level = if front && show {
-+                    egui::WindowLevel::AlwaysOnTop
-+                } else {
-+                    egui::WindowLevel::Normal
-+                };
-+                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
-+                if show && window.is_visible() != Some(true) {
-+                    window.set_visible(true);
-+                }
-+                #[cfg(target_os = "macos")]
-+                raise.store(show && front, Ordering::Relaxed);
-+                previous = Some(state);
-+                ctx.request_repaint();
-+            }
-+            let size = window.inner_size();
-+            let pos = window.inner_position().ok().map(|p| (p.x, p.y));
-+            let reply = serde_json::json!({
-+                "serial":id, "accessory":accessory, "position":pos, "size":[size.width,size.height], "visible":window.is_visible(),
-+                "decorated":window.is_decorated(), "focus":window.has_focus(),
-+                "shortcut":shortcut.swap(0, Ordering::Relaxed), "scale":window.scale_factor()
-+            });
-+            if writeln!(reader.get_mut(), "{reply}").is_err() {
-+                break;
-+            }
-+        }
-+        // Let the normal close path save or offer recovery if the host goes away.
-+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-+    });
-+}
+         });
+         BEACON.enter(Stage::Idle);
+     }

@@ -1,298 +1,354 @@
-diff --git a/apps/soundcraft/src/main.rs b/apps/soundcraft/src/main.rs
---- a/apps/soundcraft/src/main.rs
-+++ b/apps/soundcraft/src/main.rs
-@@ -380,10 +380,12 @@
-         let shown = unclean_notice_shown.clone();
-         move || nightly_session::finish_once(&shared, shown.load(std::sync::atomic::Ordering::Relaxed))
-     };
-+    let options = window_embed::configure(options);
-     let result = eframe::run_native(
-         os_window::name_for(os_window::identity()),
-         options,
-         Box::new(move |cc| {
-+            window_embed::connect(cc);
-             soundcraft_ui_egui::framework::install(&cc.egui_ctx, forced_x11)?;
-             let player =
-                 if no_audio { None } else { Some(soundcraft_playback::Player::with_config(Arc::new(engine.session().clone()), &prefs.audio)) };
-@@ -479,3 +481,6 @@
-         assert!(!refusal_dialog(BuildFlavor::Stable, true, false), "only a nightly refusal explains itself in a box");
-     }
- }
-+
-+#[cfg(not(target_arch = "wasm32"))]
-+mod window_embed;
-diff --git a/apps/soundcraft/src/window_embed.rs b/apps/soundcraft/src/window_embed.rs
-new file mode 100644
---- /dev/null
-+++ b/apps/soundcraft/src/window_embed.rs
-@@ -0,0 +1,255 @@
-+//! Optional borderless hosting. The parent owns placement, never the editor model.
-+//! Without both environment switches, startup and input are unchanged.
-+use std::io::{BufRead as _, Read as _, Write as _};
-+use std::sync::{
-+    Arc,
-+    atomic::{AtomicU8, Ordering},
-+};
-+
-+fn port() -> Option<u16> {
-+    if std::env::var("CUTROOM_EMBED_DOCK").ok().as_deref() != Some("1") {
-+        return None;
-+    }
-+    std::env::var("CUTROOM_EMBED").ok()?.parse().ok()
-+}
-+
-+pub fn configure(mut options: eframe::NativeOptions) -> eframe::NativeOptions {
-+    if port().is_some() {
-+        // Hosted windows should not register as another app in the Dock
-+        // or take focus from the document that requested them.
-+        #[cfg(target_os = "macos")]
-+        {
-+            let previous = options.event_loop_builder.take();
-+            options.event_loop_builder = Some(Box::new(move |events| {
-+                use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
-+                if let Some(setup) = previous {
-+                    setup(events);
-+                }
-+                events
-+                    .with_activation_policy(ActivationPolicy::Accessory)
-+                    .with_activate_ignoring_other_apps(false);
-+            }));
-+        }
-+        options.centered = false;
-+        options.persist_window = false;
-+        options.viewport = options
-+            .viewport
-+            .with_decorations(false)
-+            .with_taskbar(false)
-+            .with_active(false)
-+            .with_visible(false)
-+            .with_maximized(false)
-+            .with_min_inner_size([240., 180.])
-+            .with_inner_size([960., 620.])
-+            .with_resizable(false);
-+    }
-+    options
-+}
-+
-+#[cfg(target_os = "macos")]
-+struct Placement {
-+    window: isize,
-+    raise: Arc<std::sync::atomic::AtomicBool>,
-+}
-+
-+#[cfg(target_os = "macos")]
-+impl egui::Plugin for Placement {
-+    fn debug_name(&self) -> &'static str {
-+        "Host placement"
-+    }
-+
-+    fn input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
-+        if input.viewport_id != egui::ViewportId::ROOT || !self.raise.swap(false, Ordering::Relaxed)
-+        {
-+            return;
-+        }
-+        if let Some(main) = objc2::MainThreadMarker::new() {
-+            let app = objc2_app_kit::NSApplication::sharedApplication(main);
-+            for view in app.windows().iter() {
-+                if view.windowNumber() == self.window && view.isVisible() {
-+                    // Changing the level alone leaves an auxiliary window in
-+                    // its previous Space. Reorder it without taking key focus.
-+                    view.orderFrontRegardless();
-+                }
-+            }
-+        }
-+    }
-+}
-+
-+struct Shortcuts(Arc<AtomicU8>);
-+impl egui::Plugin for Shortcuts {
-+    fn debug_name(&self) -> &'static str {
-+        "Host shortcuts"
-+    }
-+    fn input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
-+        if input.viewport_id != egui::ViewportId::ROOT {
-+            return;
-+        }
-+        input.events.retain(|event| {
-+            use egui::Key;
-+            let egui::Event::Key {
-+                key,
-+                modifiers,
-+                pressed,
-+                ..
-+            } = event
-+            else {
-+                return true;
-+            };
-+            if !(modifiers.command || modifiers.ctrl) || modifiers.alt || modifiers.shift {
-+                return true;
-+            }
-+            let digits = [
-+                Key::Num1,
-+                Key::Num2,
-+                Key::Num3,
-+                Key::Num4,
-+                Key::Num5,
-+                Key::Num6,
-+                Key::Num7,
-+                Key::Num8,
-+                Key::Num9,
-+            ];
-+            let Some(index) = digits.iter().position(|digit| digit == key) else {
-+                return true;
-+            };
-+            if *pressed {
-+                self.0.store(index as u8 + 1, Ordering::Relaxed);
-+            }
-+            false
-+        });
-+    }
-+}
-+
-+pub fn connect(cc: &eframe::CreationContext<'_>) {
-+    let Some(port) = port() else { return };
-+    let Some(window) = cc.winit_window().cloned() else {
-+        return;
-+    };
-+    let Ok(key) = std::env::var("CUTROOM_EMBED_NONCE") else {
-+        return;
-+    };
-+    let ctx = cc.egui_ctx.clone();
-+    let shortcut = Arc::new(AtomicU8::new(0));
-+    ctx.add_plugin(Shortcuts(shortcut.clone()));
-+    let accessory: Option<bool>;
-+    #[cfg(not(target_os = "macos"))]
-+    {
-+        accessory = None;
-+    }
-+    #[cfg(target_os = "macos")]
-+    let raise = Arc::new(std::sync::atomic::AtomicBool::new(false));
-+    #[cfg(target_os = "macos")]
-+    {
-+        use objc2_app_kit::{
-+            NSApplication, NSApplicationActivationPolicy, NSWindowCollectionBehavior as Behavior,
-+        };
-+        let Some(main) = objc2::MainThreadMarker::new() else {
-+            return;
-+        };
-+        let native = NSApplication::sharedApplication(main);
-+        accessory = Some(native.activationPolicy() == NSApplicationActivationPolicy::Accessory);
-+        for view in native.windows().iter() {
-+            if view.parentWindow().is_some() {
-+                continue;
-+            }
-+            ctx.add_plugin(Placement {
-+                window: view.windowNumber(),
-+                raise: raise.clone(),
-+            });
-+            view.setHasShadow(false);
-+            view.setCollectionBehavior(
-+                Behavior::MoveToActiveSpace
-+                    | Behavior::FullScreenAuxiliary
-+                    | Behavior::IgnoresCycle,
-+            );
-+            break;
-+        }
-+    }
-+    std::thread::spawn(move || {
-+        let Ok(mut socket) = std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
-+        else {
-+            return;
-+        };
-+        let _ = socket.set_nodelay(true);
-+        if writeln!(socket, "{key}").is_err() {
-+            return;
-+        }
-+        let mut reader = std::io::BufReader::new(socket);
-+        let mut line = String::new();
-+        let mut previous = None;
-+        loop {
-+            line.clear();
-+            if !matches!(reader.by_ref().take(1024).read_line(&mut line), Ok(1..))
-+                || !line.ends_with('\n')
-+            {
-+                break;
-+            }
-+            // Physical desktop pixels. Logical units can differ across displays.
-+            let Ok((id, show, x, y, w, h, front)) =
-+                serde_json::from_str::<(u64, bool, i32, i32, u32, u32, bool)>(&line)
-+            else {
-+                break;
-+            };
-+            if !(1..=65535).contains(&w) || !(1..=65535).contains(&h) {
-+                break;
-+            }
-+            let state = (show, x, y, w, h, front);
-+            // Native shortcuts, display changes or the compositor can also
-+            // move a borderless window. Reconcile against the actual bounds.
-+            let size = window.inner_size();
-+            let displaced = show
-+                && (window
-+                    .inner_position()
-+                    .is_ok_and(|p| p.x.abs_diff(x) > 1 || p.y.abs_diff(y) > 1)
-+                    || size.width.abs_diff(w) > 1
-+                    || size.height.abs_diff(h) > 1);
-+            if previous != Some(state)
-+                || displaced
-+                || window.is_decorated()
-+                || window.is_visible() == Some(!show)
-+            {
-+                if !show {
-+                    window.set_visible(false);
-+                }
-+                window.set_decorations(false);
-+                if let Ok(mut pos) = window.outer_position() {
-+                    pos.x = x;
-+                    pos.y = y;
-+                    window.set_outer_position(pos);
-+                }
-+                let mut size = window.inner_size();
-+                if (size.width, size.height) != (w, h) {
-+                    size.width = w;
-+                    size.height = h;
-+                    let _ = window.request_inner_size(size);
-+                }
-+                let level = if front && show {
-+                    egui::WindowLevel::AlwaysOnTop
-+                } else {
-+                    egui::WindowLevel::Normal
-+                };
-+                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
-+                if show && window.is_visible() != Some(true) {
-+                    window.set_visible(true);
-+                }
-+                #[cfg(target_os = "macos")]
-+                raise.store(show && front, Ordering::Relaxed);
-+                previous = Some(state);
-+                ctx.request_repaint();
-+            }
-+            let size = window.inner_size();
-+            let pos = window.inner_position().ok().map(|p| (p.x, p.y));
-+            let reply = serde_json::json!({
-+                "serial":id, "accessory":accessory, "position":pos, "size":[size.width,size.height], "visible":window.is_visible(),
-+                "decorated":window.is_decorated(), "focus":window.has_focus(),
-+                "shortcut":shortcut.swap(0, Ordering::Relaxed), "scale":window.scale_factor()
-+            });
-+            if writeln!(reader.get_mut(), "{reply}").is_err() {
-+                break;
-+            }
-+        }
-+        // Let the normal close path save or offer recovery if the host goes away.
-+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-+    });
-+}
 diff --git a/apps/soundcraft/Cargo.toml b/apps/soundcraft/Cargo.toml
 --- a/apps/soundcraft/Cargo.toml
 +++ b/apps/soundcraft/Cargo.toml
-@@ -42,9 +42,10 @@
- winresource = "0.1"
+@@ -15,6 +15,7 @@
+ asio = ["soundcraft-playback/asio"]
  
- [target.'cfg(target_os = "macos")'.dependencies]
-+winit = { version = "0.30", default-features = false }
- muda = { version = "0.21.2", default-features = false }
- objc2 = "0.6"
--objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSResponder"] }
-+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSWindow", "NSResponder"] }
+ [dependencies]
++cutroom-pane = { path = "../../cutroom-pane", features = ["guest"] }
+ soundcraft-engine.workspace = true
+ craft-audio.workspace = true
+ soundcraft-ui-egui.workspace = true
+diff --git a/apps/soundcraft/src/main.rs b/apps/soundcraft/src/main.rs
+--- a/apps/soundcraft/src/main.rs
++++ b/apps/soundcraft/src/main.rs
+@@ -158,7 +158,7 @@
+ fn services() -> Services {
+     Services {
+         pick_open: Some(Box::new(|purpose: &str, _exts: &[&str]| {
+-            let d = rfd::FileDialog::new();
++            let d = cutroom_pane::dialog::FileDialog::new();
+             let d = match purpose {
+                 "session.open" => d.add_filter("SoundCraft Session", &["scraft"]),
+                 "file.import_aaf" => d.add_filter("AAF session data", &["aaf"]),
+@@ -168,12 +168,12 @@
+             d.pick_file()
+         })),
+         pick_open_many: Some(Box::new(|_purpose: &str| {
+-            rfd::FileDialog::new().add_filter("Audio", craft_audio::DECODE_EXTENSIONS).pick_files().unwrap_or_default()
++            cutroom_pane::dialog::FileDialog::new().add_filter("Audio", craft_audio::DECODE_EXTENSIONS).pick_files().unwrap_or_default()
+         })),
+         pick_save: Some(Box::new(|purpose: &str, path: &std::path::Path| {
+             let mut d = match purpose {
+-                "file.bounce_mix" => rfd::FileDialog::new().add_filter("Audio", craft_audio::ENCODE_EXTENSIONS),
+-                _ => rfd::FileDialog::new().add_filter("SoundCraft Session", &["scraft"]),
++                "file.bounce_mix" => cutroom_pane::dialog::FileDialog::new().add_filter("Audio", craft_audio::ENCODE_EXTENSIONS),
++                _ => cutroom_pane::dialog::FileDialog::new().add_filter("SoundCraft Session", &["scraft"]),
+             };
+             if let Some(dir) = path.parent().filter(|dir| dir.is_dir()) {
+                 d = d.set_directory(dir);
+@@ -183,7 +183,7 @@
+             }
+             d.save_file()
+         })),
+-        pick_folder: Some(Box::new(|start: &std::path::Path| rfd::FileDialog::new().set_directory(start).pick_folder())),
++        pick_folder: Some(Box::new(|start: &std::path::Path| cutroom_pane::dialog::FileDialog::new().set_directory(start).pick_folder())),
+         ..Services::default()
+     }
+ }
+@@ -237,7 +237,7 @@
+             return;
+         }
+         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+-        let _ = rfd::MessageDialog::new()
++        let _ = cutroom_pane::dialog::MessageDialog::new()
+             .set_title("SoundCraft Nightly")
+             .set_description(error)
+             .set_level(rfd::MessageLevel::Error)
+@@ -380,7 +380,7 @@
+         let shown = unclean_notice_shown.clone();
+         move || nightly_session::finish_once(&shared, shown.load(std::sync::atomic::Ordering::Relaxed))
+     };
+-    let result = eframe::run_native(
++    let result = cutroom_pane::guest::run_native(
+         os_window::name_for(os_window::identity()),
+         options,
+         Box::new(move |cc| {
+@@ -418,7 +418,7 @@
+             }
+             // If the system menu bar cannot be built, keep the egui menu bar rather than fail to start.
+             #[cfg(target_os = "macos")]
+-            let menu = match native_menu::NativeMenu::new(&app, &cc.egui_ctx) {
++            let menu = if cutroom_pane::guest::enabled() { None } else { match native_menu::NativeMenu::new(&app, &cc.egui_ctx) {
+                 Ok(m) => {
+                     app.native_menu_bar = true;
+                     Some(m)
+@@ -427,7 +427,7 @@
+                     log::warn!("system menu bar unavailable, using the in-window menu bar: {e}");
+                     None
+                 }
+-            };
++            }};
+             Ok(Box::new(App(
+                 app,
+                 logger,
+diff --git a/Cargo.lock b/Cargo.lock
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -8,6 +8,8 @@
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "4e883d1d28c5fd5568c79ed2d2bd48d9f2fd3945c8974ed0f53690ceddb051be"
+ dependencies = [
++ "enumn",
++ "serde",
+  "uuid",
+ ]
  
- [target.'cfg(windows)'.dependencies]
- craft-update = { workspace = true }
+@@ -125,6 +127,7 @@
+  "cfg-if",
+  "getrandom 0.3.4",
+  "once_cell",
++ "serde",
+  "version_check",
+  "zerocopy",
+ ]
+@@ -315,7 +318,7 @@
+  "objc2-foundation 0.3.2",
+  "parking_lot",
+  "percent-encoding",
+- "windows-sys 0.52.0",
++ "windows-sys 0.61.2",
+  "wl-clipboard-rs",
+  "x11rb",
+ ]
+@@ -1236,7 +1239,7 @@
+  "jni 0.22.4",
+  "js-sys",
+  "libc",
+- "mach2",
++ "mach2 0.6.0",
+  "ndk",
+  "ndk-context",
+  "num-derive",
+@@ -1951,6 +1954,29 @@
+ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
+ 
+ [[package]]
++name = "cutroom-pane"
++version = "0.1.0"
++dependencies = [
++ "anyhow",
++ "ash",
++ "eframe",
++ "egui",
++ "libc",
++ "mach2 0.4.3",
++ "objc2 0.6.5",
++ "objc2-app-kit 0.3.2",
++ "objc2-core-foundation",
++ "objc2-io-surface",
++ "objc2-metal 0.3.2",
++ "pollster 0.4.0",
++ "rfd",
++ "serde",
++ "serde_json",
++ "wgpu",
++ "windows",
++]
++
++[[package]]
+ name = "dasp_sample"
+ version = "0.11.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -2009,7 +2035,7 @@
+  "libc",
+  "option-ext",
+  "redox_users",
+- "windows-sys 0.59.0",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+@@ -2149,6 +2175,7 @@
+ dependencies = [
+  "bytemuck",
+  "emath",
++ "serde",
+ ]
+ 
+ [[package]]
+@@ -2163,6 +2190,7 @@
+  "egui-wgpu",
+  "egui-winit",
+  "egui_glow",
++ "glow",
+  "glutin",
+  "glutin-winit",
+  "image",
+@@ -2200,6 +2228,7 @@
+  "log",
+  "nohash-hasher",
+  "profiling",
++ "serde",
+  "smallvec",
+  "unicode-segmentation",
+  "web-sys",
+@@ -2308,6 +2337,7 @@
+ source = "git+https://github.com/storytold/egui.git?rev=b9770908e0f304896f9658d239a7b29cf8af1564#b9770908e0f304896f9658d239a7b29cf8af1564"
+ dependencies = [
+  "bytemuck",
++ "serde",
+ ]
+ 
+ [[package]]
+@@ -2377,6 +2407,17 @@
+ version = "0.7.12"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "67c78a4d8fdf9953a5c9d458f9efe940fd97a0cab0941c075a813ac594733827"
++dependencies = [
++ "proc-macro2",
++ "quote",
++ "syn 2.0.119",
++]
++
++[[package]]
++name = "enumn"
++version = "0.1.14"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "2f9ed6b3789237c8a0c1c505af1c7eb2c560df6186f01b098c3a1064ea532f38"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+@@ -2400,6 +2441,7 @@
+  "parking_lot",
+  "profiling",
+  "self_cell",
++ "serde",
+  "skrifa 0.44.0",
+  "smallvec",
+  "unicode-bidi",
+@@ -2447,7 +2489,7 @@
+ checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
+ dependencies = [
+  "libc",
+- "windows-sys 0.52.0",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+@@ -2593,6 +2635,7 @@
+ checksum = "835ae9d781464a79026cde387f9cbc650c9a4909d7cf7e658b127e3c35d2f35d"
+ dependencies = [
+  "bytemuck",
++ "serde",
+ ]
+ 
+ [[package]]
+@@ -3789,6 +3832,15 @@
+ version = "0.4.34"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
++
++[[package]]
++name = "mach2"
++version = "0.4.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d640282b302c0bb0a2a8e0233ead9035e3bed871f0b7e81fe4a1ec829765db44"
++dependencies = [
++ "libc",
++]
+ 
+ [[package]]
+ name = "mach2"
+@@ -4472,6 +4524,7 @@
+ checksum = "180788110936d59bab6bd83b6060ffdfffb3b922ba1396b312ae795e1de9d81d"
+ dependencies = [
+  "bitflags 2.13.2",
++ "libc",
+  "objc2 0.6.5",
+  "objc2-core-foundation",
+ ]
+@@ -4522,6 +4575,7 @@
+  "block2 0.6.2",
+  "objc2 0.6.5",
+  "objc2-foundation 0.3.2",
++ "objc2-io-surface",
+ ]
+ 
+ [[package]]
+@@ -4688,7 +4742,7 @@
+ checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
+ dependencies = [
+  "libc",
+- "windows-sys 0.45.0",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+@@ -5530,7 +5584,7 @@
+  "errno",
+  "libc",
+  "linux-raw-sys 0.12.1",
+- "windows-sys 0.52.0",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+@@ -5587,7 +5641,7 @@
+  "security-framework",
+  "security-framework-sys",
+  "webpki-root-certs",
+- "windows-sys 0.52.0",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+@@ -5977,6 +6031,7 @@
+  "clap",
+  "craft-audio",
+  "craft-update",
++ "cutroom-pane",
+  "eframe",
+  "egui",
+  "log",
+@@ -6584,7 +6639,7 @@
+  "getrandom 0.4.3",
+  "once_cell",
+  "rustix 1.1.6",
+- "windows-sys 0.52.0",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+@@ -7631,7 +7686,7 @@
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
+ dependencies = [
+- "windows-sys 0.52.0",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+diff --git a/crates/ui-egui/src/framework.rs b/crates/ui-egui/src/framework.rs
+--- a/crates/ui-egui/src/framework.rs
++++ b/crates/ui-egui/src/framework.rs
+@@ -108,13 +108,27 @@
+     /// asked for itself goes through; otherwise unsaved changes hold the window open while Save Changes asks, and
+     /// its answer quits the app.
+     pub fn close_path(&mut self, ctx: &egui::Context) {
+-        embed::logic(ctx, || {
++        let mut decide = || {
+             if self.quit_requested || !crate::dialogs::ask_to_save(self, "app.quit", &serde_json::json!({})) {
+                 CloseDecision::Close
+             } else {
+                 CloseDecision::Hold
+             }
+-        });
++        };
++        if cfg!(target_os = "macos") && std::env::var_os("CUTROOM_EMBED").is_some() {
++            // Keep the same unsaved-work and modal checks. There is no native
++            // window or AppKit event loop to terminate in an offscreen host.
++            use craft_ui::runtime::windows;
++            if windows::root_close_requested(ctx) {
++                if matches!(decide(), embed::CloseDecision::Hold) {
++                    windows::hold_close(ctx);
++                }
++            } else if ctx.input(|i| i.viewport().close_requested()) {
++                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
++            }
++        } else {
++            embed::logic(ctx, decide);
++        }
+     }
+ 
+     /// The framework dialogs open on [`SoundApp::framework_dialogs`], once per pass after SoundCraft's own UI.

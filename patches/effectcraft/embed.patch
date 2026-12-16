@@ -1,295 +1,320 @@
-diff --git a/apps/effectcraft/src/main.rs b/apps/effectcraft/src/main.rs
---- a/apps/effectcraft/src/main.rs
-+++ b/apps/effectcraft/src/main.rs
-@@ -450,10 +450,12 @@
-     let shared_session: nightly_session::Shared = std::sync::Arc::new(std::sync::Mutex::new(nightly_session));
-     let session_after_loop = shared_session.clone();
-     let notice_shown_in_callback = unclean_notice_shown.clone();
-+    let options = window_embed::configure(options);
-     let result = eframe::run_native(
-         effectcraft_ui_egui::channel::name_for(effectcraft_ui_egui::channel::identity()),
-         options,
-         Box::new(move |cc| {
-+            window_embed::connect(cc);
-             effectcraft_ui_egui::framework::install(&cc.egui_ctx)?;
-             EffectcraftApp::install_ime_reset_hooks(&cc.egui_ctx);
-             match &cc.wgpu_render_state {
-@@ -1048,3 +1050,6 @@
-         assert!(!refusal_dialog(BuildFlavor::Stable, true, false), "only a nightly refusal explains itself in a box");
-     }
- }
-+
-+#[cfg(not(target_arch = "wasm32"))]
-+mod window_embed;
-diff --git a/apps/effectcraft/src/window_embed.rs b/apps/effectcraft/src/window_embed.rs
-new file mode 100644
---- /dev/null
-+++ b/apps/effectcraft/src/window_embed.rs
-@@ -0,0 +1,255 @@
-+//! Optional borderless hosting. The parent owns placement, never the editor model.
-+//! Without both environment switches, startup and input are unchanged.
-+use std::io::{BufRead as _, Read as _, Write as _};
-+use std::sync::{
-+    Arc,
-+    atomic::{AtomicU8, Ordering},
-+};
-+
-+fn port() -> Option<u16> {
-+    if std::env::var("CUTROOM_EMBED_DOCK").ok().as_deref() != Some("1") {
-+        return None;
-+    }
-+    std::env::var("CUTROOM_EMBED").ok()?.parse().ok()
-+}
-+
-+pub fn configure(mut options: eframe::NativeOptions) -> eframe::NativeOptions {
-+    if port().is_some() {
-+        // Hosted windows should not register as another app in the Dock
-+        // or take focus from the document that requested them.
-+        #[cfg(target_os = "macos")]
-+        {
-+            let previous = options.event_loop_builder.take();
-+            options.event_loop_builder = Some(Box::new(move |events| {
-+                use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
-+                if let Some(setup) = previous {
-+                    setup(events);
-+                }
-+                events
-+                    .with_activation_policy(ActivationPolicy::Accessory)
-+                    .with_activate_ignoring_other_apps(false);
-+            }));
-+        }
-+        options.centered = false;
-+        options.persist_window = false;
-+        options.viewport = options
-+            .viewport
-+            .with_decorations(false)
-+            .with_taskbar(false)
-+            .with_active(false)
-+            .with_visible(false)
-+            .with_maximized(false)
-+            .with_min_inner_size([240., 180.])
-+            .with_inner_size([960., 620.])
-+            .with_resizable(false);
-+    }
-+    options
-+}
-+
-+#[cfg(target_os = "macos")]
-+struct Placement {
-+    window: isize,
-+    raise: Arc<std::sync::atomic::AtomicBool>,
-+}
-+
-+#[cfg(target_os = "macos")]
-+impl egui::Plugin for Placement {
-+    fn debug_name(&self) -> &'static str {
-+        "Host placement"
-+    }
-+
-+    fn input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
-+        if input.viewport_id != egui::ViewportId::ROOT || !self.raise.swap(false, Ordering::Relaxed)
-+        {
-+            return;
-+        }
-+        if let Some(main) = objc2::MainThreadMarker::new() {
-+            let app = objc2_app_kit::NSApplication::sharedApplication(main);
-+            for view in app.windows().iter() {
-+                if view.windowNumber() == self.window && view.isVisible() {
-+                    // Changing the level alone leaves an auxiliary window in
-+                    // its previous Space. Reorder it without taking key focus.
-+                    view.orderFrontRegardless();
-+                }
-+            }
-+        }
-+    }
-+}
-+
-+struct Shortcuts(Arc<AtomicU8>);
-+impl egui::Plugin for Shortcuts {
-+    fn debug_name(&self) -> &'static str {
-+        "Host shortcuts"
-+    }
-+    fn input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
-+        if input.viewport_id != egui::ViewportId::ROOT {
-+            return;
-+        }
-+        input.events.retain(|event| {
-+            use egui::Key;
-+            let egui::Event::Key {
-+                key,
-+                modifiers,
-+                pressed,
-+                ..
-+            } = event
-+            else {
-+                return true;
-+            };
-+            if !(modifiers.command || modifiers.ctrl) || modifiers.alt || modifiers.shift {
-+                return true;
-+            }
-+            let digits = [
-+                Key::Num1,
-+                Key::Num2,
-+                Key::Num3,
-+                Key::Num4,
-+                Key::Num5,
-+                Key::Num6,
-+                Key::Num7,
-+                Key::Num8,
-+                Key::Num9,
-+            ];
-+            let Some(index) = digits.iter().position(|digit| digit == key) else {
-+                return true;
-+            };
-+            if *pressed {
-+                self.0.store(index as u8 + 1, Ordering::Relaxed);
-+            }
-+            false
-+        });
-+    }
-+}
-+
-+pub fn connect(cc: &eframe::CreationContext<'_>) {
-+    let Some(port) = port() else { return };
-+    let Some(window) = cc.winit_window().cloned() else {
-+        return;
-+    };
-+    let Ok(key) = std::env::var("CUTROOM_EMBED_NONCE") else {
-+        return;
-+    };
-+    let ctx = cc.egui_ctx.clone();
-+    let shortcut = Arc::new(AtomicU8::new(0));
-+    ctx.add_plugin(Shortcuts(shortcut.clone()));
-+    let accessory: Option<bool>;
-+    #[cfg(not(target_os = "macos"))]
-+    {
-+        accessory = None;
-+    }
-+    #[cfg(target_os = "macos")]
-+    let raise = Arc::new(std::sync::atomic::AtomicBool::new(false));
-+    #[cfg(target_os = "macos")]
-+    {
-+        use objc2_app_kit::{
-+            NSApplication, NSApplicationActivationPolicy, NSWindowCollectionBehavior as Behavior,
-+        };
-+        let Some(main) = objc2::MainThreadMarker::new() else {
-+            return;
-+        };
-+        let native = NSApplication::sharedApplication(main);
-+        accessory = Some(native.activationPolicy() == NSApplicationActivationPolicy::Accessory);
-+        for view in native.windows().iter() {
-+            if view.parentWindow().is_some() {
-+                continue;
-+            }
-+            ctx.add_plugin(Placement {
-+                window: view.windowNumber(),
-+                raise: raise.clone(),
-+            });
-+            view.setHasShadow(false);
-+            view.setCollectionBehavior(
-+                Behavior::MoveToActiveSpace
-+                    | Behavior::FullScreenAuxiliary
-+                    | Behavior::IgnoresCycle,
-+            );
-+            break;
-+        }
-+    }
-+    std::thread::spawn(move || {
-+        let Ok(mut socket) = std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
-+        else {
-+            return;
-+        };
-+        let _ = socket.set_nodelay(true);
-+        if writeln!(socket, "{key}").is_err() {
-+            return;
-+        }
-+        let mut reader = std::io::BufReader::new(socket);
-+        let mut line = String::new();
-+        let mut previous = None;
-+        loop {
-+            line.clear();
-+            if !matches!(reader.by_ref().take(1024).read_line(&mut line), Ok(1..))
-+                || !line.ends_with('\n')
-+            {
-+                break;
-+            }
-+            // Physical desktop pixels. Logical units can differ across displays.
-+            let Ok((id, show, x, y, w, h, front)) =
-+                serde_json::from_str::<(u64, bool, i32, i32, u32, u32, bool)>(&line)
-+            else {
-+                break;
-+            };
-+            if !(1..=65535).contains(&w) || !(1..=65535).contains(&h) {
-+                break;
-+            }
-+            let state = (show, x, y, w, h, front);
-+            // Native shortcuts, display changes or the compositor can also
-+            // move a borderless window. Reconcile against the actual bounds.
-+            let size = window.inner_size();
-+            let displaced = show
-+                && (window
-+                    .inner_position()
-+                    .is_ok_and(|p| p.x.abs_diff(x) > 1 || p.y.abs_diff(y) > 1)
-+                    || size.width.abs_diff(w) > 1
-+                    || size.height.abs_diff(h) > 1);
-+            if previous != Some(state)
-+                || displaced
-+                || window.is_decorated()
-+                || window.is_visible() == Some(!show)
-+            {
-+                if !show {
-+                    window.set_visible(false);
-+                }
-+                window.set_decorations(false);
-+                if let Ok(mut pos) = window.outer_position() {
-+                    pos.x = x;
-+                    pos.y = y;
-+                    window.set_outer_position(pos);
-+                }
-+                let mut size = window.inner_size();
-+                if (size.width, size.height) != (w, h) {
-+                    size.width = w;
-+                    size.height = h;
-+                    let _ = window.request_inner_size(size);
-+                }
-+                let level = if front && show {
-+                    egui::WindowLevel::AlwaysOnTop
-+                } else {
-+                    egui::WindowLevel::Normal
-+                };
-+                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
-+                if show && window.is_visible() != Some(true) {
-+                    window.set_visible(true);
-+                }
-+                #[cfg(target_os = "macos")]
-+                raise.store(show && front, Ordering::Relaxed);
-+                previous = Some(state);
-+                ctx.request_repaint();
-+            }
-+            let size = window.inner_size();
-+            let pos = window.inner_position().ok().map(|p| (p.x, p.y));
-+            let reply = serde_json::json!({
-+                "serial":id, "accessory":accessory, "position":pos, "size":[size.width,size.height], "visible":window.is_visible(),
-+                "decorated":window.is_decorated(), "focus":window.has_focus(),
-+                "shortcut":shortcut.swap(0, Ordering::Relaxed), "scale":window.scale_factor()
-+            });
-+            if writeln!(reader.get_mut(), "{reply}").is_err() {
-+                break;
-+            }
-+        }
-+        // Let the normal close path save or offer recovery if the host goes away.
-+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-+    });
-+}
 diff --git a/apps/effectcraft/Cargo.toml b/apps/effectcraft/Cargo.toml
 --- a/apps/effectcraft/Cargo.toml
 +++ b/apps/effectcraft/Cargo.toml
-@@ -53,7 +53,7 @@
- muda = { version = "0.21", default-features = false }
- objc2 = "0.6"
- # NSApplication hide / hide others / show all, and the pasteboard for Edit ▸ Paste in text fields.
--objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSPasteboard"] }
-+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSWindow", "NSResponder", "NSPasteboard"] }
- # Finder double-click, Open With, Dock drops and `open -a EffectCraft x.ecproj` arrive as a
- # kAEOpenDocuments Apple event, which winit 0.30 doesn't handle. This audited crate (also used by
- # PhotoCraft and PdfCraft) registers the handler (Objective-C interop needs unsafe, which our
+@@ -10,6 +10,7 @@
+ workspace = true
+ 
+ [dependencies]
++cutroom-pane = { path = "../../cutroom-pane", features = ["guest"] }
+ effectcraft-engine = { workspace = true }
+ effectcraft-host = { workspace = true }
+ effectcraft-ui-egui = { workspace = true }
+diff --git a/apps/effectcraft/src/native_menu.rs b/apps/effectcraft/src/native_menu.rs
+--- a/apps/effectcraft/src/native_menu.rs
++++ b/apps/effectcraft/src/native_menu.rs
+@@ -43,7 +43,7 @@
+ 
+     /// Run activations and keep the native menu in step with the app (call once per frame).
+     pub fn update(&mut self, app: &mut EffectcraftApp, ctx: &egui::Context) {
+-        let in_window = app.session.prefs.appearance.in_window_menu_bar_mac;
++        let in_window = cutroom_pane::guest::enabled() || app.session.prefs.appearance.in_window_menu_bar_mac;
+         if self.in_window != Some(in_window) {
+             self.in_window = Some(in_window);
+             app.ui.show_menu_bar = in_window;
+diff --git a/apps/effectcraft/src/file_dialogs.rs b/apps/effectcraft/src/file_dialogs.rs
+--- a/apps/effectcraft/src/file_dialogs.rs
++++ b/apps/effectcraft/src/file_dialogs.rs
+@@ -40,7 +40,7 @@
+ /// native message box the app opens. It runs before eframe exists, so it is not a [`guarded`] file
+ /// picker; it is here because every `rfd` dialog belongs to this module (#3084).
+ pub fn report_error(title: &str, message: &str) {
+-    let _ = rfd::MessageDialog::new().set_title(title).set_description(message).set_level(rfd::MessageLevel::Error).set_buttons(rfd::MessageButtons::Ok).show();
++    let _ = cutroom_pane::dialog::MessageDialog::new().set_title(title).set_description(message).set_level(rfd::MessageLevel::Error).set_buttons(rfd::MessageButtons::Ok).show();
+ }
+ 
+ /// Open dialog `what` (its title, for the error) with `open`: on the main thread only, and a
+@@ -119,19 +119,19 @@
+     let errors = tx.clone();
+     app.hooks.pick_files = Some(Box::new(move |exts: &[&str]| {
+         // No extensions (a script's File.openDialog without a filter): every file.
+-        let dialog = || if exts.is_empty() { rfd::FileDialog::new() } else { rfd::FileDialog::new().add_filter("Media", exts) };
++        let dialog = || if exts.is_empty() { cutroom_pane::dialog::FileDialog::new() } else { cutroom_pane::dialog::FileDialog::new().add_filter("Media", exts) };
+         blocking(&errors, "Open", || dialog().pick_files()).unwrap_or_default().into_iter().map(path_string).collect()
+     }));
+     let errors = tx.clone();
+     app.hooks.pick_save = Some(Box::new(move |name: &str| {
+-        blocking(&errors, "Save", || rfd::FileDialog::new().add_filter("EffectCraft Project", &["ecproj"]).set_file_name(name).save_file()).map(path_string)
++        blocking(&errors, "Save", || cutroom_pane::dialog::FileDialog::new().add_filter("EffectCraft Project", &["ecproj"]).set_file_name(name).save_file()).map(path_string)
+     }));
+     let errors = tx.clone();
+     app.hooks.pick_open_project = Some(Box::new(move || {
+-        blocking(&errors, "Open", || rfd::FileDialog::new().add_filter("EffectCraft Project", &["ecproj", "ecprojx"]).pick_file()).map(path_string)
++        blocking(&errors, "Open", || cutroom_pane::dialog::FileDialog::new().add_filter("EffectCraft Project", &["ecproj", "ecprojx"]).pick_file()).map(path_string)
+     }));
+     let errors = tx.clone();
+-    app.hooks.pick_folder = Some(Box::new(move || blocking(&errors, "Choose Folder", || rfd::FileDialog::new().pick_folder()).map(path_string)));
++    app.hooks.pick_folder = Some(Box::new(move || blocking(&errors, "Choose Folder", || cutroom_pane::dialog::FileDialog::new().pick_folder()).map(path_string)));
+     let errors = tx.clone();
+     // Scripts' file dialogs where they block (Windows; see `install_file_dialogs` in main.rs).
+     app.hooks.pick_file_dialog = Some(Box::new(move |dialog: FileDialog| {
+@@ -144,7 +144,7 @@
+             // A default with a folder that exists opens the dialog there.
+             let path = std::path::Path::new(name);
+             // (No filter for a name without an extension, such as a folder to create.)
+-            let mut d = if ext.is_empty() { rfd::FileDialog::new() } else { rfd::FileDialog::new().add_filter(ext, &[ext]) };
++            let mut d = if ext.is_empty() { cutroom_pane::dialog::FileDialog::new() } else { cutroom_pane::dialog::FileDialog::new().add_filter(ext, &[ext]) };
+             if let Some(dir) = path.parent().filter(|d| d.is_dir()) {
+                 d = d.set_directory(dir);
+             }
+@@ -158,7 +158,7 @@
+ 
+ /// An error message box, through [`guarded`] (one that can't open is logged).
+ pub fn message(title: &str, description: String) {
+-    let shown = guarded("message", || rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title(title).set_description(description).show());
++    let shown = guarded("message", || cutroom_pane::dialog::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title(title).set_description(description).show());
+     if let Err(e) = shown {
+         // The diagnostic helper runs before logging is installed.
+         if log::log_enabled!(log::Level::Error) {
+@@ -286,7 +286,7 @@
+     let one = |file: Option<std::path::PathBuf>| all(file.map(|f| vec![f]));
+     match dialog {
+         FileDialog::Script { label, exts, any, many, prompt, start } => {
+-            let mut d = script_filters!(rfd::FileDialog::new(), &label, &exts, any);
++            let mut d = script_filters!(cutroom_pane::dialog::FileDialog::new(), &label, &exts, any);
+             if !prompt.is_empty() {
+                 d = d.set_title(&prompt);
+             }
+@@ -296,7 +296,7 @@
+             if many { all(d.pick_files()) } else { one(d.pick_file()) }
+         }
+         FileDialog::ScriptFolder { prompt, start } => {
+-            let mut d = rfd::FileDialog::new();
++            let mut d = cutroom_pane::dialog::FileDialog::new();
+             if !prompt.is_empty() {
+                 d = d.set_title(&prompt);
+             }
+@@ -308,7 +308,7 @@
+         FileDialog::ScriptSave { default, prompt, label, exts, any } => {
+             let at = std::path::Path::new(&default);
+             let name = at.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+-            let mut d = script_filters!(rfd::FileDialog::new(), &label, &save_exts(&exts, &default), any);
++            let mut d = script_filters!(cutroom_pane::dialog::FileDialog::new(), &label, &save_exts(&exts, &default), any);
+             if !prompt.is_empty() {
+                 d = d.set_title(&prompt);
+             }
+@@ -318,20 +318,20 @@
+             one(d.set_file_name(name).save_file())
+         }
+         FileDialog::Open { exts, many } => {
+-            let d = if exts.is_empty() { rfd::FileDialog::new() } else { rfd::FileDialog::new().add_filter("Media", &exts) };
++            let d = if exts.is_empty() { cutroom_pane::dialog::FileDialog::new() } else { cutroom_pane::dialog::FileDialog::new().add_filter("Media", &exts) };
+             if many { all(d.pick_files()) } else { one(d.pick_file()) }
+         }
+-        FileDialog::OpenProject => one(rfd::FileDialog::new().add_filter("EffectCraft Project", &["ecproj", "ecprojx"]).pick_file()),
+-        FileDialog::Folder => one(rfd::FileDialog::new().pick_folder()),
++        FileDialog::OpenProject => one(cutroom_pane::dialog::FileDialog::new().add_filter("EffectCraft Project", &["ecproj", "ecprojx"]).pick_file()),
++        FileDialog::Folder => one(cutroom_pane::dialog::FileDialog::new().pick_folder()),
+         FileDialog::Save { default, ext, project } => {
+             let at = std::path::Path::new(&default);
+             let name = at.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+             let mut d = if project {
+-                rfd::FileDialog::new().add_filter("EffectCraft Project", &["ecproj"])
++                cutroom_pane::dialog::FileDialog::new().add_filter("EffectCraft Project", &["ecproj"])
+             } else if ext.is_empty() {
+-                rfd::FileDialog::new()
++                cutroom_pane::dialog::FileDialog::new()
+             } else {
+-                rfd::FileDialog::new().add_filter(&ext, &[ext.as_str()])
++                cutroom_pane::dialog::FileDialog::new().add_filter(&ext, &[ext.as_str()])
+             };
+             if let Some(dir) = at.parent().filter(|d| d.is_dir()) {
+                 d = d.set_directory(dir);
+@@ -350,6 +350,9 @@
+ /// completion handler (its `URL().unwrap()`, or a poisoned lock of its future's state) run
+ /// under an Objective-C callback and still abort; only rfd can fix those.
+ fn open(dialog: FileDialog, frame: &eframe::Frame) -> Answer {
++    if cutroom_pane::guest::enabled() {
++        return Box::pin(async move { pick_blocking(dialog) });
++    }
+     match dialog {
+         FileDialog::Open { exts, many } => {
+             // No extensions (a script's File.openDialog without a filter): every file.
+diff --git a/apps/effectcraft/src/main.rs b/apps/effectcraft/src/main.rs
+--- a/apps/effectcraft/src/main.rs
++++ b/apps/effectcraft/src/main.rs
+@@ -450,7 +450,7 @@
+     let shared_session: nightly_session::Shared = std::sync::Arc::new(std::sync::Mutex::new(nightly_session));
+     let session_after_loop = shared_session.clone();
+     let notice_shown_in_callback = unclean_notice_shown.clone();
+-    let result = eframe::run_native(
++    let result = cutroom_pane::guest::run_native(
+         effectcraft_ui_egui::channel::name_for(effectcraft_ui_egui::channel::identity()),
+         options,
+         Box::new(move |cc| {
+diff --git a/Cargo.lock b/Cargo.lock
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -8,6 +8,8 @@
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "ad442f58ee04714aaa0ba0a2768c1ea1935b29507bb22ddece8cbbc76db02932"
+ dependencies = [
++ "enumn",
++ "serde",
+  "uuid",
+ ]
+ 
+@@ -125,6 +127,7 @@
+  "cfg-if",
+  "getrandom 0.3.4",
+  "once_cell",
++ "serde",
+  "version_check",
+  "zerocopy",
+ ]
+@@ -2231,6 +2234,29 @@
+ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
+ 
+ [[package]]
++name = "cutroom-pane"
++version = "0.1.0"
++dependencies = [
++ "anyhow",
++ "ash",
++ "eframe",
++ "egui",
++ "libc",
++ "mach2",
++ "objc2 0.6.5",
++ "objc2-app-kit 0.3.2",
++ "objc2-core-foundation",
++ "objc2-io-surface",
++ "objc2-metal 0.3.2",
++ "pollster 0.4.0",
++ "rfd",
++ "serde",
++ "serde_json",
++ "wgpu",
++ "windows 0.62.2",
++]
++
++[[package]]
+ name = "dashmap"
+ version = "6.2.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -2456,6 +2482,7 @@
+ dependencies = [
+  "bytemuck",
+  "emath",
++ "serde",
+ ]
+ 
+ [[package]]
+@@ -2465,6 +2492,7 @@
+  "chrono",
+  "cpal",
+  "craft-update",
++ "cutroom-pane",
+  "effectcraft-engine",
+  "effectcraft-host",
+  "effectcraft-ui-egui",
+@@ -3108,6 +3136,7 @@
+  "egui-wgpu",
+  "egui-winit",
+  "egui_glow",
++ "glow",
+  "glutin",
+  "glutin-winit",
+  "image",
+@@ -3145,6 +3174,7 @@
+  "log",
+  "nohash-hasher",
+  "profiling",
++ "serde",
+  "smallvec",
+  "unicode-segmentation",
+  "web-sys",
+@@ -3250,6 +3280,7 @@
+ source = "git+https://github.com/storytold/egui.git?rev=b9770908e0f304896f9658d239a7b29cf8af1564#b9770908e0f304896f9658d239a7b29cf8af1564"
+ dependencies = [
+  "bytemuck",
++ "serde",
+ ]
+ 
+ [[package]]
+@@ -3331,6 +3362,17 @@
+ version = "0.7.12"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "67c78a4d8fdf9953a5c9d458f9efe940fd97a0cab0941c075a813ac594733827"
++dependencies = [
++ "proc-macro2",
++ "quote",
++ "syn 2.0.119",
++]
++
++[[package]]
++name = "enumn"
++version = "0.1.14"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "2f9ed6b3789237c8a0c1c505af1c7eb2c560df6186f01b098c3a1064ea532f38"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+@@ -3354,6 +3396,7 @@
+  "parking_lot",
+  "profiling",
+  "self_cell",
++ "serde",
+  "skrifa 0.44.0",
+  "smallvec",
+  "unicode-bidi",
+@@ -3756,6 +3799,7 @@
+ checksum = "b8eb065f3251655b3c90e22e5e363f310fc5332fb3402e37bbc94752283248f6"
+ dependencies = [
+  "bytemuck",
++ "serde",
+ ]
+ 
+ [[package]]
+@@ -5869,6 +5913,7 @@
+ checksum = "180788110936d59bab6bd83b6060ffdfffb3b922ba1396b312ae795e1de9d81d"
+ dependencies = [
+  "bitflags 2.13.2",
++ "libc",
+  "objc2 0.6.5",
+  "objc2-core-foundation",
+ ]
+@@ -5919,6 +5964,7 @@
+  "block2 0.6.2",
+  "objc2 0.6.5",
+  "objc2-foundation 0.3.2",
++ "objc2-io-surface",
+ ]
+ 
+ [[package]]
+diff --git a/crates/ui-egui/src/framework.rs b/crates/ui-egui/src/framework.rs
+--- a/crates/ui-egui/src/framework.rs
++++ b/crates/ui-egui/src/framework.rs
+@@ -110,8 +110,22 @@
+     /// The framework's part of `App::logic`, after EffectCraft's own: the root window's close path
+     /// ([`crate::panels::unsaved::close_decision`]).
+     pub fn close_path(&mut self, ctx: &egui::Context) {
+-        embed::logic(ctx, || crate::panels::unsaved::close_decision(self));
++        let mut decide = || crate::panels::unsaved::close_decision(self);
++        if cfg!(target_os = "macos") && std::env::var_os("CUTROOM_EMBED").is_some() {
++            // Keep the same unsaved-work and modal checks. There is no native
++            // window or AppKit event loop to terminate in an offscreen host.
++            use craft_ui::runtime::windows;
++            if windows::root_close_requested(ctx) {
++                if matches!(decide(), embed::CloseDecision::Hold) {
++                    windows::hold_close(ctx);
++                }
++            } else if ctx.input(|i| i.viewport().close_requested()) {
++                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
++            }
++        } else {
++            embed::logic(ctx, decide);
++        }
+     }
+ }
+ 
+ /// The Copy, Cut and Paste the runtime took in a window with no canvas, as the clipboard events that window's chord

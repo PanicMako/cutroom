@@ -38,11 +38,11 @@ Use the **Save to** button on Drop or **Cmd/Ctrl + O → Change folder** to choo
 
 **Simple** guides you through Studio. **Pro** puts all enabled tools in one rounded toolbar. Edit the timeline, titles, covers, sound, shapes and animations in place. **Apply changes** updates the selected version. Save a cover, artwork or scene with its own save button.
 
-Only **Full editor**, **Open in Video** and **Live** request a professional editor window. These sessions have their own native controls. Save there before changing documents. **Quick tools** returns to Cutroom while keeping the session available. A dot under the tool marks an open session. **Close session** releases it. The app also runs headless workers for indexing, agent tools and rendering. See the [editing guide](docs/RENDERING.md#quick-tools) and [window behavior](docs/EMBEDDING.md).
+Selecting an editor opens it inside Cutroom. **Quick tools** keeps the document available while you make a plan-level change. **Open in Video** and **Live** use the same pane. Switching tabs keeps the project open. Before Cutroom replaces a document, it checks for unsaved changes. Save in the editor or choose **Save or discard…** to see its own options. See the [editing guide](docs/RENDERING.md#quick-tools) and [window behavior](docs/EMBEDDING.md).
 
-Open **+ → Sessions** to see the full editors still running and resume or close one. Choose **After 10 sec** to release saved editors soon after switching away, **After 15 min** for the default delay or **Keep open** for frequent switching. Unsaved and unconfirmed sessions stay open. After automatic closure, the tab returns to quick tools.
+**+ → Performance** controls how long to keep saved editors ready after switching away. Choose **After 10 sec**, **After 15 min** (default) or **Keep open**. Unsaved work stays available. Run with `--on-demand` to start with quick tools and load the professional workspaces only when needed.
 
-Open **Appearance** with the sliders button. Cutroom remembers your theme, color mode, Simple or Pro choice and agent panel visibility. The next launch starts in Studio with no full editors open. Use **Recent projects** on the start screen or click the project name above your edit to reopen one of the last six projects or show its folder. **Clear list** removes only the saved paths on this device.
+Open **Appearance** with the sliders button. Cutroom remembers your theme, color mode, Simple or Pro choice and agent panel visibility. The next launch starts in Studio and prepares installed editors in the background. Use **Recent projects** on the start screen or click the project name above your edit to reopen one of the last six projects or show its folder. **Clear list** removes only the saved paths on this device.
 
 | Shortcut | Action |
 |---|---|
@@ -100,7 +100,8 @@ target/release/cutroom-cli run --in /path/to/shoot --out /path/to/edits --agent 
 | `just e2e` | Five distinct cuts through the local scripted ACP agent, with media verification |
 | `just edit-check && just e2e-full` | Saved editor changes, review, undo and redo, templates and multi-format delivery |
 | `just ui-smoke && just workspace-check` | GPU screenshots, timing, Studio flow, six interactive workspaces and draft protection |
-| `just embed-check` | Real desktop windows, input and recovery after intentionally killing a temporary Video process |
+| `just single-window-check` | Verify native window and Dock or taskbar counts, six GPU panes, warm switching, input, resize and crash recovery |
+| `just embed-check` | Check Live preview, minimize, restore, unsaved changes, crash recovery and automatic retirement in Video |
 | `just module-e2e` | Signed local downloads, lifecycle, rollback and playback with only the defaults |
 | [Installed package check](docs/CI.md#standalone-builds) | All six editors, offline reinstall and a five-cut export from a standalone build |
 | `actionlint && just ci-local` | Host CI and the simulated release feed |

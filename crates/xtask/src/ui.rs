@@ -118,6 +118,7 @@ pub fn smoke() -> Result<()> {
     default_bundle(modules.path(), true)?;
     run(
         Command::new(executable("shell"))
+            .arg("--on-demand")
             .env("CUTROOM_DATA_DIR", first.join("profile"))
             .env("CUTROOM_MODULE_DIR", modules.path())
             .env_remove("CUTROOM_CLI_DIR")
@@ -192,6 +193,7 @@ pub fn smoke() -> Result<()> {
     println!("First run · Photo and Sound offered, Video and Motion enabled, sample indexed");
     run(
         Command::new(executable("shell"))
+            .arg("--on-demand")
             .env("CUTROOM_DATA_DIR", dir.join("profile"))
             .env_remove("CUTROOM_IDLE_MINUTES")
             .env(
@@ -219,6 +221,7 @@ pub fn smoke() -> Result<()> {
     fs::create_dir_all(&reopen)?;
     run(
         Command::new(executable("shell"))
+            .arg("--on-demand")
             .env("CUTROOM_DATA_DIR", first.join("profile"))
             .env("CUTROOM_MODULE_DIR", modules.path())
             .env_remove("CUTROOM_CLI_DIR")
@@ -417,8 +420,8 @@ const SHOTS: &[(&str, u8, u8, &[&str])] = &[
         0,
         0,
         &[
-            "Sessions",
-            "No full editors running",
+            "Performance",
+            "No editors running",
             "After 10 sec",
             "After 15 min",
             "Keep open",
@@ -1404,6 +1407,7 @@ pub fn workspace_check() -> Result<()> {
     render_farm::previews(&p, &lib, &plans, &queue)?;
     run(
         Command::new(executable("shell"))
+            .arg("--on-demand")
             .env("CUTROOM_DATA_DIR", dir.join("profile"))
             .arg("--tools-check")
             .arg(&dir)

@@ -48,7 +48,7 @@ shared toolbar. The sliders button or Cmd/Ctrl+, opens Appearance. Choose Sky,
 Mint, Iris, Apricot or Graphite, then Dark or Light. Cmd/Ctrl+Shift+L changes
 the color mode. **Agent panel → Hide** gives the preview more room. Cutroom
 remembers the theme, panel visibility and Simple or Pro selection on this
-device. Opening a project never restores a full-editor session automatically.
+device. Enabled editors warm in the background and keep their own documents inside Cutroom.
 
 1. Drop a shoot or choose **Try demo**. Use the transcript search to find words
    inside clips. **Hide flagged** filters the view without deleting files.
@@ -95,7 +95,7 @@ target/release/cutroom-cli run --in fixtures/launch-demo --out out/brand-demo --
 
 ### Quick tools
 
-Choose **Pro** and select a tool. The timeline uses the current preview.
+Choose **Pro**, select an editor and open **Quick tools**. The timeline uses the current preview.
 Click a shot or drag the playhead. **Space** plays the cut. Pick another
 version from the menu above the picture. **Edit this moment** sends a note
 for the current time and selected version. Try “faster here” and check History.

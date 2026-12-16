@@ -7,6 +7,7 @@ mod full;
 mod installed;
 mod module_e2e;
 mod release;
+mod single_window;
 mod ui;
 mod verify;
 use clap::{Parser, Subcommand};
@@ -50,6 +51,8 @@ enum Task {
     UiSmoke,
     WorkspaceCheck,
     EmbedCheck,
+    /// Audit the OS window list, input path and recovery across all six workspaces.
+    SingleWindowCheck,
     ModuleE2e,
     /// Sign all six installed modules for one self-contained offline build.
     OfflineSnapshot {
@@ -110,6 +113,7 @@ fn main() -> anyhow::Result<()> {
         Task::UiSmoke => ui::smoke(),
         Task::WorkspaceCheck => ui::workspace_check(),
         Task::EmbedCheck => embed::check(),
+        Task::SingleWindowCheck => single_window::check(),
         Task::VerifyOutputs { dir } => verify::verify(&dir),
         Task::InstalledCheck { content } => installed::check(&content),
         Task::CiLocal => {
