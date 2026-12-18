@@ -767,7 +767,6 @@ impl Studio {
             .join(app.slug());
         let launch = Launch {
             app,
-            binary: app.desktop(),
             root,
             profile,
             document,

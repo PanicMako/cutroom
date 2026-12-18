@@ -2,6 +2,7 @@
 mod transport;
 use serde::{Deserialize, Serialize};
 pub mod installation;
+pub mod pins;
 pub use installation::ModuleHome;
 pub use transport::{Control, Endpoint, Mcp};
 

@@ -1,5 +1,5 @@
-//! Parent-side audit. Only the list of supervised PIDs and active pane is
-//! shared by the shell. Window IDs and activation policies come from the OS.
+//! Parent-side audit. The shell reports process IDs, private profile paths
+//! and pane geometry. Window IDs and activation policies come from the OS.
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
 mod platform;
@@ -18,7 +18,7 @@ use serde_json::Value;
 use std::{
     collections::HashSet,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant},
 };
@@ -58,13 +58,48 @@ impl Sample {
 struct Stage {
     tab: usize,
     pids: Vec<u32>,
+    profiles: Vec<PathBuf>,
     name: String,
     elapsed_ms: Option<f64>,
     layout_ms: Option<f64>,
     texture_pixels: Option<[u32; 2]>,
 }
 
-fn observe(dir: &Path, process: &mut std::process::Child) -> Result<Vec<Stage>> {
+fn check_launchers(data: &Path, profiles: &[PathBuf]) -> Result<()> {
+    let home = craft_adapter::ModuleHome::isolated(data);
+    let base = data.join("editors").canonicalize()?;
+    ensure!(profiles.len() == APPS.len(), "Missing editor profiles.");
+    for (app, path) in APPS.into_iter().zip(profiles) {
+        let path = path.canonicalize()?;
+        let versions = path.join("cutroom-versions.json");
+        ensure!(
+            path.starts_with(&base) && path.ends_with(app.slug()) && !versions.is_symlink(),
+            "Expected a private {app:?} launcher profile."
+        );
+        // Check the installed record independently of the launch command.
+        let record = home.record(app)?;
+        ensure!(!record.disabled, "Disabled {app:?} editor running.");
+        let tag = match record.active {
+            module_manager::Source::Managed(version) => {
+                ensure!(
+                    home.current(app)?.as_ref() == Some(&version),
+                    "The {app:?} version changed during use."
+                );
+                format!("v{}", version.split('+').next().unwrap())
+            }
+            module_manager::Source::Bundled => module_manager::pins().modules[app.id()].tag.clone(),
+            module_manager::Source::Removed => anyhow::bail!("Removed {app:?} editor running."),
+        };
+        let choice: Value = serde_json::from_slice(&fs::read(versions)?)?;
+        ensure!(
+            choice == serde_json::json!({"apps":{(app.slug()):{"Pinned":tag}}}),
+            "The {app:?} profile did not defer updates to Cutroom for {tag}."
+        );
+    }
+    Ok(())
+}
+
+fn observe(dir: &Path, data: &Path, process: &mut std::process::Child) -> Result<Vec<Stage>> {
     let shell = process.id();
     let mut window = None;
     let mut stages = vec![];
@@ -74,6 +109,7 @@ fn observe(dir: &Path, process: &mut std::process::Child) -> Result<Vec<Stage>> 
         let request = dir.join(format!("stage-{n}.json"));
         if request.is_file() {
             let stage: Stage = serde_json::from_slice(&fs::read(request)?)?;
+            check_launchers(data, &stage.profiles)?;
             ensure!(
                 stage.pids.len() == APPS.len()
                     && !stage.pids.contains(&shell)
@@ -140,6 +176,12 @@ pub fn check() -> Result<()> {
 /// between the development shell and an installed production application.
 pub fn audit(mut shell: Command, dir: &Path, project: &Path) -> Result<()> {
     println!("Checking {} in {}", craft_host::BACKEND, dir.display());
+    let profile = shell
+        .get_envs()
+        .find(|(k, _)| *k == "CUTROOM_DATA_DIR")
+        .and_then(|(_, v)| v)
+        .map(PathBuf::from)
+        .context("Choose a temporary data directory for the window check.")?;
     let mut process = shell
         .args(ui::review_args())
         .env_remove("CUTROOM_PANE_PICKER")
@@ -149,7 +191,7 @@ pub fn audit(mut shell: Command, dir: &Path, project: &Path) -> Result<()> {
         .arg(dir)
         .arg(project)
         .spawn()?;
-    let observed = observe(dir, &mut process);
+    let observed = observe(dir, &profile, &mut process);
     if observed.is_err() {
         let _ = process.kill();
         let _ = process.wait();
@@ -278,8 +320,69 @@ pub fn audit(mut shell: Command, dir: &Path, project: &Path) -> Result<()> {
         "The actual editor missed pointer or keyboard input."
     );
     println!(
-        "Passed · one native window · six live GPU surfaces · routed pointer and key · resize · crash and restart"
+        "Passed · one native window · six live GPU surfaces · six private version pins · routed pointer and key · resize · crash and restart"
     );
+    Ok(())
+}
+
+#[test]
+fn checks_private_profile_and_active_release_at_every_workspace() -> Result<()> {
+    use module_manager::{App, ModuleHome, Record, Source};
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let home = ModuleHome::isolated(root);
+    let profiles = APPS.map(|app| root.join("editors/project id").join(app.slug()));
+    for (app, path) in APPS.into_iter().zip(&profiles) {
+        fs::create_dir_all(path)?;
+        let tag = &module_manager::pins().modules[app.id()].tag;
+        project::save_json(
+            &path.join("cutroom-versions.json"),
+            &serde_json::json!({"apps":{(app.slug()):{"Pinned":tag}}}),
+        )?;
+    }
+    check_launchers(root, &profiles)?;
+    assert!(check_launchers(root, &profiles[1..]).is_err());
+    let app = App::Vector;
+    let mut wrong = profiles.clone();
+    wrong.swap(4, 1);
+    assert!(check_launchers(root, &wrong).is_err());
+    let mut outside = profiles.clone();
+    outside[4] = root.join(app.slug());
+    fs::create_dir(&outside[4])?;
+    let choice = profiles[4].join("cutroom-versions.json");
+    fs::copy(&choice, outside[4].join("cutroom-versions.json"))?;
+    assert!(check_launchers(root, &outside).is_err());
+    let version = "7.9.0+cutroom.42";
+    let current = home.folder(app).join("current");
+    fs::create_dir_all(home.folder(app))?;
+    fs::create_dir_all(home.metadata(app).parent().unwrap())?;
+    let mut record = Record {
+        active: Source::Managed(version.into()),
+        ..Record::default()
+    };
+    project::save_json(&home.metadata(app), &record)?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(version, &current)?;
+    #[cfg(not(unix))]
+    fs::write(&current, version)?;
+    assert!(check_launchers(root, &profiles).is_err());
+    project::save_json(
+        &choice,
+        &serde_json::json!({"apps":{"vectorcraft":"Stable"}}),
+    )?;
+    assert!(check_launchers(root, &profiles).is_err());
+    project::save_json(
+        &choice,
+        &serde_json::json!({"apps":{"vectorcraft":{"Pinned":"v7.9.0"}}}),
+    )?;
+    check_launchers(root, &profiles)?;
+    record.disabled = true;
+    project::save_json(&home.metadata(app), &record)?;
+    assert!(check_launchers(root, &profiles).is_err());
+    record.disabled = false;
+    project::save_json(&home.metadata(app), &record)?;
+    fs::remove_file(current)?;
+    assert!(check_launchers(root, &profiles).is_err());
     Ok(())
 }
 

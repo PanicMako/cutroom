@@ -15,6 +15,12 @@ just embed-check
 
 Install the [pinned CLI dependencies](UPSTREAM_NOTES.md) as well. The desktop builder accepts a list such as `just desktop video motion`. It checks HEAD and the tag against the exact SHA, applies the selected patches in a disposable Git archive, copies [cutroom-pane](../crates/pane/) as a path dependency and builds with the original dependency versions under `--locked`. Neither the developer checkout nor a user's installed standalone editor is modified. The fingerprint covers the pin, all selected patch bytes and the helper. The editor compiles the helper against *its own* upstream egui and eframe patch table. The dependency versions stay isolated by process.
 
+### Ownership of editor updates
+
+The supervisor asks the adapter for a command and a shared installation lease on a worker. The adapter resolves the executable and the active tag from the same installation record under that lease. It writes the desktop's documented [launcher setting](UPSTREAM_NOTES.md#launcher-version-file) into the private editor profile before spawning the child. A failed write or invalid installation stops the launch. Held until the child exits, the lease prevents an update from replacing a running editor. An update or rollback takes effect on the next launch.
+
+The desktop builder checks for both the surface and version-file markers in a new binary before copying it to the editor directory. This is an early warning if an upstream release drops a hook. The native window audit independently checks the actual private versions against the installation record at every checkpoint, including crash recovery.
+
 ### When an editor changes its dependency graph
 
 Vector shares one [entry point patch](../patches/vectorcraft/embed.patch) between releases. Its 0.26.0 lockfile already contains a dependency that 0.25.3 needs to add. The [patch bases](../patches/locks.toml) record which release commits were used to prepare the two lockfile diffs. Only [the module pins](../modules/index.toml) select the actual releases.

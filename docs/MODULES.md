@@ -15,6 +15,8 @@ Open **+** at the end of the workspace switcher and choose **Editors**. Each row
 
 Choose **Install** beside a missing tool. The progress bar counts verified transfer bytes. **Stop download** cancels a transfer without changing the active copy. Cutroom checks drafts and unsaved documents, closes the affected editor when safe and checks its replacement before opening it. Finish an export before changing a tool it uses. If a document needs attention, complete the save or discard decision inside its pane.
 
+Use **Editors** to update a workspace. Each workspace follows the version you selected in Cutroom, including after a rollback. A separate copy of the same editor on your computer keeps its own update preferences.
+
 | Control | Result |
 |---|---|
 | On/off switch | Hide or show the workspace. Switching off also blocks headless operations. Files stay on disk. |

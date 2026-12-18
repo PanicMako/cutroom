@@ -1,6 +1,7 @@
 """Build pinned desktop binaries without modifying the source checkouts."""
 import argparse
 import hashlib
+import mmap
 import os
 from pathlib import Path
 import shutil
@@ -57,6 +58,14 @@ def check_patches(source, selected):
     return lines
 
 
+def check_launcher(binary):
+    """Catch removed launcher hooks before replacing a working editor."""
+    with binary.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        for marker in (b"CUTROOM_SURFACE", b"CRAFT_VERSIONS_FILE"):
+            if data.find(marker) < 0:
+                raise ValueError(f"{binary.name} lacks {marker.decode()}. Review its launcher contract.")
+
+
 def prepare(pin, check_only):
     app = pin["repo"].split("/")[-1]
     source = ROOT / "third_party" / app
@@ -109,8 +118,9 @@ def prepare(pin, check_only):
                 script.touch()
     subprocess.run(["cargo", "build", "--locked", "--release", "--target-dir", artifacts,
                     "-p", app], cwd=build, env=build_environment(app), check=True)
-    stamp.write_text(str(build))
     name = app + (".exe" if os.name == "nt" else "")
+    check_launcher(artifacts / "release" / name)
+    stamp.write_text(str(build))
     output = ROOT / "third_party" / "bin" / name
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:

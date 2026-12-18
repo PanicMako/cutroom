@@ -115,6 +115,7 @@ impl Audit {
             }
         }
         let mut pids = Vec::new();
+        let mut profiles = Vec::new();
         for n in 1..=APPS.len() {
             let Some(editor) = studio.editors.tabs.get(&n) else {
                 return Ok(false);
@@ -139,11 +140,12 @@ impl Audit {
                 return Ok(false);
             }
             pids.push(status.pid.context("Missing editor PID.")?);
+            profiles.push(&editor.launch.profile);
         }
         project::save_json(
             &dir.join(format!("stage-{}.json", self.number)),
             &json!({
-                "name":name,"pids":pids,"tab":tab,"elapsed_ms":self.presented_ms.take(),
+                "name":name,"pids":pids,"profiles":profiles,"tab":tab,"elapsed_ms":self.presented_ms.take(),
                 "layout_ms":self.layout_ms.take(), "texture_pixels":self.texture_pixels.take()
             }),
         )?;

@@ -19,7 +19,6 @@ use std::{
 #[derive(Debug, Clone)]
 pub struct Launch {
     pub app: App,
-    pub binary: PathBuf,
     pub root: PathBuf,
     pub profile: PathBuf,
     pub document: Option<PathBuf>,
@@ -150,7 +149,7 @@ impl Editor {
             }
             let phase = match result {
                 Ok(()) => Phase::Closed,
-                Err(_) if !request.binary.is_file() => Phase::Missing,
+                Err(_) if !request.app.desktop().is_file() => Phase::Missing,
                 Err(_) => Phase::Failed,
             };
             {
@@ -367,7 +366,6 @@ fn supervise(
     link: &Link,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<()> {
-    let _lease = request.app.lease()?;
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
         .local_addr()?
         .port();
@@ -377,25 +375,24 @@ fn supervise(
         std::fs::create_dir_all(&request.root)?;
     }
     let root = request.root.canonicalize()?;
-    let binary = request.binary.canonicalize()?;
     if let Some(doc) = request.document.as_ref() {
         ensure!(
             doc.canonicalize()?.starts_with(&root),
             "Choose an editor file in this project."
         );
     }
-    let mut cmd = endpoint.editor(
-        &binary,
+    let (mut cmd, _lease) = endpoint.editor(
+        &craft_adapter::ModuleHome::standard(),
         &root,
         &request.profile,
         request.document.as_deref(),
         request.recovery,
         request.checking && !request.recovery,
-    );
+    )?;
     // Never run a legacy floating build. The integration ABI is a
     // constant of the signed binary, checked before process creation.
     ensure!(
-        supports_panes(&binary)?,
+        supports_panes(std::path::Path::new(cmd.get_program()))?,
         "Install the current editor for in-window editing."
     );
     let listener = Listener::prepare(&mut cmd)?;

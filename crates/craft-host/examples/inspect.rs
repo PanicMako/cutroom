@@ -42,7 +42,6 @@ fn main() -> Result<()> {
     let mut editor = Editor::start_in_window(
         Launch {
             app,
-            binary: app.desktop(),
             root: root.clone(),
             profile: profile.path().into(),
             document,

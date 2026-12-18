@@ -1,5 +1,9 @@
 //! Blocking transports used on worker threads only. Metadata and stderr stay out of logs.
-use crate::App;
+use crate::{
+    App, ModuleHome,
+    installation::{ModuleLease, Source},
+    pins::pins,
+};
 use anyhow::{Context, Result, bail, ensure};
 use hmac::{Hmac, Mac};
 use serde_json::{Value, json};
@@ -257,17 +261,43 @@ impl Endpoint {
         cmd
     }
     /// Launch a project using each desktop's documented startup flags. Recovery
-    /// journals are separated from standalone app profiles and other projects.
+    /// journals and version choices are private to this editor and project.
+    /// Keep the returned lease until the child exits.
     pub fn editor(
         &self,
-        binary: &Path,
+        home: &ModuleHome,
         root: &Path,
         profile: &Path,
         document: Option<&Path>,
         recovery: bool,
         checking: bool,
-    ) -> Command {
-        let mut cmd = self.desktop(binary);
+    ) -> Result<(Command, ModuleLease)> {
+        let (lease, source) = home.leased_source(self.app)?;
+        let binary = home
+            .binary(self.app, &source, false)
+            .filter(|p| p.is_file())
+            .context("Install the editor in Editors and try again.")?
+            .canonicalize()?;
+        let tag = match source {
+            Source::Bundled => pins().modules[self.app.id()].tag.clone(),
+            Source::Managed(label) => {
+                let mut version = semver::Version::parse(&label)
+                    .context("Repair the editor in Editors and try again.")?;
+                version.build = semver::BuildMetadata::EMPTY;
+                format!("v{version}")
+            }
+            Source::Removed => bail!("Reinstall the editor in Editors and try again."),
+        };
+        // The public launcher file makes the desktop defer to the signed
+        // catalog. Never read or change a standalone launcher's version file.
+        let versions = profile.canonicalize()?.join("cutroom-versions.json");
+        project::save_json(
+            &versions,
+            &json!({"apps":{(self.app.slug()):{"Pinned":tag}}}),
+        )
+        .context("Could not save the editor version. Check the profile folder and retry.")?;
+        let mut cmd = self.desktop(&binary);
+        cmd.env("CRAFT_VERSIONS_FILE", versions);
         cmd.current_dir(root);
         match self.app {
             App::Video => {
@@ -312,7 +342,7 @@ impl Endpoint {
         if let Some(doc) = document {
             cmd.arg(doc);
         }
-        cmd
+        Ok((cmd, lease))
     }
     /// A private desktop which was started via this endpoint. Vector's
     /// optional authenticated mode and Photo use the same challenge protocol.

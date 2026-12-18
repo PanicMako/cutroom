@@ -14,6 +14,12 @@ dynamic catalog. Choose free ports per launch. Use absolute paths inside a proje
 Read each pinned `docs/control-protocol.md` and both available `docs/agents.md` files
 (Video and Motion). The other four tags provide `docs/mcp.md` instead.
 
+## Launcher version file
+
+All six pinned desktop releases honor the [shared launcher configuration](https://github.com/storytold/craft-libs/blob/22334cf00f062aa4a34d8a4a26257e4397f46cb7/crates/update/src/pins.rs). For a Cutroom-managed launch, set `CRAFT_VERSIONS_FILE` in the child environment to an absolute path in its private profile. The file contains one entry keyed by the upstream application ID. For example, Vector at the current pin reads `{"apps":{"vectorcraft":{"Pinned":"v0.25.3"}}}`. A bundled executable uses the source lock. A managed executable uses its installed version without the package build metadata.
+
+This setting leaves version selection with the launcher during startup and manual update checks. A missing file defaults to standalone updates. On a pin bump, check the application ID, the environment variable and the pinned-track behavior in the selected update dependency. The adapter does not edit the user's shared launcher file or change upstream UI code.
+
 ## FilmCraft · Video · v0.21.1
 
 - CLI — exec, run, commands, describe, inspect, import, export, render, probe, bench-decode, mcp, help.

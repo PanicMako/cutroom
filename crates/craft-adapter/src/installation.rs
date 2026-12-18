@@ -135,6 +135,9 @@ impl ModuleHome {
         }
     }
     pub fn lease(&self, app: App) -> Result<ModuleLease> {
+        self.leased_source(app).map(|(lease, _)| lease)
+    }
+    pub(crate) fn leased_source(&self, app: App) -> Result<(ModuleLease, Source)> {
         let lock = self.lock_file(app)?;
         lock.try_lock_shared()
             .context("The module is being updated. Retry in a moment.")?;
@@ -150,7 +153,7 @@ impl ModuleHome {
                 "Repair {app:?} in Modules before opening it."
             );
         }
-        Ok(lease)
+        Ok((lease, record.active))
     }
     pub fn current(&self, app: App) -> Result<Option<String>> {
         let path = self.folder(app).join("current");

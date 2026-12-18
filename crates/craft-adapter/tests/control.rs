@@ -1,17 +1,140 @@
 //! Test the JSON-lines framing independently of window availability. The native
 //! window and actual input effects are exercised by the embed-check harness.
 use anyhow::Result;
-use craft_adapter::{APPS, App, Endpoint, Intent::*, Session};
+use craft_adapter::{
+    APPS, App, Endpoint,
+    Intent::*,
+    ModuleHome, Session,
+    installation::{Record, Source},
+};
 use hmac::{Hmac, Mac};
 use serde_json::{Value, json};
 use sha2::Sha256;
 use std::{
+    fs,
     io::{BufRead, BufReader, Write},
     net::TcpListener,
     path::Path,
     thread,
     time::Duration,
 };
+
+fn desktop_fixture(home: &ModuleHome, app: App, source: Source) -> Result<()> {
+    fs::create_dir_all(home.folder(app))?;
+    fs::create_dir_all(home.metadata(app).parent().unwrap())?;
+    let link = home.folder(app).join("current");
+    if link.symlink_metadata().is_ok() {
+        fs::remove_file(&link)?;
+    }
+    if let Source::Managed(version) = &source {
+        let binary = home.binary(app, &source, false).unwrap();
+        fs::create_dir_all(binary.parent().unwrap())?;
+        fs::write(binary, b"managed")?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(version, link)?;
+        #[cfg(not(unix))]
+        fs::write(link, version)?;
+    }
+    project::save_json(
+        &home.metadata(app),
+        &Record {
+            active: source,
+            ..Record::default()
+        },
+    )
+}
+
+#[test]
+fn desktop_launch_pins_only_the_leased_editor_on_update_and_rollback() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let home = ModuleHome::with_bundle(root.join("managed"), root);
+    let shared = root.join("versions.json");
+    fs::write(&shared, b"standalone preferences")?;
+    let pins: Value = toml::from_str(include_str!("../../../modules/index.toml"))?;
+    for app in APPS {
+        let profile = root.join("editor profiles").join(app.slug());
+        fs::create_dir_all(&profile)?;
+        fs::write(root.join(app.executable(false)), b"bundled")?;
+        let endpoint = Endpoint::new(app, 12345)?;
+        let tag = pins["modules"][app.id()]["tag"].as_str().unwrap();
+        let path = profile.canonicalize()?.join("cutroom-versions.json");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&shared, &path)?;
+        for (source, expected) in [
+            (Source::Bundled, tag),
+            (Source::Managed("1.2.3+cutroom.4".into()), "v1.2.3"),
+            (Source::Managed("2.0.0+cutroom.5".into()), "v2.0.0"),
+            (Source::Managed("1.2.3+cutroom.4".into()), "v1.2.3"),
+            (Source::Bundled, tag),
+        ] {
+            desktop_fixture(&home, app, source.clone())?;
+            let (cmd, lease) = endpoint.editor(&home, root, &profile, None, false, false)?;
+            assert!(home.try_exclusive(app)?.is_none());
+            assert_eq!(
+                Path::new(cmd.get_program()),
+                home.binary(app, &source, false).unwrap().canonicalize()?
+            );
+            let launch_file = cmd
+                .get_envs()
+                .find(|(k, _)| *k == "CRAFT_VERSIONS_FILE")
+                .and_then(|(_, v)| v)
+                .unwrap();
+            assert_eq!(Path::new(launch_file), path);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&fs::read(&path)?)?,
+                json!({"apps":{(app.slug()):{"Pinned":expected}}})
+            );
+            assert_eq!(fs::read(&shared)?, b"standalone preferences");
+            drop(lease);
+            assert!(home.try_exclusive(app)?.is_some());
+        }
+    }
+    for app in APPS {
+        let path = root
+            .join("editor profiles")
+            .join(app.slug())
+            .join("cutroom-versions.json");
+        let saved: Value = serde_json::from_slice(&fs::read(path)?)?;
+        assert_eq!(
+            saved["apps"][app.slug()]["Pinned"],
+            pins["modules"][app.id()]["tag"]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn invalid_installations_and_unwritable_pins_cannot_start_a_desktop() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let home = ModuleHome::with_bundle(root.join("managed"), root);
+    let app = App::Vector;
+    fs::write(root.join(app.executable(false)), b"bundled")?;
+    let ep = Endpoint::new(app, 12345)?;
+    let launch = || ep.editor(&home, root, root, None, true, true);
+    desktop_fixture(&home, app, Source::Managed("invalid".into()))?;
+    assert!(launch().is_err());
+    desktop_fixture(&home, app, Source::Managed("1.2.3+cutroom.4".into()))?;
+    fs::remove_file(home.folder(app).join("current"))?;
+    assert!(launch().is_err());
+    desktop_fixture(&home, app, Source::Removed)?;
+    assert!(launch().is_err());
+    project::save_json(
+        &home.metadata(app),
+        &Record {
+            disabled: true,
+            ..Record::default()
+        },
+    )?;
+    assert!(launch().is_err());
+    assert!(!root.join("cutroom-versions.json").exists());
+    desktop_fixture(&home, app, Source::Bundled)?;
+    fs::create_dir(root.join("cutroom-versions.json"))?;
+    assert!(launch().is_err());
+    assert!(home.try_exclusive(app)?.is_some());
+    Ok(())
+}
 
 #[test]
 fn photo_probe_only_acknowledges_the_single_software_adapter_notice() -> Result<()> {

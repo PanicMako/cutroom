@@ -10,6 +10,17 @@ desktop = importlib.import_module("build-desktop")
 
 
 class EmbedPatches(unittest.TestCase):
+    def test_release_binary_requires_pane_and_version_configuration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "test-editor"
+            markers = (b"CUTROOM_SURFACE", b"CRAFT_VERSIONS_FILE")
+            for index, marker in enumerate(markers):
+                binary.write_bytes(b"\x00" + marker)
+                with self.assertRaisesRegex(ValueError, markers[1 - index].decode()):
+                    desktop.check_launcher(binary)
+            binary.write_bytes(b"\x00".join(markers))
+            desktop.check_launcher(binary)
+
     def test_use_the_release_lock_without_switching_the_active_pin(self):
         self.assertEqual([p.name for p in desktop.patches("filmcraft", desktop.PINS["video"])],
                          ["embed.patch"])
@@ -89,7 +100,8 @@ class EmbedPatches(unittest.TestCase):
                 built.append((archive, (archive / "Cargo.lock").read_text()))
                 binary = root / "target/craft-desktop/release/example"
                 binary.parent.mkdir(parents=True, exist_ok=True)
-                binary.with_suffix(".exe" if desktop.os.name == "nt" else "").touch()
+                binary.with_suffix(".exe" if desktop.os.name == "nt" else "").write_bytes(
+                    b"CUTROOM_SURFACE\x00CRAFT_VERSIONS_FILE")
 
             with (mock.patch.object(desktop, "ROOT", root),
                   mock.patch.object(desktop, "TARGET", root / "target"),

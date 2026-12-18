@@ -320,7 +320,6 @@ fn live_preview(dir: &std::path::Path, p: &project::Project, frames: u64) -> Res
     let mut editor = Editor::start(
         Launch {
             app: App::Video,
-            binary: App::Video.desktop(),
             root: p.root.clone(),
             profile: profile.path().into(),
             document: None,
