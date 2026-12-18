@@ -58,11 +58,30 @@ impl Sample {
 struct Stage {
     tab: usize,
     pids: Vec<u32>,
+    ports: Vec<u16>,
     profiles: Vec<PathBuf>,
     name: String,
     elapsed_ms: Option<f64>,
     layout_ms: Option<f64>,
     texture_pixels: Option<[u32; 2]>,
+}
+
+fn check_ports(ports: &[u16]) -> Result<()> {
+    ensure!(
+        ports.len() == APPS.len()
+            && !ports.contains(&0)
+            && ports.iter().collect::<HashSet<_>>().len() == APPS.len(),
+        "Expected six independent editor control ports."
+    );
+    Ok(())
+}
+
+#[test]
+fn rejects_missing_duplicate_or_unassigned_editor_ports() {
+    assert!(check_ports(&[1, 2, 3, 4, 5, 6]).is_ok());
+    assert!(check_ports(&[1, 2, 3, 4, 5]).is_err());
+    assert!(check_ports(&[1, 2, 3, 2, 5, 6]).is_err());
+    assert!(check_ports(&[1, 2, 3, 0, 5, 6]).is_err());
 }
 
 fn check_launchers(data: &Path, profiles: &[PathBuf]) -> Result<()> {
@@ -110,6 +129,7 @@ fn observe(dir: &Path, data: &Path, process: &mut std::process::Child) -> Result
         if request.is_file() {
             let stage: Stage = serde_json::from_slice(&fs::read(request)?)?;
             check_launchers(data, &stage.profiles)?;
+            check_ports(&stage.ports)?;
             ensure!(
                 stage.pids.len() == APPS.len()
                     && !stage.pids.contains(&shell)
@@ -231,6 +251,9 @@ pub fn audit(mut shell: Command, dir: &Path, project: &Path) -> Result<()> {
         "Missing window samples."
     );
     let before: Vec<u32> = serde_json::from_value(data["before_reopen"].clone())?;
+    check_ports(&serde_json::from_value::<Vec<u16>>(
+        data["before_ports"].clone(),
+    )?)?;
     ensure!(
         before.len() == APPS.len() && before.iter().all(|pid| !stages[0].pids.contains(pid)),
         "The clean project did not reopen all editors automatically."
@@ -253,6 +276,10 @@ pub fn audit(mut shell: Command, dir: &Path, project: &Path) -> Result<()> {
             );
         }
         if i < 9 {
+            ensure!(
+                stage.ports == stages[0].ports,
+                "An editor changed control port during a tab switch."
+            );
             ensure!(
                 stage.pids == stages[0].pids,
                 "An editor restarted during a tab switch."
@@ -304,6 +331,10 @@ pub fn audit(mut shell: Command, dir: &Path, project: &Path) -> Result<()> {
     ensure!(
         stages[9].pids[0] != stages[8].pids[0] && stages[9].pids[1..] == stages[8].pids[1..],
         "Crash recovery should replace only Video."
+    );
+    ensure!(
+        stages[9].ports[1..] == stages[8].ports[1..],
+        "Recovery replaced another editor's connection."
     );
     ensure!(
         data["shots"]["resized"]["pane_pixels"] != data["shots"]["returned"]["pane_pixels"],

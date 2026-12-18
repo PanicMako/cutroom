@@ -44,6 +44,11 @@ impl Mcp {
     }
     pub fn bridge(endpoint: &Endpoint, root: &Path) -> Result<Self> {
         let app = endpoint.app;
+        if app.needs_editor_check() {
+            endpoint
+                .session(Duration::from_secs(5))?
+                .execute(crate::Intent::UiInspect)?;
+        }
         let mut args: Vec<OsString> = vec!["mcp".into()];
         match app {
             App::Sound => args.extend(["--connect".into(), endpoint.port.to_string().into()]),

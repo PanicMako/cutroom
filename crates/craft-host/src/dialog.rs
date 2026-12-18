@@ -4,7 +4,7 @@ use anyhow::{Result, ensure};
 use cutroom_pane::{dialog::Request, read, send};
 use std::{
     io::{BufReader, Read},
-    net::{Ipv4Addr, TcpListener, TcpStream},
+    net::TcpStream,
     path::PathBuf,
     process::Command,
     sync::{
@@ -50,7 +50,7 @@ impl Broker {
         nonce: String,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<()> {
-        let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let socket = crate::ports::auxiliary()?;
         cmd.env("CUTROOM_FILES", socket.local_addr()?.port().to_string());
         socket.set_nonblocking(true)?;
         let broker = Arc::downgrade(self);
@@ -112,6 +112,7 @@ impl Broker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::{Ipv4Addr, TcpListener};
     #[test]
     fn a_sheet_request_can_arrive_in_separate_packets() -> Result<()> {
         use std::io::Write;

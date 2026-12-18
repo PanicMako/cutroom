@@ -17,6 +17,7 @@ pub struct Audit {
     pub enabled: bool,
     pub owned_sheet: bool,
     pub before_reopen: Vec<u32>,
+    pub before_ports: Vec<u16>,
     pub input: Vec<Value>,
     pub started: Option<Instant>,
     presentation: Option<mpsc::Receiver<f64>>,
@@ -86,7 +87,24 @@ impl Audit {
     ) -> Result<bool> {
         ensure!(
             elapsed < Duration::from_secs(70),
-            "Timed out waiting for {name}."
+            "Timed out waiting for {name}. Active tab {}, dialog {:?}, editor states {:?}.",
+            studio.persona,
+            studio.dialog,
+            studio
+                .editors
+                .tabs
+                .iter()
+                .map(|(tab, editor)| {
+                    let state = editor.status();
+                    (
+                        *tab,
+                        state.phase,
+                        state.checks,
+                        state.saved,
+                        editor.has_frame(),
+                    )
+                })
+                .collect::<Vec<_>>()
         );
         if self.sampling {
             if dir.join(format!("observed-{}.json", self.number)).is_file() {
@@ -115,6 +133,7 @@ impl Audit {
             }
         }
         let mut pids = Vec::new();
+        let mut ports = Vec::new();
         let mut profiles = Vec::new();
         for n in 1..=APPS.len() {
             let Some(editor) = studio.editors.tabs.get(&n) else {
@@ -140,12 +159,18 @@ impl Audit {
                 return Ok(false);
             }
             pids.push(status.pid.context("Missing editor PID.")?);
+            let endpoint = status.endpoint.context("Missing editor connection.")?;
+            ensure!(
+                endpoint.app == APPS[n - 1],
+                "Connected to the wrong workspace."
+            );
+            ports.push(endpoint.port);
             profiles.push(&editor.launch.profile);
         }
         project::save_json(
             &dir.join(format!("stage-{}.json", self.number)),
             &json!({
-                "name":name,"pids":pids,"profiles":profiles,"tab":tab,"elapsed_ms":self.presented_ms.take(),
+                "name":name,"pids":pids,"ports":ports,"profiles":profiles,"tab":tab,"elapsed_ms":self.presented_ms.take(),
                 "layout_ms":self.layout_ms.take(), "texture_pixels":self.texture_pixels.take()
             }),
         )?;

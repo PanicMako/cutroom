@@ -419,11 +419,31 @@ pub(crate) fn scrub(value: &mut Value) {
             }
         }
         Value::Array(items) => items.iter_mut().for_each(scrub),
-        Value::String(s) if Path::new(s).is_absolute() || s.starts_with("data:") => {
-            *value = Value::Null
-        }
+        Value::String(s) if is_private_string(s) => *value = Value::Null,
         _ => {}
     }
+}
+
+fn is_private_string(s: &str) -> bool {
+    let t = s.trim();
+    let lower = t.to_ascii_lowercase();
+    if lower.starts_with("data:") || lower.starts_with("file://") {
+        return true;
+    }
+    if t.starts_with('~') {
+        return true;
+    }
+    if Path::new(t).is_absolute() {
+        return true;
+    }
+    // Windows absolute/UNC paths on non-Windows hosts.
+    let bytes = t.as_bytes();
+    bytes.len() >= 3
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+        && bytes[0].is_ascii_alphabetic()
+        || t.starts_with("\\\\")
+        || t.starts_with("\\")
 }
 
 #[cfg(test)]
@@ -445,6 +465,38 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn inspection_redacts_foreign_paths_and_artwork_on_every_host() {
+        for private in [
+            "/private/clip.mov",
+            r"C:\Users\editor\clip.mov",
+            "d:/footage/clip.mov",
+            r"\projects\clip.mov",
+            r"\\server\share\clip.mov",
+            r"\\?\C:\clip.mov",
+            "file:///home/editor/clip.mov",
+            "FILE://server/share/clip.mov",
+            "data:image/png;base64,AA==",
+            "  DaTa:audio/wav;base64,AA==",
+        ] {
+            let mut data = json!({
+                "assets": { "keep": "字幕" },
+                "layers": [{ "file":private, "path":private, "name":"A: dialogue", "start":"00:04" }],
+                "thumbnail": private,
+                "note":"media/intro.mp4",
+            });
+            scrub(&mut data);
+            assert_eq!(
+                data,
+                json!({
+                    "assets": { "keep": "字幕" },
+                    "layers": [{ "file":null, "name":"A: dialogue", "start":"00:04" }],
+                    "note":"media/intro.mp4",
+                })
+            );
+        }
     }
 
     #[test]

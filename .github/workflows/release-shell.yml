@@ -148,10 +148,10 @@ jobs:
           cp target/release/mock-agent dist/test-tools/
           echo "CUTROOM_ACCEPTANCE_PEER=$PWD/dist/test-tools/mock-agent" >> "$GITHUB_ENV"
           cargo clean --profile release
-          sudo apt-get install -y desktop-file-utils flatpak flatpak-builder librsvg2-common squashfs-tools zsync
+          sudo apt-get install -y appstream desktop-file-utils flatpak flatpak-builder librsvg2-common squashfs-tools zsync
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
           version=$(jq -r '."runtime-version"' packaging/studio.cutroom.desktop.json)
-          flatpak install --user -y --noninteractive flathub "org.freedesktop.Platform//$version" "org.freedesktop.Sdk//$version"
+          flatpak install --user -y --noninteractive --no-related flathub "org.freedesktop.Platform//$version" "org.freedesktop.Sdk//$version"
       - name: Package, optionally sign, and verify installed exports
         shell: bash
         env:

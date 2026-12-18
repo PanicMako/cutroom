@@ -19,6 +19,7 @@ import package_offline
 import publish
 from releases import APP, ARCHIVES, MATRIX, TARGETS, VERSION, desktop_matrix, filename, pins, sha256
 import signing
+import verify_package
 from verify_package import clean_env, verify_fallback_covers
 import windows_llvm
 
@@ -203,7 +204,7 @@ class DistributionTests(unittest.TestCase):
             if expected == arm64:
                 compiler = (arm64 / "clang-cl.exe").as_posix()
                 settings += ["CMAKE_GENERATOR=Ninja", f"CMAKE_C_COMPILER={compiler}",
-                             f"CMAKE_CXX_COMPILER={compiler}"]
+                             f"CMAKE_CXX_COMPILER={compiler}", "CXXFLAGS_aarch64_pc_windows_msvc=-EHsc"]
             self.assertEqual(env.read_text(encoding="utf-8").splitlines(), settings)
 
     def test_macos_minimum_checks_every_slice_and_ignores_build_sdk(self):
@@ -321,6 +322,52 @@ class DistributionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "separate signed editor catalog"):
                 package_offline.separate_build(work, True)
             verify.assert_called_once()
+
+    def test_linux_local_build_launches_portable_image_beside_its_catalog(self):
+        installers = self.stage / "installers"
+        installers.mkdir()
+        target = "linux-aarch64"
+        image = installers / f"{APP.replace(' ', '-')}-{VERSION}-{target}.AppImage"
+        image.touch()
+        work = self.stage / "fresh"
+        work.mkdir()
+        (work / "index.json").write_text('{"revision":5}', encoding="utf-8")
+
+        def launch(command, cwd, env, check, timeout):
+            self.assertEqual(command, [image.resolve(), "--default-check", cwd, "--output", cwd / "projects"])
+            self.assertEqual(env["APPIMAGE_EXTRACT_AND_RUN"], "1")
+            self.assertEqual(env["CUTROOM_VERIFY_OFFLINE_STORE"], "1")
+            self.assertNotIn("CUTROOM_MODULE_DIR", env)
+            self.assertNotIn("CUTROOM_INDEX_PUBLIC_KEY", env)
+            self.assertNotEqual(cwd, installers)
+            self.assertTrue(check and timeout)
+            self.assertTrue((installers / f"{APP} Editors/index.json").is_file())
+            project = cwd / "projects/launch-demo.cutroom"
+            project.mkdir(parents=True)
+            (project / "index.sqlite").touch()
+            shots = {"bundled": {"available": [0, 1, 2]}, "first-run": {"native": True},
+                     "offline-updates": {"catalog_revision": 5},
+                     "all-editors": {"toolbar": {"tools": list(range(7))}}}
+            for n, editor in enumerate(["photo", "sound", "vector", "animation"], 4):
+                shots[f"added-{editor}"] = {"available": list(range(n))}
+            (cwd / "smoke.json").write_text(json.dumps({"error": None, "shots": shots}), encoding="utf-8")
+
+        with patch.object(package_offline, "DIST", self.stage), \
+                patch.object(package_offline.sys, "platform", "linux"), \
+                patch.object(package_offline, "host", return_value={"target": target}), \
+                patch.object(package_offline, "build") as build, \
+                patch.object(verify_package, "ROOT", self.stage), \
+                patch.object(verify_package.subprocess, "run", side_effect=launch) as run:
+            with self.assertRaisesRegex(ValueError, "beside the AppImage"):
+                verify_package.verify_local_appimage(image)
+            package_offline.separate_build(work, True)
+            build.assert_called_once_with(work, True, separate=True)
+            run.assert_called_once()
+            with self.assertRaisesRegex(ValueError, "previous signed editor folder"):
+                package_offline.separate_build(work, True)
+            (installers / f"{APP} Editors/index.json").write_text('{"revision":6}', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "verify its update catalog"):
+                verify_package.verify_local_appimage(image)
 
     def test_matrix_matches_the_release_inventory_and_locks(self):
         expected = {f"{osname}-{arch}" for osname in ("macos", "windows", "linux")
@@ -454,6 +501,14 @@ class DistributionTests(unittest.TestCase):
         self.assertIn(f"Icon={package_linux.ID}\n", desktop.read_text())
         self.assertEqual(icon.name, package_linux.ID + ".png")
         self.assertEqual(icon.read_bytes(), b"icon")
+        metadata = image / "usr/share/metainfo" / f"{package_linux.ID}.metainfo.xml"
+        component = ET.parse(metadata).getroot()
+        self.assertEqual(component.findtext("id"), package_linux.ID)
+        self.assertEqual(component.findtext("launchable"), desktop.name)
+        self.assertEqual(component.findtext("name"), APP)
+        self.assertEqual(component.findtext("metadata_license"), "CC0-1.0")
+        self.assertTrue(component.findtext("screenshots/screenshot/image").endswith("/docs/screenshots/video.png"))
+        self.assertTrue(component.findtext("description/p"))
         for cpu in ("x86_64", "aarch64"):
             deb = self.stage / f"{APP}-linux-{cpu}.deb"
             deb.write_text(cpu)
@@ -464,6 +519,11 @@ class DistributionTests(unittest.TestCase):
             self.assertEqual(src["path"], deb.name)
             self.assertEqual(src["dest-filename"], "package.deb")
             self.assertEqual(module["build-commands"][0], f"echo '{sha256(deb)}  package.deb' | sha256sum -c -")
+        package_linux.portable_desktop(image, desktop)
+        self.assertEqual((image / package_linux.ID).read_bytes(), desktop.read_bytes())
+        portable = image / "usr/share/metainfo/studio.cutroom.appdata.xml"
+        self.assertEqual(ET.parse(portable).findtext("launchable"), desktop.name)
+        self.assertEqual(list(portable.parent.iterdir()), [portable])
 
     def test_absent_credentials_skip_external_signing_and_profile_is_isolated(self):
         with patch.dict(os.environ, {k: "" for k in ("WINDOWS_CERTIFICATE", "APPLE_CERTIFICATE",

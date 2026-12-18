@@ -24,6 +24,42 @@ static MAPS: LazyLock<[Map; 6]> = LazyLock::new(|| {
 });
 
 impl App {
+    pub(crate) fn needs_editor_check(self) -> bool {
+        matches!(self, Self::Motion | Self::Sound)
+    }
+
+    // These two control servers have no launch nonce. Both answer ui.inspect,
+    // so check the pinned response shape before trusting this connection.
+    // A blank composition and a machine with no audio device are both valid.
+    fn matches_editor(self, state: &Value) -> bool {
+        let size = |key: &str| {
+            state[key]
+                .as_array()
+                .is_some_and(|xy| xy.len() == 2 && xy.iter().all(Value::is_number))
+        };
+        state["playing"].is_boolean()
+            && match self {
+                Self::Motion => {
+                    size("window")
+                        && state.get("window_size").is_none()
+                        && state
+                            .get("activeComp")
+                            .is_some_and(|id| id.is_null() || id.is_u64())
+                        && state["selectedLayers"].is_array()
+                        && state["time"].is_number()
+                }
+                Self::Sound => {
+                    size("window_size")
+                        && state.get("activeComp").is_none()
+                        && state["position"].is_number()
+                        && state
+                            .get("audio_device")
+                            .is_some_and(|device| device.is_null() || device.is_string())
+                }
+                _ => false,
+            }
+    }
+
     fn map(self) -> &'static Map {
         &MAPS[APPS.iter().position(|&app| app == self).unwrap()]
     }
@@ -108,7 +144,10 @@ pub struct Session {
 }
 enum Backend {
     Stdio(Mcp),
-    Live(Control),
+    Live {
+        control: Control,
+        check_editor: bool,
+    },
 }
 impl Session {
     pub fn headless(app: App, root: &Path) -> Result<Self> {
@@ -120,7 +159,10 @@ impl Session {
     pub fn live(control: Control) -> Self {
         Self {
             app: control.app(),
-            backend: Backend::Live(control),
+            backend: Backend::Live {
+                check_editor: control.app().needs_editor_check(),
+                control,
+            },
         }
     }
     pub fn bridge(endpoint: &crate::Endpoint, root: &Path) -> Result<Self> {
@@ -233,7 +275,25 @@ impl Session {
     ) -> Result<Value> {
         let map = self.app.map();
         match &mut self.backend {
-            Backend::Live(control) => {
+            Backend::Live {
+                control,
+                check_editor,
+            } => {
+                if *check_editor {
+                    let inspect = map
+                        .control
+                        .get("ui.inspect")
+                        .context("Missing editor inspection command.")?;
+                    let state = control.request(inspect, json!({}))?;
+                    ensure!(
+                        self.app.matches_editor(&state),
+                        "The wrong editor answered. Restart the workspace and retry."
+                    );
+                    *check_editor = false;
+                    if name == "ui.inspect" {
+                        return Ok(state);
+                    }
+                }
                 if let Some(method) = map.control.get(name) {
                     return control.request(method, params);
                 }

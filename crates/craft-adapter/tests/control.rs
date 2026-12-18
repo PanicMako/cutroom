@@ -252,6 +252,62 @@ fn idle_close_requires_a_complete_clean_document_list() -> Result<()> {
     Ok(())
 }
 
+fn blank_inspection(app: App) -> Value {
+    match app {
+        App::Motion => json!({"window":[960,540], "playing":false, "time":0.0,
+            "activeComp":null,"selectedLayers":[]}),
+        App::Sound => json!({"window_size":[960,540], "playing":false, "position":0,
+            "audio_device":null}),
+        _ => json!({}),
+    }
+}
+
+#[test]
+fn mismatched_or_incomplete_control_replies_never_receive_edits() -> Result<()> {
+    let motion = blank_inspection(App::Motion);
+    let sound = blank_inspection(App::Sound);
+    let mut both = motion.clone();
+    both.as_object_mut()
+        .unwrap()
+        .extend(sound.as_object().unwrap().clone());
+    for (app, other, field) in [
+        (App::Motion, &sound, "selectedLayers"),
+        (App::Sound, &motion, "position"),
+    ] {
+        let mut broken = blank_inspection(app);
+        broken[field] = json!("invalid");
+        for state in [other.clone(), both.clone(), json!({}), json!(null), broken] {
+            for first in [UiInspect, Quit] {
+                let socket = TcpListener::bind(("127.0.0.1", 0))?;
+                let endpoint = Endpoint::new(app, socket.local_addr()?.port())?;
+                let reply = state.clone();
+                let responder = thread::spawn(move || -> Result<()> {
+                    let (connection, _) = socket.accept()?;
+                    connection.set_read_timeout(Some(Duration::from_secs(3)))?;
+                    let mut reader = BufReader::new(connection);
+                    let mut line = String::new();
+                    reader.read_line(&mut line)?;
+                    let req: Value = serde_json::from_str(&line)?;
+                    assert_eq!(req["method"], "ui.inspect");
+                    writeln!(
+                        reader.get_mut(),
+                        "{}",
+                        json!({"id":req["id"],"ok":true,"result":reply})
+                    )?;
+                    assert_eq!(reader.read_line(&mut line)?, 0, "sent another command");
+                    Ok(())
+                });
+                let mut session = endpoint.session(Duration::from_secs(3))?;
+                let refused = session.execute(first).is_err();
+                drop(session);
+                responder.join().unwrap()?;
+                assert!(refused, "{app:?} trusted an incompatible reply");
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn control_only_intents_and_per_launch_authentication() -> Result<()> {
     for app in APPS {
@@ -325,10 +381,16 @@ fn control_only_intents_and_per_launch_authentication() -> Result<()> {
                     "ui.screenshot" => assert_eq!(req["params"]["path"], "window.png"),
                     _ => (),
                 }
+                let mut result = if method == "ui.inspect" {
+                    blank_inspection(app)
+                } else {
+                    json!({})
+                };
+                result["method"] = json!(method);
                 writeln!(
                     reader.get_mut(),
                     "{}",
-                    json!({"id":req["id"],"ok":true,"result":{"method":method}})
+                    json!({"id":req["id"],"ok":true,"result":result})
                 )?;
             }
             Ok(())

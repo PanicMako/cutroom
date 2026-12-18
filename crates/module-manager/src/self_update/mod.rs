@@ -99,6 +99,18 @@ fn program() -> Result<PathBuf> {
     Ok(app)
 }
 
+/// An AppImage's resource tree is mounted in a transient folder. Only use
+/// the launcher's real location after the same checks required for updates.
+#[cfg(target_os = "linux")]
+pub(crate) fn appimage_directory() -> Option<PathBuf> {
+    Some(
+        native::installed(&program().ok()?)
+            .ok()?
+            .parent()?
+            .to_owned(),
+    )
+}
+
 /// The new executable must be able to load without a window, find the packaged
 /// tools and render dependencies, and report its own compiled version.
 pub fn health() -> Result<()> {

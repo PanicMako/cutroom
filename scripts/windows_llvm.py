@@ -38,8 +38,12 @@ def main():
         compiler = directory / "clang-cl.exe"
         if not compiler.is_file():
             raise RuntimeError("Install the LLVM ARM64 compiler alongside libclang.dll.")
+        # The cmake crate supplies its own CMAKE_CXX_FLAGS. Append to those
+        # via cc-rs so clang-cl can compile gguf.cpp's exception handlers
+        # without losing the selected CRT, UTF-8 or configuration flags.
+        # Use a dash so a Git Bash step cannot translate the flag into a path.
         settings.update(CMAKE_GENERATOR="Ninja", CMAKE_C_COMPILER=compiler.as_posix(),
-                        CMAKE_CXX_COMPILER=compiler.as_posix())
+                        CMAKE_CXX_COMPILER=compiler.as_posix(), CXXFLAGS_aarch64_pc_windows_msvc="-EHsc")
     with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as env:
         for name, value in settings.items():
             print(f"{name}={value}", file=env)

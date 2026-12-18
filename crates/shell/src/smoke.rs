@@ -1030,7 +1030,7 @@ impl Smoke {
             "index_frames_ms":self.times,"integration_cpu_ms":self.integration,
             "first_frame_ms":studio.first_frame,"minimized":self.minimized,"shots":self.shots,"embedding":self.checks.results,
             "pane_checks":self.audit.input,"owned_sheet":self.audit.owned_sheet,
-            "before_reopen":self.audit.before_reopen});
+            "before_reopen":self.audit.before_reopen,"before_ports":self.audit.before_ports});
         if let Err(e) = project::save_json(&self.dir.join("smoke.json"), &summary) {
             eprintln!("Cannot write smoke report: {e}");
         }
@@ -1176,12 +1176,12 @@ impl Smoke {
                         Some("The six clean editors did not warm.".into()),
                     );
                 }
-                let Some(pids) = (1..=craft_adapter::APPS.len())
+                let Some(editors) = (1..=craft_adapter::APPS.len())
                     .map(|n| {
                         let editor = studio.editors.tabs.get(&n)?;
                         let state = editor.status();
                         (state.phase == craft_host::Phase::Ready && editor.has_frame())
-                            .then_some(state.pid?)
+                            .then_some((state.pid?, state.endpoint?.port))
                     })
                     .collect::<Option<Vec<_>>>()
                 else {
@@ -1190,7 +1190,7 @@ impl Smoke {
                 let Some(project) = &studio.project else {
                     return;
                 };
-                self.audit.before_reopen = pids;
+                (self.audit.before_reopen, self.audit.before_ports) = editors.into_iter().unzip();
                 eprintln!("Reopening the clean test project with all six editors warm.");
                 self.input.push_back(Input::Project(project.root.clone()));
             }

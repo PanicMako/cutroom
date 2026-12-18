@@ -1,11 +1,10 @@
 //! One process supervisor per warm tab. The UI only sends geometry changes and
 //! copies small snapshots. A blocked editor command cannot block window moves.
-use crate::{Health, PING_PERIOD, Pane, Window, dock::Listener};
+use crate::{Health, PING_PERIOD, Pane, Window, dock::Listener, ports::ControlPort};
 use anyhow::{Result, ensure};
 use craft_adapter::{App, Endpoint, Intent};
 use cutroom_pane::{Gpu, Importer, Input, Output, Texture};
 use std::{
-    net::{Ipv4Addr, TcpListener},
     path::PathBuf,
     process::{Child, Stdio},
     sync::{
@@ -366,10 +365,8 @@ fn supervise(
     link: &Link,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<()> {
-    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
-        .local_addr()?
-        .port();
-    let endpoint = Endpoint::new(request.app, port)?;
+    let mut control = ControlPort::reserve()?;
+    let endpoint = Endpoint::new(request.app, control.port)?;
     std::fs::create_dir_all(&request.profile)?;
     if request.document.is_none() && request.root.file_name().is_some_and(|s| s == "untitled") {
         std::fs::create_dir_all(&request.root)?;
@@ -408,12 +405,11 @@ fn supervise(
     } else {
         Stdio::null()
     };
-    let mut child = OwnedChild(
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(errors)
-            .spawn()?,
-    );
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(errors);
+    control.hand_off();
+    let mut child = OwnedChild(cmd.spawn()?);
     shared.lock().unwrap().pid = Some(child.0.id());
     wake();
     let started = Instant::now();

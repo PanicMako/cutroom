@@ -49,6 +49,7 @@ fn health_requires_consecutive_misses() {
 
 mod dialog;
 mod dock;
+mod ports;
 pub use cutroom_pane::dialog::{Kind as SheetKind, Request as SheetRequest};
 pub use dialog::Sheet;
 mod supervisor;

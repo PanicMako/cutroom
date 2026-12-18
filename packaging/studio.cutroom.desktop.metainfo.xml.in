@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>{identifier}</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <name>{app}</name>
+  <summary>Edit video, compare cuts and export captions</summary>
+  <description>
+    <p>Bring a shoot into one window, organize the footage and compare different cuts. Refine the timeline, build titles and prepare cover images in separate workspaces.</p>
+    <p>Use the sample project or your own files. Offline auto-edit runs locally without an account. For chat, connect an installed agent and review proposed changes to the project.</p>
+  </description>
+  <launchable type="desktop-id">{desktop}</launchable>
+  <url type="homepage">https://github.com/PanicMako/cutroom</url>
+  <url type="bugtracker">https://github.com/PanicMako/cutroom/issues</url>
+  <developer id="studio.cutroom"><name>{app} contributors</name></developer>
+  <categories><category>AudioVideo</category><category>Video</category><category>AudioVideoEditing</category></categories>
+  <screenshots>
+    <screenshot type="default"><caption>Video timeline, captions and audio</caption><image type="source">https://raw.githubusercontent.com/PanicMako/cutroom/main/docs/screenshots/video.png</image></screenshot>
+  </screenshots>
+</component>

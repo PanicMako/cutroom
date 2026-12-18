@@ -6,8 +6,8 @@ import subprocess
 import sys
 import tempfile
 
-from releases import APP, CARGO, DIST, ROOT
-from verify_package import verify
+from releases import APP, CARGO, DIST, ROOT, VERSION, host
+from verify_package import verify, verify_local_appimage
 
 PUBLISHER_ENV = frozenset({
     "INDEX_SIGNING_KEY", "CUTROOM_INDEX_URL", "CUTROOM_INDEX_PUBLIC_KEY",
@@ -42,7 +42,8 @@ def build(snapshot, native, stage=None, separate=False):
 
 
 def separate_build(work, native):
-    output = DIST / f"{APP} Editors"
+    folder = DIST / "installers" if sys.platform == "linux" else DIST
+    output = folder / f"{APP} Editors"
     if output.exists() or output.is_symlink():
         raise ValueError(f"Move the previous signed editor folder aside first: {output}")
     build(work, native, separate=True)
@@ -54,6 +55,8 @@ def separate_build(work, native):
         if (content / "Resources/catalog/index.json").exists() or not (output / "index.json").is_file():
             raise ValueError("Expected a slim app and a separate signed editor catalog.")
         verify(content, native=True)
+    if native and sys.platform == "linux":
+        verify_local_appimage(folder / f"{APP.replace(' ', '-')}-{VERSION}-{host()['target']}.AppImage")
     print(f"Keep {output} beside the app, or choose this folder in Updates.")
 
 

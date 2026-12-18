@@ -5,7 +5,7 @@ use cutroom_pane::{Bounds, Inbox, Input, Reply, Turn, read, send};
 use serde::{Deserialize, Serialize};
 use std::{
     io::{BufRead, BufReader, Read, Write},
-    net::{Ipv4Addr, TcpListener, TcpStream},
+    net::{TcpListener, TcpStream},
     process::Command,
     time::Duration,
 };
@@ -59,7 +59,7 @@ pub struct Listener {
 }
 impl Listener {
     pub fn prepare(cmd: &mut Command) -> Result<Self> {
-        let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let socket = crate::ports::auxiliary()?;
         socket.set_nonblocking(true)?;
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes)

@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from xml.sax.saxutils import escape
 
 from releases import APP, CACHE, ROOT, VERSION, sha256
 from verify_package import verify
@@ -59,7 +60,21 @@ def layout(stage):
     icon = usr / "share/icons/hicolor/512x512/apps" / f"{ID}.png"
     icon.parent.mkdir(parents=True)
     shutil.copyfile(stage / "App.iconset/icon_512x512.png", icon)
+    metadata = usr / "share/metainfo" / f"{ID}.metainfo.xml"
+    metadata.parent.mkdir(parents=True)
+    template = (ROOT / "packaging" / (metadata.name + ".in")).read_text(encoding="utf-8")
+    metadata.write_text(template.format(app=escape(APP), identifier=ID, desktop=desktop.name),
+                        encoding="utf-8", newline="\n")
     return image, desktop, icon
+
+
+def portable_desktop(image, desktop):
+    # appimagetool 1.9 replaces every ".desktop" in the root filename.
+    # Keep the full Flatpak ID on the installed launcher and in the XML.
+    root = image / ID
+    shutil.copyfile(desktop, root)
+    metadata = image / "usr/share/metainfo" / f"{ID}.metainfo.xml"
+    metadata.rename(metadata.with_name(root.with_suffix(".appdata.xml").name))
 
 
 def debian(image, output, arch):
@@ -82,7 +97,7 @@ def appimage(image, desktop, icon, output, arch):
     expected_tool, expected_runtime = APPIMAGE[arch]
     tool = fetch("appimagetool", "1.9.1", f"appimagetool-{arch}.AppImage", expected_tool)
     runtime = fetch("type2-runtime", "20251108", f"runtime-{arch}", expected_runtime)
-    shutil.copyfile(desktop, image / desktop.name)
+    portable_desktop(image, desktop)
     shutil.copyfile(icon, image / icon.name)
     launcher = image / "AppRun"
     launcher.write_text('#!/bin/sh\nexec "$APPDIR/usr/bin/cutroom" "$@"\n')
@@ -119,6 +134,7 @@ def linux(stage, stem, target, native):
     arch = target.split("-")[1]
     image, desktop, icon = layout(stage)
     run("desktop-file-validate", desktop)
+    run("appstreamcli", "validate-tree", "--no-net", image)
     deb, portable, bundle, description = [
         stem.parent / (stem.name + ext) for ext in (".deb", ".AppImage", ".flatpak", ".json")
     ]

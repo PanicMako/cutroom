@@ -26,6 +26,40 @@ def clean_env(folder):
     return env
 
 
+def verify_editor_installations(shots, index):
+    catalog = json.loads(index.read_text(encoding="utf-8"))
+    if shots["offline-updates"]["catalog_revision"] != catalog["revision"]:
+        raise ValueError("The installed shell did not verify its update catalog")
+    for i, editor in enumerate(["photo", "sound", "vector", "animation"], start=4):
+        if shots[f"added-{editor}"]["available"] != list(range(i)):
+            raise ValueError(f"Installed {editor} failed its health check")
+    if len(shots["all-editors"]["toolbar"]["tools"]) != 7:
+        raise ValueError("Missing editor tabs after installation")
+    print("Offline store · four verified installs, seven visible tools.")
+
+
+def verify_local_appimage(image):
+    """Run the actual portable launcher, outside the source or catalog folder."""
+    image = image.resolve(strict=True)
+    index = image.parent / f"{APP} Editors" / "index.json"
+    if not index.is_file():
+        raise ValueError("Keep the signed editor folder beside the AppImage")
+    out = ROOT / "out/package-check"
+    out.mkdir(exist_ok=True, parents=True)
+    data = Path(tempfile.mkdtemp(prefix="portable launch ", dir=out)).resolve()
+    print(f"Checking the portable editor catalog from {data}", flush=True)
+    with tempfile.TemporaryDirectory(dir=data) as tmp:
+        env = dict(clean_env(Path(tmp)), APPIMAGE_EXTRACT_AND_RUN="1", CUTROOM_VERIFY_OFFLINE_STORE="1")
+        subprocess.run([image, "--default-check", data, "--output", data / "projects"],
+                       cwd=data, env=env, check=True, timeout=300)
+        report = json.loads((data / "smoke.json").read_text(encoding="utf-8"))
+        if (report["error"] is not None or report["shots"]["bundled"]["available"] != [0, 1, 2]
+                or not report["shots"]["first-run"]["native"]
+                or not (data / "projects/launch-demo.cutroom/index.sqlite").is_file()):
+            raise ValueError("The portable build could not open Studio and its bundled demo")
+        verify_editor_installations(report["shots"], index)
+
+
 def verify_fallback_covers(project, thumbnails, run):
     """The two-editor demo delivers three stills and preserves each original frame."""
     assets = json.loads((project / "assets.json").read_text(encoding="utf-8"))
@@ -142,15 +176,7 @@ def verify(content, native=False):
                 raise ValueError("The installed app did not remember the project it just opened")
             print("Native Studio opened the sample, indexed the footage and saved Appearance.")
             if catalog:
-                catalog_data = json.loads(index.read_text(encoding="utf-8"))
-                if shots["offline-updates"]["catalog_revision"] != catalog_data["revision"]:
-                    raise ValueError("The installed shell did not verify its bundled update catalog")
-                for i, editor in enumerate(["photo", "sound", "vector", "animation"], start=4):
-                    if shots[f"added-{editor}"]["available"] != list(range(i)):
-                        raise ValueError(f"Installed {editor} failed its health check")
-                if len(shots["all-editors"]["toolbar"]["tools"]) != 7:
-                    raise ValueError("Missing editor tabs after installation")
-                print("Offline store · four verified installs, seven visible tools.")
+                verify_editor_installations(shots, index)
         if sys.platform == "linux":
             # Minimal desktops and Flatpak profiles can omit XDG user directories.
             # Simulate a clean home and a separate, disposable temporary volume.

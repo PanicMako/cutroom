@@ -24,7 +24,7 @@ Quit before replacing an existing copy. Keep your project folders and local prof
 
 On Linux, choose one installer format. To replace a deb with a newer build of the same version, use `sudo apt install --reinstall ./Cutroom-0.1.0-linux-aarch64.deb`. For Flatpak use `flatpak install --user --bundle --reinstall ./Cutroom-0.1.0-linux-aarch64.flatpak`. If the portable copy cannot mount, run `APPIMAGE_EXTRACT_AND_RUN=1 ./Cutroom-0.1.0-linux-aarch64.AppImage`. Full editors require a Vulkan driver with compatible external memory support. Both X11 and Wayland passed the window checks on Ubuntu ARM64 with Mesa software Vulkan. Physical GPU support depends on the driver. Install a desktop file-picker portal on minimal Linux desktops. The deb and AppImage also support Zenity. For Hindi titles and captions install `fonts-noto-core`.
 
-The standalone build includes the sample footage, media tools, Video and Motion. **Your tools** offers Photo and Sound on first launch. Use **+** in the toolbar whenever you want to add Vector, Animation or another editor. An online release downloads optional editors from its signed catalog. A full offline build carries all the archives. For the small local Mac build, keep `Cutroom Editors` beside the app or [reconnect the folder in Updates](docs/MODULES.md#where-the-editors-come-from). Choose **Offline auto-edit (no AI)** and **Subtitles only** to finish the demo without an account or network connection.
+The standalone build includes the sample footage, media tools, Video and Motion. **Your tools** offers Photo and Sound on first launch. Use **+** in the toolbar whenever you want to add Vector, Animation or another editor. An online release downloads optional editors from its signed catalog. A full offline build carries all the archives. For a small local build, keep `Cutroom Editors` beside the Mac application or Linux AppImage. For other installation locations, [choose the folder in Updates](docs/MODULES.md#where-the-editors-come-from). Choose **Offline auto-edit (no AI)** and **Subtitles only** to finish the demo without an account or network connection.
 
 To get the timeline shown above, choose **Try demo**, follow **Brief → Plan versions → Approve and preview**, then switch to **Pro → Video → Quick tools**. Turn on the other four tools in **+ → Editors** to see the complete toolbar.
 
@@ -94,7 +94,7 @@ just desktop
 target/release/shell
 ```
 
-After building the six desktops, run `just media-tools`, then `just package-local --native`. The small installer includes Video and Motion. Keep the matching `dist/Cutroom Editors` folder for the optional workspaces. For one full offline installer use `just package-offline --native`. Both compile the local catalog’s public key into that build. See [CI and packaging](docs/CI.md#standalone-builds) for verification, online releases and platform signing.
+After building the six desktops, run `just media-tools`, then `just package-local --native`. The small installer includes Video and Motion. Keep the matching `Cutroom Editors` folder for the optional workspaces. It is in `dist/installers` on Linux and `dist` on Mac and Windows. For one full offline installer use `just package-offline --native`. Both compile the local catalog’s public key into that build. See [CI and packaging](docs/CI.md#standalone-builds) for verification, online releases and platform signing.
 
 The packaged Mac CLI is `Cutroom.app/Contents/MacOS/cutroom-cli`. Use an output directory outside the source folder.
 

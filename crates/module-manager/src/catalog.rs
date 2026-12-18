@@ -308,6 +308,20 @@ impl Repository {
         root.join(format!("editor-source-{id}.json"))
     }
     pub(crate) fn local_source(resources: &Path, root: &Path, key: &str) -> PathBuf {
+        Self::local_source_with_launcher(resources, root, key, || {
+            #[cfg(target_os = "linux")]
+            return crate::self_update::appimage_directory();
+            #[cfg(not(target_os = "linux"))]
+            None
+        })
+    }
+
+    fn local_source_with_launcher(
+        resources: &Path,
+        root: &Path,
+        key: &str,
+        launcher: impl FnOnce() -> Option<PathBuf>,
+    ) -> PathBuf {
         let included = resources.join("catalog/index.json");
         if included.is_file() {
             return included;
@@ -321,9 +335,12 @@ impl Repository {
         }
         // A local slim build can ship the archives separately. A copied app
         // may reconnect this folder in Updates. Never trust the folder's key.
-        let sibling = resources
-            .ancestors()
-            .nth(if cfg!(target_os = "macos") { 3 } else { 2 });
+        let portable = launcher();
+        let sibling = portable.as_deref().or_else(|| {
+            resources
+                .ancestors()
+                .nth(if cfg!(target_os = "macos") { 3 } else { 2 })
+        });
         if let Some(folder) = sibling {
             let nearby = folder
                 .join(format!("{} Editors", project::BRAND.name))
@@ -598,6 +615,54 @@ fn both_channel_catalogs_must_be_signed_by_the_same_publisher_and_agree() -> any
         Repository::verified_channel(root, &key),
         Err(Error::Catalog)
     ));
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn portable_catalog_follows_the_launcher_and_keeps_the_compiled_trust_root() -> anyhow::Result<()> {
+    use std::fs;
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let profile = root.join("profile");
+    let resources = root.join("mount/usr/lib/cutroom/Resources");
+    let launcher = root.join("Downloads/Portable apps");
+    let sibling = launcher.join(format!("{} Editors", project::BRAND.name));
+    let saved = root.join("External drive");
+    let key = minisign::KeyPair::generate_unencrypted_keypair()?
+        .pk
+        .to_base64();
+    let other = minisign::KeyPair::generate_unencrypted_keypair()?;
+    fs::create_dir_all(&sibling)?;
+    fs::write(sibling.join("index.pub"), other.pk.to_base64())?;
+    let data = b"{}";
+    fs::write(sibling.join("index.json"), data)?;
+    let signature = minisign::sign(Some(&other.pk), &other.sk, data.as_slice(), None, None)?;
+    fs::write(sibling.join("index.json.minisig"), signature.to_bytes())?;
+    let locate = || {
+        Repository::local_source_with_launcher(&resources, &profile, &key, || {
+            Some(launcher.clone())
+        })
+    };
+    assert_eq!(locate(), sibling.join("index.json"));
+    assert!(matches!(
+        Repository::local(&locate(), &key)?.fetch(),
+        Err(Error::Signature)
+    ));
+    assert_eq!(
+        Repository::local_source_with_launcher(&resources, &profile, &key, || None),
+        resources.join("catalog/index.json")
+    );
+    fs::create_dir_all(&profile)?;
+    fs::create_dir_all(&saved)?;
+    fs::write(saved.join("index.json"), data)?;
+    project::save_json(&Repository::selection(&profile, &key), &saved)?;
+    assert_eq!(locate(), saved.join("index.json"));
+    fs::remove_file(saved.join("index.json"))?;
+    assert_eq!(locate(), sibling.join("index.json"));
+    fs::create_dir_all(resources.join("catalog"))?;
+    fs::write(resources.join("catalog/index.json"), data)?;
+    assert_eq!(locate(), resources.join("catalog/index.json"));
     Ok(())
 }
 
