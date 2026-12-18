@@ -1,0 +1,5 @@
+# Exact upstream bases used to author the Cargo.lock diffs. The editor release
+# to fetch and build is always the pin in modules/index.toml.
+[vectorcraft]
+"v0.25.3" = "c390b247d77ec5ee50ac5e2bde6acb41c7fa8b9d"
+"v0.26.0" = "8b3e132210d20a4a8fbeb26c6a13215ad2b0c005"

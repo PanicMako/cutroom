@@ -13,7 +13,15 @@ just single-window-check
 just embed-check
 ```
 
-Install the [pinned CLI dependencies](UPSTREAM_NOTES.md) as well. The desktop builder accepts a list such as `just desktop video motion`. It checks HEAD and the tag against the exact SHA, applies the patch in a disposable Git archive, copies [cutroom-pane](../crates/pane/) as a path dependency and builds with the original dependency versions under `--locked`. Neither the developer checkout nor a user's installed standalone editor is modified. The fingerprint covers the pin, patch and helper. Each patch stays below 300 changed lines including the lockfile. The editor compiles the helper against *its own* upstream egui and eframe patch table. The dependency versions stay isolated by process.
+Install the [pinned CLI dependencies](UPSTREAM_NOTES.md) as well. The desktop builder accepts a list such as `just desktop video motion`. It checks HEAD and the tag against the exact SHA, applies the selected patches in a disposable Git archive, copies [cutroom-pane](../crates/pane/) as a path dependency and builds with the original dependency versions under `--locked`. Neither the developer checkout nor a user's installed standalone editor is modified. The fingerprint covers the pin, all selected patch bytes and the helper. The editor compiles the helper against *its own* upstream egui and eframe patch table. The dependency versions stay isolated by process.
+
+### When an editor changes its dependency graph
+
+Vector shares one [entry point patch](../patches/vectorcraft/embed.patch) between releases. Its 0.26.0 lockfile already contains a dependency that 0.25.3 needs to add. The [patch bases](../patches/locks.toml) record which release commits were used to prepare the two lockfile diffs. Only [the module pins](../modules/index.toml) select the actual releases.
+
+For these editors the builder picks one lockfile diff, using the most recent reviewed base at or below the pinned version. An exact base must match its recorded commit. `just patch-check` runs `git apply --check` on the combined selection and enforces one 300-line budget per editor including dependency changes. A mismatch or a failed `cargo build --locked` stops the build. No alternative patch is tried and no lockfile is regenerated in CI.
+
+If a new candidate needs a different diff, prepare it against the exact candidate commit in a disposable archive. Check that the diff only adds the pane and its required dependencies or features. Add `patches/<app>/lock-vX.Y.Z.patch` and the corresponding tag and SHA in the patch bases file. Recheck the shipping pin as well as the candidate. A change to the built editor at an existing pin requires a new bundle revision. The [weekly gates](CI.md#weekly-editor-channel) still apply.
 
 `CUTROOM_EMBED` identifies a loopback port. When it is absent the editor uses the original eframe entry point and file services. When present, the guest requires the surface ABI, a random per-launch challenge and a live parent connection. The host rejects pre-redesign binaries before launching them. Failed imports, incompatible versions and crashes lead to recovery in the same pane. **No floating window fallback** is permitted. There is no tier 2 fallback implemented for devices that lack compatible GPU sharing.
 

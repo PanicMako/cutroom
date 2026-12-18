@@ -9,9 +9,12 @@ import tarfile
 import tempfile
 import tomllib
 
+from releases import version
+
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
 PINS = tomllib.loads((ROOT / "modules/index.toml").read_text())["modules"]
+LOCKS = tomllib.loads((ROOT / "patches/locks.toml").read_text())
 PANE = ROOT / "crates" / "pane"
 
 
@@ -27,24 +30,50 @@ def build_environment(app):
     return env
 
 
+def patches(app, pin):
+    """Select one reviewed dependency diff. Never regenerate the upstream lock."""
+    directory = ROOT / "patches" / app
+    selected = [directory / "embed.patch"]
+    if app in LOCKS:
+        tag = pin["tag"]
+        bases = LOCKS[app]
+        release = version(tag)
+        base = max((b for b in bases if version(b) <= release), key=version, default=None)
+        if base is None:
+            raise ValueError(f"No dependency patch for {app} {tag}")
+        if base == tag and bases[base] != pin["commit"]:
+            raise ValueError(f"{app} {tag} does not match the reviewed patch commit")
+        selected.append(directory / f"lock-{base}.patch")
+    return selected
+
+
+def check_patches(source, selected):
+    apply = ["git", "-C", source, "apply"]
+    subprocess.run([*apply, "--check", *selected], check=True)
+    stats = subprocess.check_output([*apply, "--numstat", *selected], text=True)
+    lines = sum(int(n) for row in stats.splitlines() for n in row.split()[:2])
+    if lines > 300:
+        raise ValueError(f"{source.name} embedding changes exceed the patch budget")
+    return lines
+
+
 def prepare(pin, check_only):
     app = pin["repo"].split("/")[-1]
     source = ROOT / "third_party" / app
-    patch = ROOT / "patches" / app / "embed.patch"
+    selected = patches(app, pin)
     git = ["git", "-C", source]
     for ref in ("HEAD", pin["tag"] + "^{commit}"):
         actual = subprocess.check_output(git + ["rev-parse", ref], text=True).strip()
         if actual != pin["commit"]:
             raise ValueError(f"{app} does not match its module pin")
-    subprocess.run(git + ["apply", "--check", patch], check=True)
-    stats = subprocess.check_output(git + ["apply", "--numstat", patch], text=True)
-    lines = sum(int(n) for row in stats.splitlines() for n in row.split()[:2])
-    if lines > 300:
-        raise ValueError(f"{app} embedding changes exceed the patch budget")
+    lines = check_patches(source, selected)
     print(f"{app} {pin['tag']} at {actual} • {lines} changed lines", flush=True)
     if check_only:
         return
-    digest = hashlib.sha256(patch.read_bytes() + actual.encode())
+    digest = hashlib.sha256()
+    for patch in selected:
+        digest.update(patch.read_bytes())
+    digest.update(actual.encode())
     for item in [PANE / "Cargo.toml", *sorted((PANE / "src").rglob("*.rs"))]:
         digest.update(item.relative_to(PANE).as_posix().encode())
         digest.update(item.read_bytes())
@@ -61,7 +90,7 @@ def prepare(pin, check_only):
                     files.extractall(extracted, filter="data")
                 if archive.wait():
                     raise ValueError(f"Failed to read {app} sources")
-            subprocess.run(["git", "apply", "--no-index", patch], cwd=extracted, check=True,
+            subprocess.run(["git", "apply", "--no-index", *selected], cwd=extracted, check=True,
                            env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(extracted.parent)))
             # The path dependency compiles with this editor's own egui fork.
             # Include only source files and keep the upstream lockfile enforced.
