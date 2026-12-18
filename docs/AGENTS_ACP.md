@@ -37,6 +37,8 @@ Open a project and type a question or edit request. **Enter** sends it and **Shi
 
 Responses stream into the panel. Tool rows show progress, success or failure. **Pause** holds further work and **Stop** cancels the turn, including pending approvals. An operation already applied remains available for review. Each chat write has a separate host-side decision. A change to the underlying cut, source version or review history can invalidate a pending decision. Read the latest cut before retrying. **Allow once** applies the indicated change. **Decline** blocks further changes in that turn. Reading the pending brief or asking a question before planning leaves project settings untouched. For a new cut, the approval includes the number of versions that will be saved.
 
+When a request stops or fails, the conversation keeps the request and partial response visible. Both stay out of later prompts. Choose **Edit request** to put the original text back into an empty message box. Review any approved changes first. To switch providers, restore the draft, choose another agent and review the text before pressing **Send**. Changing providers clears the conversation and preserves your unsent draft.
+
 - Storyboard changes return to **Versions** for review before a new preview. Use **History** to undo a revision.
 - Live document changes remain open and unsaved. Inspect them inside Cutroom and use the editor’s Save or Undo.
 - Closed documents save through a temporary file after the source is checked again. The project records the previous file under `craft/history`. Existing movies stay unchanged until you republish.

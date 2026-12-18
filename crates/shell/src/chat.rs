@@ -29,6 +29,8 @@ pub struct Conversation {
     entries: Vec<Entry>,
     streaming: bool,
     composing: bool,
+    focus_draft: bool,
+    approved: bool,
 }
 enum Entry {
     Status(String),
@@ -36,6 +38,7 @@ enum Entry {
     Question(String),
     Reply(String),
     Tool(String, Option<bool>),
+    Interrupted(String, bool),
 }
 
 /// Some adapters send startup diagnostics as ordinary assistant chunks.
@@ -100,17 +103,58 @@ impl Conversation {
         self.entries.push(entry);
     }
     fn history(&self) -> Vec<(String, String)> {
-        self.entries
-            .iter()
-            .filter_map(|e| match e {
-                Entry::Question(s) => Some(("user".into(), s.clone())),
+        let mut messages = Vec::new();
+        let mut turn = 0;
+        for entry in &self.entries {
+            match entry {
+                Entry::Question(s) => {
+                    turn = messages.len();
+                    messages.push(("user".into(), s.clone()));
+                }
                 Entry::Reply(s) => {
                     let (_, answer) = message_parts(s);
-                    (!answer.is_empty()).then(|| ("assistant".into(), answer.to_owned()))
+                    if !answer.is_empty() {
+                        messages.push(("assistant".into(), answer.to_owned()));
+                    }
                 }
-                Entry::Status(_) | Entry::TaskReply(_) | Entry::Tool(..) => None,
-            })
-            .collect()
+                // Keep the transcript visible without asking a later session
+                // to finish a cancelled instruction or rely on a partial reply.
+                Entry::Interrupted(..) => messages.truncate(turn),
+                Entry::Status(_) | Entry::TaskReply(_) | Entry::Tool(..) => {}
+            }
+        }
+        messages
+    }
+    pub fn approved(&mut self) {
+        self.approved = true;
+    }
+    pub fn interrupt(&mut self, guidance: &str) {
+        let approved = self.approved;
+        self.finish();
+        self.push(Entry::Interrupted(guidance.into(), approved));
+    }
+    fn interrupted_request(&self, at: usize) -> Option<&str> {
+        if !matches!(self.entries.get(at), Some(Entry::Interrupted(..))) {
+            return None;
+        }
+        self.entries[..at].iter().rev().find_map(|entry| {
+            if let Entry::Question(text) = entry {
+                Some(text.as_str())
+            } else {
+                None
+            }
+        })
+    }
+    fn edit_request(&mut self, at: usize) -> bool {
+        if !self.draft.is_empty() {
+            return false;
+        }
+        let Some(request) = self.interrupted_request(at) else {
+            return false;
+        };
+        self.draft = request.to_owned();
+        self.focus_draft = true;
+        true
     }
     pub fn note(&mut self, text: &str) {
         self.streaming = false;
@@ -121,11 +165,13 @@ impl Conversation {
     }
     pub fn clear(&mut self) {
         self.streaming = false;
+        self.approved = false;
         self.entries
             .retain(|item| matches!(item, Entry::Status(_) | Entry::TaskReply(_)));
     }
     pub fn finish(&mut self) {
         self.streaming = false;
+        self.approved = false;
         for entry in &mut self.entries {
             if let Entry::Tool(_, status @ None) = entry {
                 *status = Some(false);
@@ -177,9 +223,31 @@ impl Conversation {
             })
             .collect()
     }
-    fn log(&self, ui: &mut Ui, t: Palette, busy: bool) {
+    fn log(&mut self, ui: &mut Ui, t: Palette, busy: bool) {
+        let mut edit = None;
         for (i, item) in self.entries.iter().enumerate() {
             match item {
+                Entry::Interrupted(message, approved) => {
+                    ui.add_space(4.);
+                    ui.horizontal_top(|ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(18., 18.), egui::Sense::hover());
+                        icon(ui.painter(), r.center(), 14., Icon::Alert, t.warning);
+                        ui.vertical(|ui| {
+                            ui.add(egui::Label::new(label(message, 13., t.text)).wrap());
+                            if *approved {
+                                ui.add(egui::Label::new(label("You approved an edit. Check the result before trying again.", 12., t.muted)).wrap());
+                            }
+                            if self.interrupted_request(i).is_some() && ui.add_enabled_ui(!busy && self.draft.is_empty(), |ui| {
+                                button(ui, t, "Edit request", Some(Icon::Type), Kind::Secondary)
+                                    .on_hover_text("Put this request back in the message box without sending it")
+                                    .on_disabled_hover_text("Finish the current request or clear the message box first")
+                                    .clicked()
+                            }).inner {
+                                edit = Some(i);
+                            }
+                        });
+                    });
+                }
                 Entry::Status(note) => {
                     let latest = i + 1 == self.entries.len();
                     ui.horizontal_top(|ui| {
@@ -250,6 +318,9 @@ impl Conversation {
                     });
                 }
             }
+        }
+        if let Some(at) = edit {
+            self.edit_request(at);
         }
     }
 }
@@ -573,7 +644,7 @@ impl Studio {
             move |bus| task.run(bus),
         );
     }
-    pub fn conversation_log(&self, ui: &mut Ui) {
+    pub fn conversation_log(&mut self, ui: &mut Ui) {
         self.chat.log(ui, self.t, self.busy.is_some());
     }
     pub fn composer(&mut self, ui: &mut Ui) {
@@ -599,7 +670,8 @@ impl Studio {
         let card = frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
             let id = ui.make_persistent_id("agent composer");
-            if ui.memory(|m| m.has_focus(id)) && !busy && project {
+            let restoring = std::mem::take(&mut self.chat.focus_draft);
+            if !restoring && ui.memory(|m| m.has_focus(id)) && !busy && project {
                 submit = ui.input_mut(|i| self.chat.enter(&mut i.events));
             } else {
                 self.chat.composing = false;
@@ -619,6 +691,13 @@ impl Studio {
                             .char_limit(4000)
                             .hint_text(hint),
                     );
+                    if restoring {
+                        let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+                        state.cursor.set_char_range(Some(egui::text::CCursorRange::select_all_str(&self.chat.draft)));
+                        state.store(ui.ctx(), id);
+                        r.request_focus();
+                        self.player.playing = false;
+                    }
                     if r.gained_focus() {
                         self.player.playing = false;
                     }
@@ -835,6 +914,71 @@ mod tests {
         assert!(
             matches!(&c.entries[..], [Entry::Status(s), Entry::TaskReply(r)] if s=="Exporting" && r=="All done.")
         );
+    }
+
+    #[test]
+    fn interrupted_turns_are_editable_but_never_part_of_another_request() {
+        let mut c = Conversation::default();
+        c.push(Entry::Question("Which take?".into()));
+        c.stream("The first.", true);
+        c.finish();
+        let completed = c.history();
+        let request = "Move this clip\nby three frames";
+        c.push(Entry::Question(request.into()));
+        c.stream("I'm looking at it", true);
+        c.tool("video.timeline", None);
+        c.interrupt("The agent lost its connection.");
+        let stopped = c.entries.len() - 1;
+        assert_eq!(c.history(), completed);
+        assert!(c.draft.is_empty());
+        assert!(matches!(
+            c.entries[stopped - 1],
+            Entry::Tool(_, Some(false))
+        ));
+        c.draft = "A new idea".into();
+        assert!(!c.edit_request(stopped));
+        assert_eq!(c.draft, "A new idea");
+        c.draft.clear();
+        assert!(c.edit_request(stopped));
+        assert_eq!(c.draft, request);
+        assert_eq!(c.history(), completed);
+        c.clear(); // Changing providers retains only the user's unsent draft.
+        assert!(c.history().is_empty() && !c.has_chat());
+        assert_eq!(c.draft, request);
+        assert!(!c.edit_request(stopped));
+    }
+
+    #[test]
+    fn an_interrupted_edit_preserves_the_approval_warning_and_later_replies() {
+        let mut c = Conversation::default();
+        c.push(Entry::Question("Change my title.".into()));
+        c.approved();
+        c.interrupt("Request stopped.");
+        assert!(matches!(
+            c.entries.last(),
+            Some(Entry::Interrupted(_, true))
+        ));
+        c.push(Entry::Question("How long is it?".into()));
+        c.stream("Five seconds.", true);
+        c.finish();
+        c.push(Entry::Question("Change it again".into()));
+        c.interrupt("Request stopped.");
+        assert!(matches!(
+            c.entries.last(),
+            Some(Entry::Interrupted(_, false))
+        ));
+        assert_eq!(
+            c.history(),
+            vec![
+                ("user".into(), "How long is it?".into()),
+                ("assistant".into(), "Five seconds.".into())
+            ]
+        );
+        for _ in 0..120 {
+            c.tool("get_plan", Some(true));
+        }
+        c.interrupt("Request stopped.");
+        assert!(!c.edit_request(c.entries.len() - 1));
     }
     #[test]
     fn prefer_first_detected_adapter_or_explicit_offline_choice_but_never_a_stale_preference() {

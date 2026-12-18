@@ -12,6 +12,8 @@ The [agent comparisons](acp/INDEX.md) cover installed adapters, clean installati
 
 | Comparison | Finding and correction |
 |---|---|
+| [Stopped request](pairs/studio-chat-stopped.webp) and [restored draft](pairs/studio-chat-edit-request.webp) | Stopping left the text in the transcript where it could reach another session. **Edit request** restores it to an empty message box. The panel shows a warning if an edit was approved. Sending takes a separate action. |
+| [Vector workspace](pairs/editors-vector.webp) | A standalone desktop update offer covered the canvas. Every embedded process now receives its own version selection from Cutroom. The workspace opens directly at the chosen version. |
 | [Claude approval](acp/pairs/claude-chat-approval.webp) and [Codex result](acp/pairs/codex-chat-edited.webp) | A long adapter warning pushed the request out of view, and a time unit wrapped onto its own line. Show a concise warning in the conversation, keep it out of follow-up prompts and put timing on the next line of the approval. |
 | [Agent picker at 980 pt](acp/pairs/connections-registry-compact.webp) | The registry scrollbar touched Install and the dialog moved as results changed. Reserved a gutter and a stable number of whole rows. Display the runtime alongside each package and keep login instructions with the relevant provider. |
 | Unified switcher and the Video toolbar | Separate tinted pills competed with the document. Grouped the tools and add control in one well. One solid segment marks the workspace. A highlighted tab and an underline indicate the current version. Short names stay visible even at 980 pt. |

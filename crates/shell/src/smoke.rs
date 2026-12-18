@@ -308,6 +308,9 @@ impl Smoke {
             Capture("chat-pending"),
             Click("Stop"),
             Capture("chat-stopped"),
+            Click("Edit request"),
+            Capture("chat-edit-request"),
+            Shortcut(Key::Backspace),
             Click("Ask about this cut…"),
             Type("Add a lower third to v2"),
             Shortcut(Key::Enter),
@@ -982,7 +985,10 @@ impl Smoke {
                 });
             }
             Some(Input::Key(key, pressed)) => {
-                let command = !matches!(key, Key::Escape | Key::V | Key::ArrowRight | Key::Enter);
+                let command = !matches!(
+                    key,
+                    Key::Escape | Key::V | Key::ArrowRight | Key::Enter | Key::Backspace
+                );
                 if pressed && command && self.audit.enabled && key != Key::O {
                     self.audit.started = Some(Instant::now());
                 }

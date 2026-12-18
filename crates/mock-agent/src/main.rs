@@ -149,6 +149,14 @@ impl Agent {
                     .unwrap()
                     .0,
             )?;
+            ensure!(
+                context["conversation"]
+                    .as_array()
+                    .context("Missing conversation.")?
+                    .iter()
+                    .all(|entry| entry["text"] != "Add a lower third\nto v2"),
+                "The stopped edit was forwarded to another agent session."
+            );
             if message.starts_with("At the playhead in the selected storyboard") {
                 let version = &context["selected"];
                 self.call(out, project, "get_plan", json!({"id":version}))?;

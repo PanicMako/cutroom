@@ -361,7 +361,9 @@ impl Studio {
                     )
                     .clicked()
                     {
-                        let _ = tx.send(val);
+                        if tx.send(val).is_ok() && val && self.busy == Some(Busy::Chat) {
+                            self.chat.approved();
+                        }
                         self.approval = None;
                     }
                 }

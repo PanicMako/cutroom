@@ -1025,7 +1025,19 @@ fn check_chat(dir: &Path, shots: &Value) -> Result<()> {
             "chat-pending",
             &["Review change", "Stop", "Save the storyboard"][..],
         ),
-        ("chat-stopped", &["Request stopped.", "Send"][..]),
+        (
+            "chat-stopped",
+            &[
+                "Request stopped.",
+                "Send",
+                "Edit request",
+                "Ask about this cut…",
+            ][..],
+        ),
+        (
+            "chat-edit-request",
+            &["Add a lower third\nto v2", "Send"][..],
+        ),
         ("chat-cleared", &["Current task", "Send"][..]),
         (
             "chat-second",
@@ -1049,6 +1061,20 @@ fn check_chat(dir: &Path, shots: &Value) -> Result<()> {
             );
         }
     }
+    // The same request also appears in the transcript. Require the original
+    // composer location so an inert button cannot pass on the transcript alone.
+    let draft = shots["chat-multiline"]["labels"]
+        .as_array()
+        .context("Missing draft labels.")?
+        .iter()
+        .find(|label| label["text"] == "Add a lower third\nto v2")
+        .context("Missing original multiline request.")?;
+    ensure!(
+        shots["chat-edit-request"]["labels"]
+            .as_array()
+            .is_some_and(|labels| labels.contains(draft)),
+        "The stopped request was not restored to the message box."
+    );
     let proposal = shots["chat-approval"]["chat_approval"]
         .as_str()
         .context("Missing approval")?;
@@ -1062,6 +1088,9 @@ fn check_chat(dir: &Path, shots: &Value) -> Result<()> {
         shots["chat-stopped"]["chat_stopped"] == true
             && shots["chat-stopped"]["chat_approval"].is_null()
             && shots["chat-stopped"]["task"].is_null()
+            && shots["chat-edit-request"]["chat_stopped"] == true
+            && shots["chat-edit-request"]["chat_approval"].is_null()
+            && shots["chat-edit-request"]["task"].is_null()
             && shots["chat-restored"]["chat_active"] == true
             && shots["chat-cleared"]["chat_active"] == false,
         "Stopping the edit or clearing the conversation failed."
@@ -1074,6 +1103,7 @@ fn check_chat(dir: &Path, shots: &Value) -> Result<()> {
         "chat-refused",
         "chat-pending",
         "chat-stopped",
+        "chat-edit-request",
         "chat-second",
         "chat-restored",
         "chat-cleared",

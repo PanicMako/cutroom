@@ -42,7 +42,7 @@ REQUIRED = {
                  agent-store updates verified-updates indexing footage selected-take sources
                  sound-settings brief script inferred brand styles hooks hook-preview versions
                  chat-draft chat-approval chat-refused chat-multiline chat-pending chat-stopped
-                 chat-second chat-edited chat-undo chat-restored chat-cleared
+                 chat-edit-request chat-second chat-edited chat-undo chat-restored chat-cleared
                  compact-versions board-guard rendering review commented history mix export
                  exporting finished viewer-square viewer-tall viewer-wide viewer-post voice
                  consent draft edition save-template library locked needs disabled enabled""",

@@ -45,6 +45,7 @@ The plates mask the Motion product mark and the Video session status text which 
 | [Chat approval](pairs/studio-chat-approval.webp) | Affinity Switcher | Video |
 | [Chat cleared](pairs/studio-chat-cleared.webp) | Affinity Switcher | Video |
 | [Chat draft](pairs/studio-chat-draft.webp) | Affinity Switcher | Video |
+| [Chat edit request](pairs/studio-chat-edit-request.webp) | Affinity Switcher | Video |
 | [Chat edited](pairs/studio-chat-edited.webp) | Affinity Switcher | Video |
 | [Chat multiline](pairs/studio-chat-multiline.webp) | Affinity Switcher | Video |
 | [Chat pending](pairs/studio-chat-pending.webp) | Affinity Switcher | Video |

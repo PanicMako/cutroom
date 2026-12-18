@@ -907,10 +907,11 @@ impl Studio {
                 self.busy = None;
                 self.paused = false;
                 self.approval = None;
-                self.chat.finish();
                 if self.manager.stop.cancelled() {
                     self.status = "Stopped. Your saved edits are still here.".into();
-                    self.note("Request stopped.");
+                    self.chat.interrupt("Request stopped.");
+                } else {
+                    self.chat.finish();
                 }
             }
             Message::Approve(text, tx) => {
@@ -979,7 +980,15 @@ impl Studio {
             }
             Message::Info(text) => self.status = text,
             Message::Error(text) => {
-                self.chat.finish();
+                if self.busy == Some(Busy::Chat) {
+                    self.chat.interrupt(if self.manager.stop.cancelled() {
+                        "Request stopped."
+                    } else {
+                        &text
+                    });
+                } else {
+                    self.chat.finish();
+                }
                 if self.busy == Some(Busy::Plan) {
                     self.approved = false;
                     self.plans.clear();
