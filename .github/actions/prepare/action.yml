@@ -70,7 +70,9 @@ runs:
     - name: Install WiX
       if: runner.os == 'Windows' && inputs.packaging == 'true'
       shell: pwsh
-      run: dotnet tool install --global wix --version 5.0.2
+      run: |
+        dotnet tool install --global wix --version 5.0.2
+        wix extension add --global WixToolset.Bal.wixext/5.0.2
     - name: Cache the media utilities with the sources used to build them
       id: media
       if: inputs.editors-only != 'true'

@@ -152,6 +152,60 @@ def windows_xml(payload, icon, cpu):
     return ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
 
+def setup_xml(stage, msi, cpu):
+    """A native WiX Burn wizard with a single embedded, already tested MSI."""
+    upgrade = {"arm64": "7B794A02-9173-40F9-B3AD-932422347ABF",
+               "x64": "35EC1CFF-343E-42BF-8D71-4B76BDCA7AA8"}[cpu]
+    root = ET.Element("Wix", {"xmlns": "http://wixtoolset.org/schemas/v4/wxs",
+                              "xmlns:bal": "http://wixtoolset.org/schemas/v4/wxs/bal"})
+    # Leave the single visible Apps entry with the MSI. The in-place updater
+    # uses that same installer and upgrade code even after an EXE installation.
+    bundle = ET.SubElement(root, "Bundle", Name=APP, Manufacturer=APP, Version=VERSION,
+                           UpgradeCode=upgrade, Compressed="yes", IconSourceFile=str(stage / "App.ico"),
+                           DisableModify="yes", DisableRemove="yes")
+    wizard = ET.SubElement(bundle, "BootstrapperApplication")
+    ET.SubElement(wizard, "bal:WixStandardBootstrapperApplication", Theme="hyperlinkLicense",
+                  LicenseUrl="", SuppressOptionsUI="yes", LogoFile=str(stage / "App.iconset/icon_32x32@2x.png"))
+    chain = ET.SubElement(bundle, "Chain")
+    ET.SubElement(chain, "MsiPackage", Id="Desktop", Visible="yes", SourceFile=str(msi))
+    ET.indent(root)
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def verify_setup(setup, cpu, msi, expanded):
+    machine = {"arm64": b"\x64\xaa", "x64": b"\x64\x86"}[cpu]
+    with setup.open("rb") as program:
+        header = program.read(64)
+        program.seek(int.from_bytes(header[60:64], "little"))
+        if len(header) != 64 or header[:2] != b"MZ" or program.read(6) != b"PE\0\0" + machine:
+            raise ValueError("The setup executable does not match the selected processor.")
+    payloads = [p for p in expanded.rglob("*") if p.suffix.lower() == ".msi"]
+    if (len(payloads) != 1 or not payloads[0].is_file() or payloads[0].is_symlink()
+            or not msi.stat().st_size or sha256(payloads[0]) != sha256(msi)):
+        raise ValueError("Setup must contain exactly the verified MSI.")
+
+
+def windows_setup(stage, msi, arch):
+    spec = stage / "setup.wxs"
+    spec.write_bytes(setup_xml(stage, msi, arch))
+    setup = stage / "setup.exe"
+    run("wix", "build", "-arch", arch, "-ext", "WixToolset.Bal.wixext", "-o", setup, spec, cwd=stage)
+    if os.environ.get("WINDOWS_CERTIFICATE"):
+        # Burn runs the extracted engine for elevated setup. Sign it separately
+        # before sealing the complete distribution, including the MSI.
+        engine = stage / "engine.exe"
+        run("wix", "burn", "detach", setup, "-engine", engine, cwd=stage)
+        sign_windows(engine)
+        signed = stage / "signed-setup.exe"
+        run("wix", "burn", "reattach", setup, "-engine", engine, "-o", signed, cwd=stage)
+        signed.replace(setup)
+        sign_windows(setup)
+    with tempfile.TemporaryDirectory(dir=stage) as tmp:
+        run("wix", "burn", "extract", setup, "-o", tmp, cwd=stage)
+        verify_setup(setup, arch, msi, Path(tmp))
+    return setup
+
+
 def windows(stage, stem, target, native):
     payload = stage / "payload"
     sign_windows(payload)
@@ -161,13 +215,16 @@ def windows(stage, stem, target, native):
     msi = stage / "installer.msi"
     run("wix", "build", "-arch", arch, "-o", msi, spec, cwd=stage)
     sign_windows(msi)
-    extracted = stage / "expanded"
-    run("msiexec.exe", "/a", msi, "/qn", f"TARGETDIR={extracted}")
-    entry, = extracted.rglob(f"{APP}.exe")
-    verify(entry.parent.parent, native)
+    with tempfile.TemporaryDirectory(dir=stage) as extracted:
+        run("msiexec.exe", "/a", msi, "/qn", f"TARGETDIR={extracted}")
+        entry, = Path(extracted).rglob(f"{APP}.exe")
+        verify(entry.parent.parent, native)
+    setup = windows_setup(stage, msi, arch)
     dest = stem.parent / (stem.name + ".msi")
+    wizard = stem.parent / (stem.name + ".exe")
     msi.replace(dest)
-    return [dest]
+    setup.replace(wizard)
+    return [wizard, dest]
 
 
 def installers(stage, native):

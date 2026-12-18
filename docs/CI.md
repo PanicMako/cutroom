@@ -6,8 +6,8 @@ The [runner matrix](../.github/matrix.json) is shared by all four workflows and 
 |---|---|---|---|
 | macOS arm64 | `macos-26` | DMG | Yes |
 | macOS x64 | `macos-26-intel` | DMG | |
-| Windows x64 | `windows-latest` | MSI | |
-| Windows arm64 | `windows-11-arm` | MSI | |
+| Windows x64 | `windows-latest` | EXE and MSI | |
+| Windows arm64 | `windows-11-arm` | EXE and MSI | |
 | Linux x64 | `ubuntu-24.04` | AppImage, deb, Flatpak and manifest | Yes |
 | Linux arm64 | `ubuntu-24.04-arm` | AppImage, deb, Flatpak and manifest | |
 
@@ -47,7 +47,11 @@ For a network distribution, build the two defaults using `just desktop video mot
 
 The Mac job checks linked libraries and rejects a deployment target later than macOS 11.0 in any executable slice. It signs nested executables and the app, builds a compressed DMG, verifies it, mounts it read-only and runs an installed edit. Checking the deployment metadata alone cannot establish compatibility with older hardware or operating systems.
 
-The Windows job generates native-architecture WiX input, builds an MSI, performs an administrative extraction and runs the same edit. Linux verifies exports from an unpacked deb and an extracted AppImage. It also builds a Flatpak bundle from the same checksummed deb and checks the packaged CLI inside the Flatpak build environment. See [the Linux packaging step](../.github/workflows/release-shell.yml) for dependencies. The job installs the Freedesktop 25.08 SDK and runtime after releasing compiler storage. The deb targets Ubuntu 24.04 or compatible systems. The AppImage requires a compatible glibc and graphics stack.
+Windows builds use WiX 5.0.2 and its matching bootstrapper extension. The [setup action](../.github/actions/prepare/action.yml) installs both. For a local build, run `dotnet tool install --global wix --version 5.0.2` followed by `wix extension add --global WixToolset.Bal.wixext/5.0.2`. Use the native Rust toolchain for the chosen processor.
+
+The Windows job builds the MSI, performs an administrative extraction and runs the same edit. A guided setup EXE packages that tested MSI for offline use. The verifier checks the EXE processor type and extracts the payload, requiring one MSI with an identical SHA-256 digest. Only the MSI owns the visible uninstall entry. A configured publisher signs both downloads, the embedded engine and the application programs. The update feed continues to use the MSI so the updater can restore an earlier version.
+
+Linux verifies exports from an unpacked deb and an extracted AppImage. It also builds a Flatpak bundle from the same checksummed deb and checks the packaged CLI inside the Flatpak build environment. See [the Linux packaging step](../.github/workflows/release-shell.yml) for dependencies. The job installs the Freedesktop 25.08 SDK and runtime after releasing compiler storage. The deb targets Ubuntu 24.04 or compatible systems. The AppImage requires a compatible glibc and graphics stack.
 
 The verifier rejects extra editors and the scripted peer in the shipping payload, exercises the installed health check and registers a separate test adapter outside the package. The installed edit runs with a new data directory, a path containing spaces and no developer overrides. It checks a 360-frame preview and master, H.264, AAC, captions, three covers and the editable timeline files. It uses bundled Video and Motion even if another editor is installed in your regular profile. On Linux, `--native` also opens two clean profiles without XDG user directories and checks that the demo saves under the home folder and in a user-selected folder with a Hindi name.
 
@@ -70,7 +74,7 @@ Once [Release desktop](../.github/workflows/release-shell.yml) is on the reposit
 1. Choose the branch you want to try. Pick one of the six targets above or **all**. The default is **macos-aarch64** for Apple silicon.
 2. Choose **automatic**, **online** or **offline**. Automatic uses the signed network feed when the repository has a public key. Online requires that key. Offline builds two additional editor pairs per target and includes all archives. The installer job runs native CI, rebuilds production executables without test features, builds Video and Motion, then checks a demo export from the package.
 3. Open the run's **Summary** and choose **Download Cutroom** for your computer. The same archive appears under **Artifacts** as `shell-<target>`, for example `shell-macos-aarch64`. The `optional-` artifacts are build inputs.
-4. Extract the archive. **Read me.txt** identifies the exact commit and contains installation instructions. Verify the files with `shasum -a 256 -c SHA256SUMS` on Mac or `sha256sum -c SHA256SUMS` on Linux. On Windows compare `Get-FileHash -Algorithm SHA256 *.msi` with the value in `SHA256SUMS`. These checks detect file corruption. Only install builds from repositories you trust.
+4. Extract the archive. **Read me.txt** identifies the exact commit and contains installation instructions. Verify the files with `shasum -a 256 -c SHA256SUMS` on Mac or `sha256sum -c SHA256SUMS` on Linux. On Windows compare `Get-FileHash -Algorithm SHA256 -Path *.exe,*.msi` with the value in `SHA256SUMS`. These checks detect file corruption. Only install builds from repositories you trust.
 5. Quit the old copy and [install the app](../README.md#open-the-app). Keep your projects and local settings. If you build frequently from the same branch, use the commit in the summary to identify the copy you downloaded. The MSI accepts a replacement with the same three-part version and architecture. Windows uses separate upgrade codes for x64 and ARM64.
 
 Manual jobs never receive the signing secrets. An online branch build trusts the configured feed. An offline job creates its own one-use publisher. The Mac build is ad hoc signed and the Windows build is unsigned. This path uses no release signing credentials, creates no release, and leaves the module pins and public catalog untouched. Workflow artifacts are retained for seven days, subject to repository limits. Anyone with artifact access to the repository can download them.
@@ -79,7 +83,7 @@ Manual jobs never receive the signing secrets. An online branch build trusts the
 
 ### Repository configuration
 
-This checkout has no configured publisher by default. To make updates live, create an empty GitHub repository with a public release and feed location. Run the following once from the intended source repository, replacing `OWNER` and `REPO`. If an origin already exists, verify its destination before publishing. These commands publish the local source history.
+The [public repository](https://github.com/PanicMako/cutroom) has Actions enabled. Publishing standalone installers works without signing secrets. Automatic updates require the signed channel below. For a separate publisher, create a new GitHub repository with a public release and feed location. Run the following once from the intended source repository, replacing `OWNER` and `REPO`. If an origin already exists, verify its destination before publishing. These commands publish the local source history.
 
 ```sh
 git remote add origin git@github.com:OWNER/REPO.git
@@ -145,6 +149,6 @@ A failed scan, patch, build, contract, window audit or publication opens one iss
 
 [Release editor](../.github/workflows/release-module.yml) accepts an editor ID and a stable `upstream_tag`. Use it for an individual rebuild. Increment `bundle_revision` in the source lock whenever the embedding integration changes at a fixed upstream version. Reusing an already published module version is forbidden. Use the weekly matrix to promote a coordinated six-editor change.
 
-Platform credentials are supplied only to the appropriate tagged installer step. Without a Developer ID identity the Mac package receives an ad hoc signature. Without all three notary credentials it skips notarization. Without a Windows certificate the MSI is unsigned. The weekly editor archives use detached minisign signatures. These do not replace operating-system code signing. A missing index signing key blocks weekly promotion. The manual editor workflow retains its artifacts and a desktop release can still publish installer checksums without advancing the trusted feed. Verify the full signing setup, codec redistribution obligations, update and rollback on the actual targets before a production launch.
+Platform credentials are supplied only to the appropriate tagged installer step. Without a Developer ID identity the Mac package receives an ad hoc signature. Without all three notary credentials it skips notarization. Without a Windows certificate the EXE and MSI are unsigned. The weekly editor archives use detached minisign signatures. These do not replace operating-system code signing. A missing index signing key blocks weekly promotion. The manual editor workflow retains its artifacts and a desktop release can still publish installer checksums without advancing the trusted feed. Verify the full signing setup, codec redistribution obligations, update and rollback on the actual targets before a production launch.
 
 [Progress](../PROGRESS.md) distinguishes local rehearsals, native results and hosted publication.

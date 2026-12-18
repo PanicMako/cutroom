@@ -131,7 +131,9 @@ class DistributionTests(unittest.TestCase):
                 folder = self.stage / target
                 folder.mkdir()
                 files = [p for p in publish.installers(folder) if target in p.name]
-                self.assertEqual(len(files), 4 if target.startswith("linux-") else 1)
+                formats = {"macos": [".dmg"], "windows": [".exe", ".msi"],
+                           "linux": [".AppImage", ".deb", ".flatpak", ".json"]}
+                self.assertEqual([f.suffix for f in files], formats[target.split("-")[0]])
                 for f in files:
                     f.write_bytes(f.name.encode())
                 downloads.manual_build(folder, target, commit)
@@ -171,6 +173,7 @@ class DistributionTests(unittest.TestCase):
             url = f"https://github.com/owner/sample/releases/download/{tag}/{file.name}"
             self.assertEqual(notes.count(url), int(file.suffix != ".json"))
         self.assertEqual(notes.count("[AppImage]"), 2)
+        self.assertEqual(notes.count("[exe]"), 2)
         self.assertEqual(notes.count("[msi]"), 2)
         self.assertEqual(notes.count("[dmg]"), 2)
         with self.assertRaises(ValueError):
@@ -332,7 +335,8 @@ class DistributionTests(unittest.TestCase):
                 self.assertRegex(pin[key], "^[0-9a-f]{64}$")
                 self.assertEqual(len({filename(pin, target) for target in group}), 1)
         files = publish.installers(self.stage)
-        self.assertEqual(len(files), 12)
+        self.assertEqual(len(files), 14)
+        self.assertEqual(len([p for p in files if p.suffix != ".exe"]), 12)
         for file in files[:-1]:
             file.write_bytes(b"installer")
         with self.assertRaises(ValueError):
@@ -342,6 +346,64 @@ class DistributionTests(unittest.TestCase):
         self.assertEqual(files, release)
         self.assertEqual(checksums.read_text().splitlines(),
                          [f"{sha256(file)}  {file.name}" for file in files])
+        for exe in (file for file in files if file.suffix == ".exe"):
+            exe.unlink()
+            with self.assertRaises(ValueError):
+                publish.upload_files(False, self.stage)
+            exe.write_bytes(b"installer")
+
+    def test_setup_has_one_embedded_msi_and_the_msi_owns_the_uninstall_entry(self):
+        ns = {"w": "http://wixtoolset.org/schemas/v4/wxs",
+              "b": "http://wixtoolset.org/schemas/v4/wxs/bal"}
+        msi = self.stage / "Package with spaces.msi"
+        codes = set()
+        for cpu in ["arm64", "x64"]:
+            spec = package.setup_xml(self.stage, msi, cpu)
+            bundle = ET.fromstring(spec).find("w:Bundle", ns)
+            self.assertEqual(bundle.attrib["Version"], VERSION)
+            self.assertEqual(bundle.attrib["Name"], APP)
+            self.assertEqual(bundle.attrib["Compressed"], "yes")
+            self.assertEqual(bundle.attrib["DisableRemove"], "yes")
+            self.assertEqual(bundle.attrib["DisableModify"], "yes")
+            codes.add(bundle.attrib["UpgradeCode"])
+            wizard = bundle.find("w:BootstrapperApplication/b:WixStandardBootstrapperApplication", ns)
+            self.assertEqual(wizard.attrib["LicenseUrl"], "")
+            self.assertEqual(wizard.attrib["LogoFile"], str(self.stage / "App.iconset/icon_32x32@2x.png"))
+            embedded, = list(bundle.find("w:Chain", ns))
+            self.assertEqual(embedded.tag, "{" + ns["w"] + "}MsiPackage")
+            self.assertEqual(embedded.attrib["SourceFile"], str(msi))
+            self.assertEqual(embedded.attrib["Visible"], "yes")
+            self.assertNotIn("DownloadUrl", embedded.attrib)
+        self.assertEqual(len(codes), 2)
+        with self.assertRaises(KeyError):
+            package.setup_xml(self.stage, msi, "x86")
+
+    def test_setup_verifies_exactly_one_unchanged_msi_and_the_native_architecture(self):
+        folder = self.stage / "expanded bundle"
+        folder.mkdir()
+        original = self.stage / "tested.msi"
+        original.write_bytes(b"original")
+        setup = self.stage / "setup.exe"
+        payload = folder / "installer.msi"
+        for cpu, machine in [("x64", b"\x64\x86"), ("arm64", b"\x64\xaa")]:
+            with self.subTest(cpu=cpu):
+                setup.write_bytes(b"MZ" + b"\0" * 58 + (64).to_bytes(4, "little") + b"PE\0\0" + machine)
+                payload.write_bytes(original.read_bytes())
+                package.verify_setup(setup, cpu, original, folder)
+                other = "x64" if cpu == "arm64" else "arm64"
+                with self.assertRaisesRegex(ValueError, "processor"):
+                    package.verify_setup(setup, other, original, folder)
+                additional = folder / "second.msi"
+                additional.write_bytes(original.read_bytes())
+                with self.assertRaisesRegex(ValueError, "MSI"):
+                    package.verify_setup(setup, cpu, original, folder)
+                additional.unlink()
+                payload.write_bytes(b"tampered")
+                with self.assertRaisesRegex(ValueError, "MSI"):
+                    package.verify_setup(setup, cpu, original, folder)
+                payload.unlink()
+                with self.assertRaisesRegex(ValueError, "MSI"):
+                    package.verify_setup(setup, cpu, original, folder)
 
     def test_windows_architectures_have_distinct_upgrade_codes_and_a_shortcut(self):
         payload = self.stage / "payload"

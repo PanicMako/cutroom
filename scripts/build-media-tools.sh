@@ -63,10 +63,11 @@ fi
     ./configure --prefix="$prefix" --disable-doc --disable-debug --disable-autodetect \
         --disable-ffplay --disable-network --disable-shared --enable-static --pkg-config-flags=--static \
         --enable-zlib --enable-gpl --enable-libx264 ${extra[@]+"${extra[@]}"}
-    make -j"$jobs" ffmpeg ffprobe
+    # On MinGW the makefile declares the executable targets with EXESUF.
+    make -j"$jobs" "ffmpeg$suffix" "ffprobe$suffix"
     cp COPYING.GPLv2 "$output/sources/COPYING-FFmpeg"
     for tool in ffmpeg ffprobe; do
-        ./"$tool$suffix" -version | head -n 1
+        ./"$tool$suffix" -version | sed -n '1p'
         cp "$tool$suffix" "$output/bin/"
     done
 )

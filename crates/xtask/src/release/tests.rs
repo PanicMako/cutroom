@@ -134,9 +134,15 @@ fn inputs(module: Option<App>) -> Result<(TempDir, Options)> {
             worker(&opts, app, target, target.starts_with("windows-"))?;
         }
         if module.is_none() {
+            let name = project::BRAND.name.replace(' ', "-");
+            let version = env!("CARGO_PKG_VERSION");
+            if target.starts_with("windows-") {
+                fs::write(
+                    opts.assets.join(format!("{name}-{version}-{target}.exe")),
+                    program(target),
+                )?;
+            }
             for format in installer_formats(target) {
-                let name = project::BRAND.name.replace(' ', "-");
-                let version = env!("CARGO_PKG_VERSION");
                 fs::write(
                     opts.assets
                         .join(format!("{name}-{version}-{target}.{format}")),
@@ -311,6 +317,24 @@ fn shell_release_needs_every_format_and_preserves_published_modules() -> Result<
         release.artifacts.values().map(BTreeMap::len).sum::<usize>(),
         12
     );
+    let uploads: Vec<String> = serde_json::from_slice(&fs::read(shell.out.join("upload.json"))?)?;
+    for (arch, other) in [("x86_64", "aarch64"), ("aarch64", "x86_64")] {
+        let target = format!("windows-{arch}");
+        let formats = &release.artifacts[&target];
+        assert_eq!(formats.len(), 1);
+        let msi = formats["msi"].url.split('/').next_back().unwrap();
+        let setup = format!("{}.exe", msi.strip_suffix(".msi").unwrap());
+        assert!(uploads.contains(&setup));
+        let path = shell.assets.join(&setup);
+        let sig = SignatureBox::from_file(shell.out.join(format!("signatures/{setup}.minisig")))?;
+        minisign::verify(&keys.pk, &sig, File::open(&path)?, true, false, false)?;
+        fs::remove_file(&path)?;
+        assert!(prepare(&shell, existing.clone(), 20).is_err());
+        fs::write(&path, program(&format!("windows-{other}")))?;
+        assert!(prepare(&shell, existing.clone(), 20).is_err());
+        fs::write(&path, program(&target))?;
+        prepare(&shell, existing.clone(), 20)?;
+    }
     let flatpak = &release.artifacts["linux-x86_64"]["flatpak"];
     fs::remove_file(
         shell

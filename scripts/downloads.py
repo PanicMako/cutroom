@@ -14,7 +14,7 @@ LABELS = {
     "linux-x86_64": "Linux x64",
     "linux-aarch64": "Linux ARM64",
 }
-FORMATS = {"macos": ("dmg",), "windows": ("msi",),
+FORMATS = {"macos": ("dmg",), "windows": ("exe", "msi"),
            "linux": ("AppImage", "deb", "flatpak", "json")}
 
 
@@ -30,8 +30,9 @@ def guidance(target):
         return (f"Open the DMG and drag {APP} into Applications. Choose Replace to update. "
                 "This test build is ad hoc signed and has no Apple notarization.")
     if target.startswith("windows-"):
-        return ("Run the MSI to install or replace an earlier build for the same processor. "
-                "This test installer is unsigned.")
+        return ("Open the EXE for guided setup or use the MSI for managed installation. "
+                "Choose one file for your processor. Both install the same app. "
+                "These test installers are unsigned.")
     return ("Choose one format. Open the deb on Ubuntu 24.04, install the Flatpak bundle, "
             "or allow the AppImage to run as a program. The JSON file is for rebuilding the Flatpak.")
 

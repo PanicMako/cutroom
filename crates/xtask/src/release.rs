@@ -112,6 +112,14 @@ impl Incoming<'_> {
                 let file = self.artifact(format!("{name}-{version}-{target}.{format}"))?;
                 formats.insert(format.to_owned(), file);
             }
+            // The guided Windows download wraps the exact MSI. Require and
+            // sign both files, but keep the update protocol MSI-only.
+            if target.starts_with("windows-") {
+                let setup = format!("{name}-{version}-{target}.exe");
+                self.artifact(setup.clone())?;
+                module_manager::verify_executable(&self.assets.join(&setup), target)
+                    .with_context(|| format!("Wrong Windows setup architecture for {target}"))?;
+            }
             artifacts.insert(target.to_owned(), formats);
         }
         Ok(ShellRelease {

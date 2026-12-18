@@ -1,5 +1,7 @@
 # Cutroom
 
+[![Native CI](https://github.com/PanicMako/cutroom/actions/workflows/ci.yml/badge.svg)](https://github.com/PanicMako/cutroom/actions/workflows/ci.yml) · [Desktop builds](https://github.com/PanicMako/cutroom/actions/workflows/release-shell.yml) · [Releases](https://github.com/PanicMako/cutroom/releases)
+
 Cutroom is a local-first video studio built in Rust with egui and wgpu. Turn a shoot into several editable cuts, compare them and export movies, subtitles, covers and posting copy. Chat with your own ACP agent or use offline auto-edit without a login.
 
 ![Video quick tools with a preview, scene inspector, captions and audio aligned on one timeline](docs/screenshots/video.png)
@@ -16,11 +18,11 @@ Use the installer matching your processor. The standalone app runs without a sou
 | Ubuntu 24.04 | Open the matching `.deb` in App Center or use `sudo apt install ./Cutroom-0.1.0-linux-aarch64.deb`. | Use App Center or `sudo apt remove cutroom`. |
 | Linux portable | Allow the `.AppImage` file to run as a program, then open it. Replace the file to update. | Delete that AppImage. |
 | Linux Flatpak | Open the `.flatpak` bundle in your software center, or run `flatpak install --user --bundle ./Cutroom-0.1.0-linux-aarch64.flatpak`. The Freedesktop 25.08 runtime is required. | Run `flatpak uninstall --user studio.cutroom.desktop`. |
-| Windows | Open the MSI for your processor. Keep the same architecture when replacing a build. | Use **Settings → Apps → Installed apps**. |
+| Windows | Open the EXE for guided setup or use the MSI for deployment. Both install the same app. Use one installer for your processor. | Use **Settings → Apps → Installed apps**. |
 
 Quit before replacing an existing copy. Keep your project folders and local profile to resume work after reinstalling. To remove an individual editor, use **+ → Editors → Manage** inside Cutroom.
 
-On Linux, choose one installer format. To replace a deb with a newer build of the same version, use `sudo apt install --reinstall ./Cutroom-0.1.0-linux-aarch64.deb`. For Flatpak use `flatpak install --user --bundle --reinstall ./Cutroom-0.1.0-linux-aarch64.flatpak`. If the portable copy cannot mount, run `APPIMAGE_EXTRACT_AND_RUN=1 ./Cutroom-0.1.0-linux-aarch64.AppImage`. Full editors require a Vulkan driver with compatible external memory support. Native X11 and Wayland operation still needs verification. Install a desktop file-picker portal on minimal Linux desktops. The deb and AppImage also support Zenity. For Hindi titles and captions install `fonts-noto-core`.
+On Linux, choose one installer format. To replace a deb with a newer build of the same version, use `sudo apt install --reinstall ./Cutroom-0.1.0-linux-aarch64.deb`. For Flatpak use `flatpak install --user --bundle --reinstall ./Cutroom-0.1.0-linux-aarch64.flatpak`. If the portable copy cannot mount, run `APPIMAGE_EXTRACT_AND_RUN=1 ./Cutroom-0.1.0-linux-aarch64.AppImage`. Full editors require a Vulkan driver with compatible external memory support. Both X11 and Wayland passed the window checks on Ubuntu ARM64 with Mesa software Vulkan. Physical GPU support depends on the driver. Install a desktop file-picker portal on minimal Linux desktops. The deb and AppImage also support Zenity. For Hindi titles and captions install `fonts-noto-core`.
 
 The standalone build includes the sample footage, media tools, Video and Motion. **Your tools** offers Photo and Sound on first launch. Use **+** in the toolbar whenever you want to add Vector, Animation or another editor. An online release downloads optional editors from its signed catalog. A full offline build carries all the archives. For the small local Mac build, keep `Cutroom Editors` beside the app or [reconnect the folder in Updates](docs/MODULES.md#where-the-editors-come-from). Choose **Offline auto-edit (no AI)** and **Subtitles only** to finish the demo without an account or network connection.
 
