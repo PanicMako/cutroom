@@ -12,11 +12,11 @@ e2e: fixtures
     cargo build --release -p mcp-hub -p mock-agent
     cargo run --release -p cutroom-cli --features test-agent -- run --in fixtures/launch-demo --versions 5 --agent mock --out out/e2e
     cargo run -p xtask -- verify-outputs out/e2e
-e2e-real-agent agent="auto": fixtures
+e2e-real-agent agent="auto" output="out/e2e-real": fixtures
     cargo build --release -p mcp-hub
-    cargo run --release -p cutroom-cli -- run --in fixtures/launch-demo --versions 5 --agent {{quote(agent)}} --out out/e2e-real
-    cargo run -p xtask -- verify-outputs out/e2e-real
-    cargo run -p xtask -- verify-authorship out/e2e-real
+    cargo run --release -p cutroom-cli -- run --in fixtures/launch-demo --versions 5 --agent {{quote(agent)}} --out {{quote(output)}}
+    cargo run -p xtask -- verify-outputs {{quote(output)}}
+    cargo run -p xtask -- verify-authorship {{quote(output)}}
 chat-check: fixtures
     cargo build --release -p mcp-hub -p mock-agent
     cargo run -p xtask -- chat-check

@@ -373,9 +373,16 @@ The preceding M0–M12 table describes the earlier build. Its floating dock, fiv
 - [24 paired agent screens](docs/screenshots/review/acp/INDEX.md) include the original 16 setup comparisons and eight new chat pairs. Verified 48 original capture hashes, window handles, themes and expected consent in `r5-acp-pairs1.log`. The reference images show local provider simulations. No new authenticated edit was attempted.
 - On Apple silicon, formatting, Ruff, strict workspace Clippy, all-feature shell and ACP Clippy and 109 Rust tests passed (`r5-chat-accept1.log`). The release tests covered ACP, shell, xtask, MCP, indexing and the local socket service. The documentation audit checked 407 local links and all six pinned upstream checkouts (`r5-doc-review1.log`).
 
+### Follow-up · Both providers with live model responses · 18 December 2026
+
+- On macOS ARM64, a Finder-style launch of the previous and rebuilt two-editor CLI confirmed ACP v1, signed-in local CLIs and 41 tools on five MCP services for Codex 2.15.0 and Claude Agent 0.117.1. This is a change from the signed-out Claude status on 16 December. See `out/redesign/r6-finder-check2.log` and `r6-mac-slim1.log`. These connection checks send no prompt.
+- `env -u CODEX_HOME just real-chat-check claude` passed against the authenticated provider. Seven calls, 61 streamed chunks and one approval saved exactly the requested **Deep focus** lower third at 4.00–4.50 seconds. The whole remaining plan matched. The history records a single direct, validated revision in `out/chat-check/run-qaDzmt/launch-demo.cutroom` (`r6-claude-chat1.log`).
+- Added an optional output directory to the existing real-agent recipe. Both verifiers run on that directory. The original default is unchanged. `env -u CODEX_HOME just e2e-real-agent claude out/e2e-real-claude` passed in `out/e2e-real-claude/launch-demo.cutroom` (`r6-claude-e2e1.log`). The session completed 19 calls and recovered from one rejected tool request. All five writes used compact notation after reading the index and brief. Structural distances from the offline versions were 0.717, 0.786, 0.659, 0.800 and 0.490. All ten H.264 movies reopened at −14.00 LUFS, with at most 0.5 ms measured caption error. Three editable covers, five publishing packs, SRT, VTT and source rights passed. Only the synthetic demo was used.
+- Rechecked `xtask verify-authorship out/e2e-real` and `xtask verify-outputs out/e2e-real`. Both passed on the previously recorded live Codex work. A fresh `just real-chat-check codex` then failed with a provider usage limit (`r6-codex-audit1.log`). The earlier live Codex chat and five-version results remain valid. Neither a login check nor a local transport simulation demonstrates current model capacity.
+
 ## Final status
 
-**Cutroom 0.1.0 · 16 December 2026.** The local acceptance checks passed on an Apple silicon Mac. The app, both disk images, one matching editor catalog and test projects are available in this checkout. Release publication is pending. See the [review handoff](docs/REVIEW.md) for a concise independent audit guide and the [setup checklist](docs/CI.md#repository-configuration) for the publisher.
+**Cutroom 0.1.0 · 18 December 2026.** The local acceptance checks passed on an Apple silicon Mac. Release publication is pending. See the [review handoff](docs/REVIEW.md) for a concise independent audit guide and the [setup checklist](docs/CI.md#repository-configuration) for the publisher.
 
 ### Acceptance and scope
 
@@ -385,7 +392,7 @@ The preceding M0–M12 table describes the earlier build. Its floating dock, fiv
 | 1 · Research and design | Passed locally | [Specification and sources](docs/DESIGN.md), six real editor captures, Affinity references, screen inventory, tokens, wireframes and licensed Lucide icons. Motion timings are design choices. |
 | 2 · One window | Passed on macOS ARM64 | Metal and IOSurface compositing for six separate native processes. In the revision 4 installed run, all 30 observations showed one host window and no editor windows or Dock entries. Seven warm switches took 11.93–29.95 ms through GPU readback. Input, sheet ownership, resize, minimize, restore, clean reopen, unsaved guards and Video recovery passed. |
 | 3 · Shell | Passed on macOS ARM64 | [211 paired states](docs/screenshots/review/INDEX.md) and [24 agent setup and chat pairs](docs/screenshots/review/acp/INDEX.md) in dark and light modes, grouped workspaces, persistent docks, keyboard commands, context controls, guided Studio and five accents. Indexing stayed under the 16 ms CPU limit. |
-| 4 · Agent editing | Passed with Codex. Live Claude editing unverified | Both adapters passed fresh installs, ACP v1, discovery, native picker and an approved edit with local provider responses. Live Codex wrote five distinct plans and made a timed chat edit. A later call hit a usage limit. Claude's CLI was signed out. The scripted peer and response fixtures are excluded from the app. |
+| 4 · Agent editing | Passed with live Codex and Claude on macOS ARM64 | Each provider made an approved timed chat edit and wrote five validated plans with different decisions from the offline planner. The latest new Codex request hit a usage limit. Separate native picker and composer tests used local responses. The scripted peer and response fixtures are excluded from the app. |
 | 5 · Editor management and self-update | Passed locally on macOS ARM64 | Signed catalog, disable, enable, cancellation, install, reinstall, delete, update and rollback verified. The actual small DMG upgraded and rolled back a disposable app. A separate unhealthy replacement recovered automatically. The bundled Video and Motion files remain inside the signed app when removed from the profile. |
 | 5 · Weekly delivery | Local checks passed. Hosted delivery unverified | Resolved all six stable tags, commits and 30 CLI digests. Rehearsed native builds, contracts, single-window checks, signing and installation with a local feed. Tested the 36-archive release transaction with simulated foreign cases. No Git remote, hosted jobs, public releases, publisher PRs, issues or live update channel. |
 
@@ -404,7 +411,7 @@ The preceding M0–M12 table describes the earlier build. Its floating dock, fiv
 
 Open `dist/Cutroom.app` directly. The small Mac image is `dist/installers/Cutroom-0.1.0-macos-aarch64.dmg`. Keep `dist/Cutroom Editors` next to the app or [select it in Updates](docs/MODULES.md#where-the-editors-come-from). The image ending in `-offline.dmg` includes the archives. Both editions start with Video and Motion. Open **+ → Editors** for the other four. These local builds trust their matching catalog and need a replacement installer for a future app version. Automatic online upgrades require a publisher build.
 
-For AI editing, open **Menu → Help → Choose an agent**, check the connection and confirm the provider. Claude needs `claude auth login` in a local terminal. Only the provider CLI handles sign-in. The [agent guide](docs/AGENTS_ACP.md) documents both prompt-free diagnostics and authenticated test commands.
+For AI editing, open **Menu → Help → Choose an agent**, check the connection and confirm the provider. Only the provider CLI handles sign-in. The [agent guide](docs/AGENTS_ACP.md) documents both prompt-free diagnostics and authenticated test commands.
 
 ### Known bugs, limits and experimental features
 
@@ -418,7 +425,7 @@ For AI editing, open **Menu → Help → Choose an agent**, check the connection
 
 ### Next ten tasks, in priority order
 
-1. Verify a real Claude chat revision and five direct plans after local CLI sign-in.
+1. Recheck live Codex editing after the provider usage limit resets.
 2. Set up the publisher, trusted keys and clean desktop runners. Rehearse a weekly bump, failure report, pin PR and signed feed promotion.
 3. Run the unchanged single-window, input and recovery checks on Intel Mac, both Windows targets and both Linux targets under X11 and Wayland.
 4. Test a signed and notarized Mac release, signed MSI upgrades and Linux updates on clean hosts, including failed-start recovery and rollback.
