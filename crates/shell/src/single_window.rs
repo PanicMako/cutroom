@@ -20,6 +20,8 @@ pub struct Audit {
     pub input: Vec<Value>,
     pub started: Option<Instant>,
     presentation: Option<mpsc::Receiver<f64>>,
+    layout_ms: Option<f64>,
+    texture_pixels: Option<[u32; 2]>,
     presented_ms: Option<f64>,
     number: usize,
     pending: Option<mpsc::Receiver<Result<Value>>>,
@@ -62,6 +64,8 @@ impl Audit {
                 .presented(studio.persona)
                 .is_some()
         {
+            self.layout_ms = Some(started.elapsed().as_secs_f64() * 1000.);
+            self.texture_pixels = studio.editors.compositor.texture_pixels();
             // End at a completed GPU framebuffer readback. CPU duration
             // through layout alone would miss the cost of the actual switch.
             let (tx, rx) = mpsc::channel();
@@ -139,7 +143,8 @@ impl Audit {
         project::save_json(
             &dir.join(format!("stage-{}.json", self.number)),
             &json!({
-                "name":name,"pids":pids,"tab":tab,"elapsed_ms":self.presented_ms.take()
+                "name":name,"pids":pids,"tab":tab,"elapsed_ms":self.presented_ms.take(),
+                "layout_ms":self.layout_ms.take(), "texture_pixels":self.texture_pixels.take()
             }),
         )?;
         self.sampling = true;

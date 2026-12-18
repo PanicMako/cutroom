@@ -14,11 +14,64 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use ui_kit::{PERSONAS, action, heading, label};
 
+/// Keep the cold start and inactive panes at their eventual content size.
+/// During live window drags, only the foreground editor follows every frame.
+#[derive(Default)]
+struct DeferredLayout {
+    current: Option<(Rect, f32, crate::panels::Docks)>,
+    changed: Option<Instant>,
+}
+
+#[derive(Debug, PartialEq)]
+enum LayoutChange {
+    Stable,
+    Wait(Duration),
+    Resize,
+}
+
+impl DeferredLayout {
+    const DELAY: Duration = Duration::from_millis(180);
+
+    fn update(
+        &mut self,
+        viewport: Rect,
+        scale: f32,
+        docks: crate::panels::Docks,
+        now: Instant,
+    ) -> LayoutChange {
+        let next = (viewport, scale, docks);
+        if self.current != Some(next) {
+            if self.current.is_some() {
+                self.changed = Some(now);
+            }
+            self.current = Some(next);
+        }
+        let Some(changed) = self.changed else {
+            return LayoutChange::Stable;
+        };
+        let wait = Self::DELAY.saturating_sub(now.duration_since(changed));
+        if !wait.is_zero() {
+            return LayoutChange::Wait(wait);
+        }
+        self.changed = None;
+        LayoutChange::Resize
+    }
+}
+
+fn pane_input(tab: usize, pane: Pane, scale: f32) -> craft_host::Input {
+    craft_host::Input {
+        focus: pane.visible,
+        scale: scale * crate::compositor::fit(tab, pane.size[0] as f32 / scale),
+        ..Default::default()
+    }
+}
+
 pub struct Editors {
+    layout: DeferredLayout,
     pub compositor: crate::compositor::Compositor,
     /// Each tab owns a texture. The active one receives events from the host.
     pub on_demand: bool,
@@ -50,6 +103,7 @@ impl Editors {
     pub fn new(check: bool, on_demand: bool, gpu: Option<eframe::egui_wgpu::RenderState>) -> Self {
         let profiles = craft_adapter::ModuleHome::standard().root.join("editors");
         Self {
+            layout: DeferredLayout::default(),
             compositor: crate::compositor::Compositor::new(gpu),
             full: None,
             on_demand,
@@ -626,8 +680,8 @@ impl Studio {
             Ok(())
         });
     }
-    /// Warm the actual editor processes even when the user is still in Studio.
-    /// Hidden panes render at the display scale and keep their last texture.
+    /// Draw the first frame at the persona's content size even in Studio.
+    /// A window-sized texture would stretch during the first tab switch.
     pub fn prewarm(&mut self, ctx: &Context) {
         if self.editors.guard.is_some() {
             return;
@@ -647,6 +701,7 @@ impl Studio {
             return;
         }
         if self.editors.on_demand
+            || self.editors.minimized
             || !self.store.ready
             || self.busy.is_some()
             || self.editors.compositor.device().is_none()
@@ -654,14 +709,34 @@ impl Studio {
         {
             return;
         }
-        let size = ctx.content_rect();
+        let viewport = ctx.content_rect();
         let scale = ctx.pixels_per_point();
-        let pane = self.editors.rect(size, scale).hidden();
+        let change = self
+            .editors
+            .layout
+            .update(viewport, scale, self.docks, Instant::now());
+        let active = self.full_editor().then_some(tab);
+        if let LayoutChange::Wait(delay) = change {
+            ctx.request_repaint_after(delay);
+        }
         for n in 1..=APPS.len() {
-            if self.available.contains(&n)
-                && !self.editors.tabs.contains_key(&n)
-                && !self.editors.retired.contains(&n)
+            if !self.available.contains(&n)
+                || self.editors.retired.contains(&n)
+                || (change != LayoutChange::Resize && self.editors.tabs.contains_key(&n))
             {
+                continue;
+            }
+            let rect = self.docks.0[n].editor_rect(viewport);
+            if !rect.is_positive() {
+                continue;
+            }
+            let pane = self.editors.rect(rect, scale).hidden();
+            if let Some(editor) = self.editors.tabs.get_mut(&n) {
+                if !editor.pane().visible && active != Some(n) {
+                    editor.input(pane_input(n, pane, scale));
+                    editor.place(pane);
+                }
+            } else {
                 self.launch_editor(n, pane, ctx);
             }
         }
@@ -716,13 +791,7 @@ impl Studio {
                 move || wake.request_repaint(),
             ),
         );
-        let editor = &self.editors.tabs[&n];
-        editor.input(craft_host::Input {
-            focus: pane.visible,
-            scale: ctx.pixels_per_point()
-                * crate::compositor::fit(n, pane.size[0] as f32 / ctx.pixels_per_point()),
-            ..Default::default()
-        });
+        self.editors.tabs[&n].input(pane_input(n, pane, ctx.pixels_per_point()));
     }
 
     pub fn native_editor(&mut self, ui: &mut Ui) -> bool {
@@ -830,5 +899,62 @@ impl Studio {
             );
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::panels::Docks;
+    use egui::{Pos2, vec2};
+
+    #[test]
+    fn inactive_editor_resize_tracks_dpi_and_trailing_edge_of_window_drags() {
+        let viewport = Rect::from_min_size(Pos2::ZERO, vec2(1300., 820.));
+        let small = Rect::from_min_size(Pos2::ZERO, vec2(980., 660.));
+        let mut layout = DeferredLayout::default();
+        let start = Instant::now();
+        let step = DeferredLayout::DELAY;
+        let docks = Docks::default();
+        assert_eq!(
+            layout.update(viewport, 1., docks, start),
+            LayoutChange::Stable
+        );
+        assert_eq!(
+            layout.update(small, 1., docks, start),
+            LayoutChange::Wait(step)
+        );
+        let changed = start + step / 2;
+        assert_eq!(
+            layout.update(small, 2., docks, changed),
+            LayoutChange::Wait(step)
+        );
+        assert_eq!(
+            layout.update(small, 2., docks, start + step),
+            LayoutChange::Wait(step / 2)
+        );
+        let ready = changed + step;
+        assert_eq!(layout.update(small, 2., docks, ready), LayoutChange::Resize);
+        assert_eq!(layout.update(small, 2., docks, ready), LayoutChange::Stable);
+        assert_eq!(
+            layout.update(small, 2., Docks::migrated(true), ready),
+            LayoutChange::Wait(step)
+        );
+    }
+
+    #[test]
+    fn warmed_video_uses_the_visible_pane_scale_without_stealing_focus() {
+        let viewport = Rect::from_min_size(Pos2::ZERO, vec2(1300., 820.));
+        let rect = Docks::default().0[1].editor_rect(viewport);
+        let mut editors = Editors::new(false, false, None);
+        editors.origin = [1920, -100];
+        let pane = editors.rect(rect, 2.);
+        assert_eq!(pane.position, [1920, 60]);
+        assert_eq!(pane.size, [2024, 1432]);
+        let warm = pane_input(1, pane.hidden(), 2.);
+        assert!(!warm.focus);
+        assert_eq!(warm.scale, 2. * crate::compositor::fit(1, rect.width()));
+        assert_eq!(warm.scale, pane_input(1, pane, 2.).scale);
+        assert!(pane_input(1, pane, 2.).focus);
     }
 }

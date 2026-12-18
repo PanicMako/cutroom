@@ -286,6 +286,10 @@ impl Compositor {
             .filter(|(n, _)| *n == tab && self.binding.is_some())
             .map(|(_, r)| r)
     }
+    pub fn texture_pixels(&self) -> Option<[u32; 2]> {
+        let texture = &self.binding.as_ref()?.texture;
+        Some([texture.width(), texture.height()])
+    }
     pub fn route(&mut self, tab: usize, editor: &Editor, raw: &mut RawInput, ctx: &Context) {
         if let Some((active, rect)) = self.active
             && active == tab

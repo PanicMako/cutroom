@@ -60,6 +60,8 @@ struct Stage {
     pids: Vec<u32>,
     name: String,
     elapsed_ms: Option<f64>,
+    layout_ms: Option<f64>,
+    texture_pixels: Option<[u32; 2]>,
 }
 
 fn observe(dir: &Path, process: &mut std::process::Child) -> Result<Vec<Stage>> {
@@ -94,6 +96,9 @@ fn observe(dir: &Path, process: &mut std::process::Child) -> Result<Vec<Stage>> 
                 window.unwrap(),
                 stage.elapsed_ms
             );
+            if let (Some(ms), Some([w, h])) = (stage.layout_ms, stage.texture_pixels) {
+                println!("First frame · {w}×{h} texture · {ms:.2} ms from input through layout");
+            }
             project::save_json(&dir.join(format!("observed-{n}.json")), &samples)?;
             stages.push(stage);
         }
@@ -226,6 +231,21 @@ pub fn audit(mut shell: Command, dir: &Path, project: &Path) -> Result<()> {
             "Empty {} pane.",
             stage.name
         );
+        if (1..=7).contains(&i) {
+            // A full-window texture squeezed into a narrower pane can meet
+            // the deadline while visibly jumping when the next frame arrives.
+            let expected = [bounds[2] - bounds[0], bounds[3] - bounds[1]];
+            ensure!(
+                stage.texture_pixels.is_some_and(|size| size
+                    .into_iter()
+                    .zip(expected)
+                    .all(|(a, b)| a.abs_diff(b) <= 2)),
+                "The first {} texture was {:?}, expected {:?} pane pixels.",
+                stage.name,
+                stage.texture_pixels,
+                expected
+            );
+        }
         let pixels: Vec<_> = (bounds[1]..bounds[3])
             .step_by(13)
             .flat_map(|y| (bounds[0]..bounds[2]).step_by(13).map(move |x| (x, y)))

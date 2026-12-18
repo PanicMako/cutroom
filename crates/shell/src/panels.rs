@@ -153,6 +153,27 @@ impl Dock {
         };
         (!split || both || edge == self.preferred, max)
     }
+    /// The content area of this persona after any panel animation settles.
+    /// Use the same width limits as the live panels, including compact mode.
+    pub fn editor_rect(self, mut viewport: Rect) -> Rect {
+        viewport.min.y += TOP_BAR + CONTEXT_BAR;
+        viewport.max.y -= STATUS_BAR;
+        let available = viewport.width();
+        for edge in [Edge::Left, Edge::Right] {
+            let (space, max) = self.bounds(edge, available);
+            if let Some(group) = self.group(edge)
+                && space
+                && group.open
+            {
+                let width = f32::from(group.width).min(max);
+                match edge {
+                    Edge::Left => viewport.min.x += width,
+                    Edge::Right => viewport.max.x -= width,
+                }
+            }
+        }
+        viewport
+    }
 }
 
 impl Studio {
@@ -565,6 +586,30 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn warm_editor_bounds_match_each_personas_settled_panels() {
+        let mut dock = Dock::default();
+        let viewport = Rect::from_min_size(pos2(5., 7.), vec2(1300., 820.));
+        assert_eq!(
+            dock.editor_rect(viewport),
+            Rect::from_min_size(pos2(5., 87.), vec2(1012., 716.))
+        );
+        dock.show(Tab::Agent, false);
+        assert_eq!(dock.editor_rect(viewport).size(), vec2(1300., 716.));
+        dock.show(Tab::Agent, true);
+        dock.dock(Tab::Project, Edge::Left);
+        dock.groups[0].width = 470;
+        let wide = dock.editor_rect(viewport);
+        assert_eq!(wide.left(), 327.);
+        assert_eq!(wide.width(), 690.);
+        let narrow = Rect::from_min_size(viewport.min, vec2(980., 660.));
+        // Only the preferred panel fits. The inactive group retains its size.
+        assert_eq!(dock.editor_rect(narrow).left(), 337.);
+        assert_eq!(dock.editor_rect(narrow).size(), vec2(648., 556.));
+        assert_eq!(dock.editor_rect(viewport), wide);
+        assert_eq!(dock.groups[0].width, 470);
+    }
+
     #[test]
     fn moving_a_panel_keeps_one_owner_and_restores_both_groups_when_space_returns() {
         let mut all = Docks::default();
